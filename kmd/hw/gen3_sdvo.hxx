@@ -14,6 +14,10 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
 // Of the internal panel, with the right checksum
 NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
 
+// See IntelHwDdcWrite.
+NTSTATUS Gen3DdcWrite(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Bus, _In_reads_(Size) const UCHAR* Data, _In_ ULONG Size);
+NTSTATUS Gen3DdcRead(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Bus, _In_ BOOLEAN Counted, _Out_writes_(Size) UCHAR* Data, _In_ ULONG Size);
+
 // See IntelHwWatchMonitors and the one after it.
 BOOLEAN Gen3WatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev);
 ULONG Gen3SeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev);

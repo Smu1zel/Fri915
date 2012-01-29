@@ -1,7 +1,7 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // Composite video, S-Video and component video against the simulated PC of sim.cpp: finding the
 // cable, the modes, and what the encoders are told. The expected numbers come from the TV standards.
-// Also what fri915-panel.exe can change: the picture on the TV, the user's own modes and power saving.
+// Also the modes from an EDID, DDC/CI, and what fri915-panel.exe can change: the picture on the TV, the user's own modes and power saving.
 // Build it with tv-test.cmd. -v shows the messages of the driver.
 #include "sim.h"
 #include "gen3_tv.hxx"
@@ -603,6 +603,373 @@ static void CardPicture()
     }
 }
 
+// ---- Modes of a monitor ----
+
+struct EDID
+{
+    UCHAR b[256];
+    int Next;
+    EDID(bool IsDigital, UCHAR Features = 2) : Next(54)
+    {
+        memset(b, 0, sizeof(b));
+        SimMakeEdid(b, IsDigital);
+        memset(b + 38, 1, 16);
+        memset(b + 54, 0, 72);
+        for (int d = 54; d < 126; d += 18) b[d + 3] = 0x10; // Nothing
+        b[24] = Features;
+    }
+    static void Timing(UCHAR* d, const INTEL_DISPLAY_TIMING& t, UCHAR Flags = 0x1E)
+    {
+        const ULONG hb = t.HTotal - t.HActive, vb = t.VTotal - t.VActive, hf = t.HSyncStart - t.HActive, hs = t.HSyncEnd - t.HSyncStart,
+                    vf = t.VSyncStart - t.VActive, vs = t.VSyncEnd - t.VSyncStart, c = t.PixelClockKHz / 10;
+        const UCHAR n[18] = { (UCHAR)c, (UCHAR)(c >> 8), (UCHAR)t.HActive, (UCHAR)hb, (UCHAR)(t.HActive >> 8 << 4 | hb >> 8), (UCHAR)t.VActive, (UCHAR)vb,
+                              (UCHAR)(t.VActive >> 8 << 4 | vb >> 8), (UCHAR)hf, (UCHAR)hs, (UCHAR)(vf << 4 | (vs & 15)),
+                              (UCHAR)(hf >> 8 << 6 | hs >> 8 << 4 | vf >> 4 << 2 | vs >> 4), 0, 0, 0, 0, 0, Flags };
+        memcpy(d, n, 18);
+    }
+    void Add(const INTEL_DISPLAY_TIMING& t, UCHAR Flags = 0x1E) { Timing(b + Next, t, Flags); Next += 18; }
+    void Add(UCHAR Tag, const std::vector<UCHAR>& Data)
+    {
+        b[Next + 3] = Tag;
+        for (size_t i = 0; i < Data.size(); ++i) b[Next + 4 + i] = Data[i];
+        Next += 18;
+    }
+    void Standard(int i, UCHAR x, UCHAR y) { b[38 + 2 * i] = x; b[39 + 2 * i] = y; }
+    void Extend(const std::vector<UCHAR>& Data) { b[126] = 1; for (size_t i = 0; i < Data.size(); ++i) b[128 + i] = Data[i]; }
+    const UCHAR* Done()
+    {
+        for (int k = 0; k < 256; k += 128)
+        {
+            b[k + 127] = 0;
+            for (int i = 0; i < 127; ++i) b[k + 127] = (UCHAR)(b[k + 127] - b[k + i]);
+        }
+        return b;
+    }
+};
+
+static const INTEL_DISPLAY_TIMING Hd1080 = { 148500, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125, TRUE, TRUE };
+
+static std::string Names(const INTEL_MODES& m)
+{
+    std::string All;
+    for (ULONG i = 0; i < m.Count; ++i)
+    {
+        const INTEL_DISPLAY_TIMING& t = m.List[i];
+        char One[40];
+        sprintf_s(One, "%s%lux%lu@%lu%s", i ? " " : "", t.HActive, t.VActive, IntelHwRefreshRate(&t), t.Preferred ? "*" : "");
+        All += One;
+    }
+    return All;
+}
+
+static void Expect(const INTEL_MODES& m, const char* Wanted)
+{
+    const std::string Got = Names(m);
+    ++Checks;
+    if (Got != Wanted) { ++Failures; printf("FAIL %s:\n  got    %s\n  wanted %s\n", Case.c_str(), Got.c_str(), Wanted); }
+    ULONG Preferred = 0;
+    for (ULONG i = 0; i < m.Count; ++i)
+    {
+        const INTEL_DISPLAY_TIMING& t = m.List[i];
+        Preferred += t.Preferred;
+        const IGFX_TIMING g = { t.PixelClockKHz, 0, (UINT16)t.HActive, (UINT16)t.HSyncStart, (UINT16)t.HSyncEnd, (UINT16)t.HTotal,
+                                (UINT16)t.VActive, (UINT16)t.VSyncStart, (UINT16)t.VSyncEnd, (UINT16)t.VTotal };
+        Check(IntelHwCheckTiming(&g, 210000), "timing", t.HActive, t.PixelClockKHz);
+        Check(t.Pitch == IgfxPitch(t.HActive * 4) && t.BitsPerPixel == 32 && !t.Custom && !t.Left, "other fields", t.HActive);
+    }
+    Check(Preferred == 1, "one preferred mode", Preferred);
+    Check(m.Count <= INTEL_MAX_MODES - IGFX_CUSTOM_MODES, "room for own modes", m.Count);
+}
+
+// What this monitor can show at that port of a Q35, read over the wires
+static void Plug(const UCHAR* Edid, bool Dvi, INTEL_MODES* m)
+{
+    SimReset(PCI_DEVICE_ID_INTEL_Q35_D);
+    SIM_SDVO& e = Sim.Sdvo[0];
+    e.There = true;
+    e.Outputs = 1;
+    e.Attached = Dvi ? 1 : 0;
+    if (Dvi) e.Edid = Edid; else Sim.Vga = Edid;
+    Check(NT_SUCCESS(SimStart(&Dev)), "start");
+    IntelHwFindMonitors(&Dev, Now);
+    const ULONG Child = Dvi ? 0 : 1;
+    Check(Now[Child].Connected && Now[Child].HasEdid && Now[Child].Bus == (ULONG)(Dvi ? INTEL_REG_GPIOE : INTEL_REG_GPIOA), "monitor", Now[Child].Bus);
+    Check(!memcmp(Now[Child].Edid, Edid, Edid[126] ? 256 : 128), "EDID");
+    IntelHwSetupModes(&Dev, Child, Now[Child].Edid, m);
+}
+
+static void MonitorModes()
+{
+    static INTEL_MODES m, Other, Shared;
+    Case = "flat screen, 1920x1080";
+    {
+        EDID e(true);
+        e.b[35] = 0x25; e.b[36] = 0x08; // 640x480 at 60 and 75, 800x600 at 60, 1024x768 at 60
+        e.Add(Hd1080);
+        e.Standard(0, 0x71, 0x4F); e.Standard(1, 0x81, 0x80); e.Standard(2, 0x81, 0x40); e.Standard(3, 0x90, 0x40); // 1152x864@75, 1280x1024, 1280x960, 1400x1050
+        e.Standard(4, 0x95, 0x00); e.Standard(5, 0xA9, 0xC0); e.Standard(6, 0xB3, 0x00); e.Standard(7, 0xD1, 0xC0); // 1440x900, 1600x900, 1680x1050, 1920x1080
+        Plug(e.Done(), true, &m);
+        Expect(m, "640x480@60 640x480@75 800x600@60 1024x768@60 1152x864@75 1280x720@60 1280x960@60 1280x1024@60 1400x1050@60 "
+                  "1440x900@60 1600x900@60 1680x1050@60 1920x1080@60*");
+        NoFaults();
+    }
+    Case = "CRT with a range";
+    {
+        // 1024x768 at 85 Hz is its best one, 1600x1200 the biggest. 50 to 120 Hz, 30 to 95 kHz, 200 MHz
+        EDID e(false, 3);
+        e.b[35] = 0x20; e.b[36] = 0x08;
+        const INTEL_DISPLAY_TIMING Own = { 94500, 1024, 1072, 1168, 1376, 768, 769, 772, 808, TRUE, TRUE };
+        e.Add(Own);
+        e.Add(0xFD, { 0, 50, 120, 30, 95, 20, 0, 0x0A });
+        e.Standard(0, 0xA9, 0x40); // 1600x1200 at 60
+        e.Standard(1, 0x81, 0x59); // 1280x960 at 85
+        e.Standard(2, 0x71, 0x63); // 1152x864 at 95 is not in the table.
+        Plug(e.Done(), false, &m);
+        const INTEL_DISPLAY_TIMING* c = IntelHwFindSignal(&m, 1152, 864, 0, 0, 0);
+        Expect(m, "640x480@60 640x480@67 640x480@73 640x480@75 640x480@85 800x600@60 800x600@56 800x600@72 800x600@75 800x600@85 832x624@75 "
+                  "848x480@60 1024x768@85* 1024x768@60 1024x768@70 1024x768@75 1152x864@75 1152x864@95 1280x720@60 1280x768@75 1280x768@85 "
+                  "1280x800@75 1280x800@85 1280x960@85 1280x1024@75 1280x1024@85 1366x768@60 1400x1050@75 1400x1050@85 1440x900@75 1440x900@85 "
+                  "1600x1200@60 1600x1200@65 1600x1200@70");
+        Check(c != NULL, "made timing");
+        NoFaults();
+    }
+    Case = "TV with an extension";
+    {
+        EDID e(true);
+        const INTEL_DISPLAY_TIMING Uhd = { 594000, 3840, 4016, 4104, 4400, 2160, 2168, 2178, 2250, TRUE, TRUE };
+        e.Add(Uhd); // Too much for these chips
+        std::vector<UCHAR> x = { 2, 3, 13, 0, 0x48, 0x90, 5, 4, 3, 31, 34, 63, 20 }; // One is marked, two are interlaced, one is too fast.
+        x.resize(31);
+        const INTEL_DISPLAY_TIMING Own = { 85500, 1366, 1436, 1579, 1792, 768, 771, 774, 798, TRUE, TRUE };
+        EDID::Timing(&x[13], Own);
+        e.Extend(x);
+        Plug(e.Done(), true, &m);
+        Expect(m, "640x480@60 720x480@60 800x600@60 1024x768@60 1280x720@60 1366x768@60* 1920x1080@60 1920x1080@50 1920x1080@30");
+        // A broken extension
+        e.b[200] ^= 1;
+        SimReset(PCI_DEVICE_ID_INTEL_Q35_D);
+        Sim.Vga = e.b;
+        SimStart(&Dev);
+        IntelHwFindMonitors(&Dev, Now);
+        Check(Now[0].HasEdid && !IntelHwHasExtension(Now[0].Edid), "the first block still counts"); // One output now
+        IntelHwSetupModes(&Dev, 0, Now[0].Edid, &m);
+        Expect(m, "640x480@60 800x600@60 1024x768@60* 1280x720@60");
+        NoFaults();
+    }
+    Case = "no timing of its own that works";
+    {
+        EDID e(true);
+        const INTEL_DISPLAY_TIMING Qhd = { 241500, 2560, 2608, 2640, 2720, 1440, 1443, 1448, 1481, TRUE, FALSE };
+        e.Add(Qhd);
+        e.Add(Hd1080, 0x9E); // Interlaced
+        e.Standard(0, 0xD1, 0x00); e.Standard(1, 0xD1, 0xC0); e.Standard(2, 0x81, 0x80); // 1920x1200, 1920x1080, 1280x1024
+        Plug(e.Done(), true, &m);
+        Expect(m, "640x480@60 800x600@60 1024x768@60 1280x720@60 1280x1024@60 1920x1080@60 1920x1200@60*");
+        const INTEL_DISPLAY_TIMING* w = IntelHwFindMode(&m, 1920, 1200);
+        Check(w->PixelClockKHz == 154000, "reduced blanking for DVI", w->PixelClockKHz);
+        Plug(e.Done(), false, &m);
+        w = IntelHwFindMode(&m, 1920, 1200);
+        Check(w->PixelClockKHz == 193250, "whole blanking for VGA", w->PixelClockKHz);
+        NoFaults();
+    }
+    Case = "every established timing";
+    {
+        EDID e(false);
+        e.b[35] = e.b[36] = e.b[37] = 0xFF;
+        e.Add(Hd1080);
+        Plug(e.Done(), false, &m);
+        Expect(m, "640x480@60 640x480@67 640x480@73 640x480@75 800x600@60 800x600@56 800x600@72 800x600@75 832x624@75 1024x768@60 1024x768@70 "
+                  "1024x768@75 1152x864@75 1280x720@60 1280x1024@75 1920x1080@60*");
+        EDID f(false);
+        f.Add(Hd1080);
+        f.Add(0xF7, { 0, 0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+        Plug(f.Done(), false, &m);
+        Expect(m, "640x480@60 640x480@85 800x600@60 800x600@85 848x480@60 1024x768@60 1024x768@85 1152x864@75 1280x720@60 1280x768@60 1280x768@75 "
+                  "1280x768@85 1280x960@60 1280x960@85 1280x1024@60 1280x1024@85 1360x768@60 1400x1050@60 1400x1050@75 1400x1050@85 1440x900@60 "
+                  "1440x900@75 1440x900@85 1600x1200@60 1600x1200@65 1600x1200@70 1600x1200@75 1680x1050@60 1680x1050@75 1792x1344@60 "
+                  "1920x1080@60* 1920x1200@60");
+        NoFaults();
+    }
+    Case = "PiKVM";
+    {
+        static const UCHAR Real[2][128] =
+        {
+            {
+                0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x00,0x31,0xD8,0x70,0x77,0x01,0x01,0x01,0x01,0x23,0x1A,0x01,0x03,0x80,0x35,0x1E,0x78,0x0E,0x05,0x65,0xA7,0x56,0x52,0x9C,0x27,
+                0x0F,0x50,0x54,0x3F,0xED,0x00,0xB3,0x00,0xA9,0xC0,0x95,0x00,0x90,0x40,0x81,0x80,0x81,0x40,0x81,0xC0,0x71,0x4F,0xEE,0x2C,0x80,0xA0,0x70,0x38,0x1A,0x40,0x30,0x20,
+                0x35,0x00,0x40,0x44,0x21,0x00,0x00,0x02,0x00,0x00,0x00,0xFF,0x00,0x43,0x41,0x46,0x45,0x42,0x41,0x42,0x45,0x0A,0x20,0x20,0x20,0x20,0x00,0x00,0x00,0xFD,0x00,0x32,
+                0x4B,0x0F,0x52,0x11,0x00,0x0A,0x20,0x20,0x20,0x20,0x20,0x20,0x00,0x00,0x00,0xFC,0x00,0x50,0x69,0x4B,0x56,0x4D,0x0A,0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x01,0x8B,
+            },
+            {
+                0x02,0x03,0x17,0x31,0x4A,0x04,0x9F,0x13,0x22,0x3E,0x21,0x3D,0x20,0x3C,0x01,0x67,0x03,0x0C,0x00,0x10,0x00,0x80,0x2D,0xEE,0x2C,0x80,0xA0,0x70,0x38,0x1A,0x40,0x30,
+                0x20,0x35,0x00,0x40,0x44,0x21,0x00,0x00,0x02,0x01,0x1D,0x00,0x72,0x51,0xD0,0x1E,0x20,0x6E,0x28,0x35,0x00,0x0F,0x28,0x21,0x00,0x00,0x1E,
+            },
+        };
+        static UCHAR Whole[256];
+        memcpy(Whole, Real, 256);
+        Whole[255] = 0xCD;
+        Plug(Whole, true, &m);
+        Expect(m, "640x480@60 640x480@67 640x480@73 640x480@75 800x600@60 800x600@56 800x600@72 800x600@75 832x624@75 1024x768@60 1024x768@70 "
+                  "1152x864@75 1280x720@60 1280x720@50 1280x960@60 1280x1024@60 1280x1024@75 1400x1050@60 1440x900@60 1600x900@60 "
+                  "1680x1050@60 1920x1080@50* 1920x1080@30 1920x1080@25 1920x1080@24");
+        NoFaults();
+    }
+    Case = "more descriptors";
+    {
+        EDID e(true);
+        e.Add(Hd1080);
+        e.Add(0xF7, { 0, 0x0A, 0x02, 0x82, 0xE0, 0x00, 0x02, 0x00 });
+        // 1024x768@85, 1280x768 reduced, 1280x1024@60, 1360x768, 1440x900 both, 1920x1200 reduced
+        e.Add(0xFA, { 0, 0x81, 0x99, 0x8B, 0xC0, 1, 1, 1, 1, 1, 1, 1, 1 }); // 1280x1024@85, 1360x765 means 768 lines
+        e.b[e.Next - 18 + 17] = 0x0A;
+        Plug(e.Done(), true, &m);
+        Expect(m, "640x480@60 800x600@60 1024x768@60 1024x768@85 1280x720@60 1280x768@60 1280x1024@60 1280x1024@85 1360x768@60 1440x900@60 "
+                  "1920x1080@60* 1920x1200@60");
+        Check(IntelHwFindMode(&m, 1280, 768)->PixelClockKHz == 68250 && IntelHwFindMode(&m, 1440, 900)->PixelClockKHz == 88750, "reduced blanking");
+        NoFaults();
+    }
+    Case = "timings of the VTB";
+    {
+        EDID e(false);
+        e.Add(Hd1080);
+        std::vector<UCHAR> x = { 0x10, 1, 1, 1, 2 };
+        x.resize(23);
+        const INTEL_DISPLAY_TIMING Own = { 119000, 1680, 1728, 1760, 1840, 1050, 1053, 1059, 1080, TRUE, FALSE };
+        EDID::Timing(&x[5], Own);
+        for (UCHAR v : { 9, 9, 9, 0x81, 0x8F, 0x61, 0x40 }) x.push_back(v); // A CVT code, 1280x1024 at 75, 1024x768 at 60
+        e.Extend(x);
+        Plug(e.Done(), false, &m);
+        Expect(m, "640x480@60 800x600@60 1024x768@60 1280x720@60 1280x1024@75 1680x1050@60 1920x1080@60*");
+        NoFaults();
+    }
+
+    Case = "formula for other sizes";
+    {
+        // Against the table, which was made with the same formula
+        static const struct { UCHAR x, y; ULONG Clock, HTotal, VTotal, HSyncStart, VSyncEnd; } Known[] =
+        {
+            { 0x75, 0x0F, 96250, 1536, 836, 0, 0 },    // 1184x740 at 75, 16:10. Only the shape is checked.
+            { 0xC1, 0x40, 0, 0, 0, 0, 0 },             // 1792x1344 is in the table.
+            { 0xD1, 0x40, 233500, 2592, 1493, 0, 0 },  // 1920x1440, too fast for the chip
+            { 0x89, 0xC0, 0, 0, 0, 0, 0 },             // 1344x756
+        };
+        for (const auto& k : Known)
+        {
+            EDID e(false);
+            e.Add(Hd1080);
+            e.Standard(0, k.x, k.y);
+            Plug(e.Done(), false, &m);
+            const ULONG w = (k.x + 31) * 8, Shape = k.y >> 6, h = Shape == 0 ? w * 10 / 16 : Shape == 1 ? w * 3 / 4 : Shape == 2 ? w * 4 / 5 : w * 9 / 16;
+            const INTEL_DISPLAY_TIMING* t = IntelHwFindMode(&m, w, h & ~1u);
+            if (w == 1920) { Check(!t, "too fast"); continue; }
+            Check(t && IntelHwRefreshRate(t) == (k.y & 63) + 60u, "refresh rate", w, h);
+            if (!t) continue;
+            // At least 550 us of blanking after the picture, and about 20 percent of each line
+            const double Line = (double)t->HTotal / t->PixelClockKHz;
+            Check((t->VTotal - t->VSyncStart) * Line * 1000 >= 545, "vertical blanking", w, (t->VTotal - t->VSyncStart) * Line * 1000);
+            Check(t->HTotal > t->HActive * 1.2 && t->HTotal < t->HActive * 1.45, "horizontal blanking", w, t->HTotal);
+        }
+        NoFaults();
+    }
+
+    Case = "clones";
+    {
+        EDID a(true), b(false);
+        a.b[35] = 1; a.b[36] = 0x49; // 800x600 at 60 and 75, 1024x768 at 60, 1280x1024 at 75
+        a.Add(Hd1080);
+        a.Standard(0, 0x81, 0x80);
+        b.b[35] = 1; b.b[36] = 0x08;
+        const INTEL_DISPLAY_TIMING Own = { 135000, 1280, 1296, 1440, 1688, 1024, 1025, 1028, 1066, TRUE, TRUE };
+        b.Add(Own);
+        a.Done();
+        b.Done();
+        SimReset(PCI_DEVICE_ID_INTEL_Q35_D);
+        Sim.Sdvo[0].There = true;
+        Sim.Sdvo[0].Outputs = Sim.Sdvo[0].Attached = 1;
+        Sim.Sdvo[0].Edid = a.b;
+        Sim.Vga = b.b;
+        SimStart(&Dev);
+        IntelHwFindMonitors(&Dev, Now);
+        IntelHwSetupModes(&Dev, 0, Now[0].Edid, &m);
+        IntelHwSetupModes(&Dev, 1, Now[1].Edid, &Other);
+        IntelHwSharedModes(&m, &Other, &Shared);
+        Expect(Shared, "640x480@60 800x600@60 1024x768@60 1280x720@60 1280x1024@75*"); // Not 60 Hz, which the second does not name
+        // Nothing in common for this size: 60 Hz is the safest.
+        for (ULONG i = 0; i < Other.Count; ++i) if (Other.List[i].HActive == 1280 && Other.List[i].VActive == 1024) Other.List[i].PixelClockKHz = 157500;
+        IntelHwSharedModes(&m, &Other, &Shared);
+        Expect(Shared, "640x480@60 800x600@60 1024x768@60 1280x720@60 1280x1024@60*");
+        NoFaults();
+    }
+
+    // Everything at once stays within the list, and every mode can be set.
+    Case = "a long list";
+    for (int Dvi = 0; Dvi < 2; ++Dvi)
+    {
+        EDID e(Dvi != 0, 3);
+        e.b[35] = e.b[36] = e.b[37] = 0xFF;
+        e.Add(Hd1080);
+        e.Add(0xF7, { 0, 0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF });
+        e.Add(0xFD, { 0, 40, 200, 20, 200, 25 });
+        for (int i = 0; i < 8; ++i) e.Standard(i, (UCHAR)(0x60 + 7 * i), (UCHAR)(i << 6 | i));
+        std::vector<UCHAR> x = { 2, 3, 36, 0, 0x5F };
+        for (UCHAR v = 1; v < 32; ++v) x.push_back(v);
+        e.Extend(x);
+        Plug(e.Done(), Dvi != 0, &m);
+        Check(m.Count > 45 && m.Count <= INTEL_MAX_MODES - IGFX_CUSTOM_MODES, "modes", m.Count);
+        for (ULONG i = 0; i < m.Count; ++i)
+        {
+            const INTEL_DISPLAY_TIMING& t = m.List[i];
+            Check(Set(Dvi ? 0 : 1, Dvi ? INTEL_PORT_DVI : INTEL_PORT_VGA, t), "mode", t.HActive, t.PixelClockKHz);
+            const bool b = Dev.Pipes[Dvi ? 0 : 1].PipeB != 0;
+            const double Clock = PllKHz(Reg(b ? INTEL_REG_DPLL_B : INTEL_REG_DPLL_A), Reg(b ? 0x6048 : 0x6040), 96000);
+            const double Factor = Dvi ? (t.PixelClockKHz >= 100000 ? 1 : t.PixelClockKHz >= 50000 ? 2 : 4) : 1;
+            Check(Near(Clock, t.PixelClockKHz * Factor, 0.01), "clock", Clock, t.PixelClockKHz);
+            if (Dvi) Check(t.PixelClockKHz <= 165000, "one link", t.PixelClockKHz);
+        }
+        NoFaults();
+    }
+}
+
+// Commands to the processor of a monitor
+static void MonitorCommands()
+{
+    // "Get brightness" and its answer: 50 of 100
+    static const UCHAR Ask[] = { 0x51, 0x82, 0x01, 0x10, 0xAC }, Answer[] = { 0x6E, 0x88, 0x02, 0x00, 0x10, 0x00, 0x00, 0x64, 0x00, 0x32, 0xF2 };
+    for (int Dvi = 0; Dvi < 2; ++Dvi)
+    {
+        Case = Dvi ? "DDC/CI over DVI" : "DDC/CI over VGA";
+        static INTEL_MODES m;
+        Plug(Dvi ? Digital : Analog, Dvi != 0, &m);
+        SIM_DDC& d = Dvi ? Sim.Sdvo[0].Ddc : Sim.VgaDdc;
+        const ULONG Bus = Now[Dvi ? 0 : 1].Bus;
+        UCHAR Got[64];
+        Check(IntelHwDdcWrite(&Dev, Bus, Ask, sizeof(Ask)) == STATUS_GRAPHICS_I2C_DEVICE_DOES_NOT_EXIST, "nobody there");
+        Check(IntelHwDdcRead(&Dev, Bus, TRUE, Got, sizeof(Got)) == STATUS_GRAPHICS_I2C_DEVICE_DOES_NOT_EXIST, "nobody answers");
+        Check(IntelHwDdcWrite(&Dev, 0, Ask, sizeof(Ask)) == STATUS_GRAPHICS_I2C_NOT_SUPPORTED, "no pins");
+        d.There = true;
+        memcpy(d.Answer, Answer, sizeof(Answer));
+        for (ULONG Hold = 0; Hold <= 2000; Hold += 1000)
+        {
+            d.Hold = Hold;
+            d.Got.clear();
+            Check(NT_SUCCESS(IntelHwDdcWrite(&Dev, Bus, Ask, sizeof(Ask))), "command", Hold);
+            Check(d.Got.size() == 6 && d.Got[0] == 0x6E && !memcmp(&d.Got[1], Ask, 5), "what the monitor hears", (double)d.Got.size());
+            Check(NT_SUCCESS(IntelHwDdcRead(&Dev, Bus, TRUE, Got, sizeof(Got))) && !memcmp(Got, Answer, sizeof(Answer)) && !Got[sizeof(Answer)], "answer", Hold);
+            Check(d.Got.back() == 0x6F && d.Reads == sizeof(Answer), "no byte too many", d.Reads);
+            Check(NT_SUCCESS(IntelHwDdcRead(&Dev, Bus, FALSE, Got, 5)) && !memcmp(Got, Answer, 5) && d.Reads == 5, "with a fixed length", d.Reads);
+            Check(IntelHwDdcRead(&Dev, Bus, TRUE, Got, 10) == STATUS_BUFFER_TOO_SMALL, "small buffer");
+            Check(IntelHwDdcRead(&Dev, Bus, TRUE, Got, 2) == STATUS_BUFFER_TOO_SMALL, "tiny buffer");
+            Check(NT_SUCCESS(IntelHwDdcRead(&Dev, Bus, TRUE, Got, 11)), "just enough");
+        }
+        d.Hold = 0;
+        INTEL_MONITOR Again[INTEL_MAX_MONITORS];
+        Check(IntelHwFindMonitors(&Dev, Again) && !memcmp(Again, Now, sizeof(Now)), "the EDID can still be read");
+        IntelHwSetPower(&Dev, FALSE, FALSE);
+        Check(!NT_SUCCESS(IntelHwDdcWrite(&Dev, Bus, Ask, sizeof(Ask))), "not during sleep");
+        NoFaults();
+    }
+}
+
 // 1920x1080 with reduced blanking
 static const IGFX_TIMING FullHd = { 138500, IGFX_TIMING_HSYNC_POSITIVE, 1920, 1968, 2000, 2080, 1080, 1083, 1088, 1111 };
 
@@ -1108,6 +1475,8 @@ int main(int Count, char**){
     Cards();
     ChipPicture();
     CardPicture();
+    MonitorModes();
+    MonitorCommands();
     CustomModes();
     SelfRefresh();
     Dimming();

@@ -151,9 +151,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ShowSettings(_In_ ULONG Child, _In_ BOOLEAN TvCha
     ULONG Targets = 0;
     for (ULONG i = 0; i < ChildCount(); ++i)
         if (P->Ports & m_HwDevice.MonitorPorts[i]) Targets |= 1u << i;
-    INTEL_MODES* Modes = (INTEL_MODES*)ExAllocatePoolWithTag(PagedPool, sizeof(INTEL_MODES), SETTINGS_TAG);
+    INTEL_MODES* Modes = ModesOf(Targets);
     if (Modes == NULL) return STATUS_NO_MEMORY;
-    ModesOf(Targets, Modes);
     const INTEL_DISPLAY_TIMING* Mode = IntelHwFindSignal(Modes, P->Mode.HActive, P->Mode.VActive, P->Mode.HTotal, P->Mode.VTotal, P->Mode.PixelClockKHz);
     NTSTATUS Status = STATUS_SUCCESS;
     if (Mode != NULL && (TvChanged || IntelHwSameMode(Mode, &P->Mode)))
@@ -167,7 +166,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ShowSettings(_In_ ULONG Child, _In_ BOOLEAN TvCha
         if (TvChanged || RtlCompareMemory(&Next, &P->Mode, sizeof(Next)) != sizeof(Next))
             Status = IntelHwRetime(&m_HwDevice, (ULONG)(P - m_HwDevice.Pipes), &Next);
     }
-    ExFreePoolWithTag(Modes, SETTINGS_TAG);
+    ExFreePool(Modes);
     return Status;
 }
 

@@ -228,7 +228,7 @@ BddDdiDispatchIoRequest(
 }
 
 static VOID
-BddBrightnessInterfaceRef(_In_ PVOID Context)
+BddInterfaceRef(_In_ PVOID Context)
 {
     PAGED_CODE();
     UNREFERENCED_PARAMETER(Context);
@@ -275,6 +275,39 @@ BddDdiGetBrightness(
     return pBDD->GetBrightness(Brightness);
 }
 
+static NTSTATUS
+BddDdiI2CTransmitDataToDisplay(
+    _In_ PVOID Context,
+    _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
+    _In_ ULONG Address,
+    _In_ ULONG DataLength,
+    _In_reads_bytes_(DataLength) CONST VOID* Data)
+{
+    PAGED_CODE();
+    BDD_ASSERT_CHK(Context != NULL);
+
+    BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(Context);
+    if (!pBDD->IsDriverActive()) return STATUS_UNSUCCESSFUL;
+    return pBDD->SendToMonitor(TargetId, Address, Data, DataLength);
+}
+
+static NTSTATUS
+BddDdiI2CReceiveDataFromDisplay(
+    _In_ PVOID Context,
+    _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
+    _In_ ULONG Address,
+    _In_ ULONG Flags,
+    _In_ ULONG DataLength,
+    _Out_writes_bytes_(DataLength) PVOID Data)
+{
+    PAGED_CODE();
+    BDD_ASSERT_CHK(Context != NULL);
+
+    BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(Context);
+    if (!pBDD->IsDriverActive()) return STATUS_UNSUCCESSFUL;
+    return pBDD->ReceiveFromMonitor(TargetId, Address, Flags, Data, DataLength);
+}
+
 NTSTATUS
 BddDdiQueryInterface(
     _In_ CONST PVOID      pDeviceContext,
@@ -288,11 +321,31 @@ BddDdiQueryInterface(
         0xFDE5BBA4u, 0xB3F9u, 0x46FBu, { 0xBD, 0xAA, 0x07, 0x28, 0xCE, 0x31, 0x00, 0xB4 }
     };
 
+    // GUID_DEVINTERFACE_I2C {2564AA4F-DDDB-4495-B497-6AD4A84163D7}
+    static const GUID kGuidI2c = {
+        0x2564AA4Fu, 0xDDDBu, 0x4495u, { 0xB4, 0x97, 0x6A, 0xD4, 0xA8, 0x41, 0x63, 0xD7 }
+    };
+
     BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(pDeviceContext);
-    if (!pBDD->IsDriverActive() || QueryInterface == NULL || QueryInterface->InterfaceType == NULL)
+    if (QueryInterface == NULL || QueryInterface->InterfaceType == NULL) return STATUS_NOT_SUPPORTED;
+
+    // Windows asks for this one only once, before it starts the device.
+    if (RtlCompareMemory(QueryInterface->InterfaceType, &kGuidI2c, sizeof(GUID)) == sizeof(GUID))
     {
-        return STATUS_NOT_SUPPORTED;
+        if (QueryInterface->Size < sizeof(DXGK_I2C_INTERFACE) || QueryInterface->Interface == NULL) return STATUS_NOT_SUPPORTED;
+        DXGK_I2C_INTERFACE* pI2c = reinterpret_cast<DXGK_I2C_INTERFACE*>(QueryInterface->Interface);
+        pI2c->Size                            = sizeof(DXGK_I2C_INTERFACE);
+        pI2c->Version                         = DXGK_I2C_INTERFACE_VERSION_1;
+        pI2c->Context                         = pBDD;
+        pI2c->InterfaceReference              = BddInterfaceRef;
+        pI2c->InterfaceDereference            = BddInterfaceRef;
+        pI2c->DxgkDdiI2CTransmitDataToDisplay = BddDdiI2CTransmitDataToDisplay;
+        pI2c->DxgkDdiI2CReceiveDataFromDisplay = BddDdiI2CReceiveDataFromDisplay;
+        IGFX_LOG_INFO("QueryInterface(I2C) OK, version %u", QueryInterface->Version);
+        return STATUS_SUCCESS;
     }
+
+    if (!pBDD->IsDriverActive()) return STATUS_NOT_SUPPORTED;
 
     if (RtlCompareMemory(QueryInterface->InterfaceType, &kGuidBrightness, sizeof(GUID)) == sizeof(GUID))
     {
@@ -309,8 +362,8 @@ BddDdiQueryInterface(
         pBright->Size                  = sizeof(DXGK_BRIGHTNESS_INTERFACE);
         pBright->Version               = DXGK_BRIGHTNESS_INTERFACE_VERSION_1;
         pBright->Context               = pBDD;
-        pBright->InterfaceReference    = BddBrightnessInterfaceRef;
-        pBright->InterfaceDereference  = BddBrightnessInterfaceRef;
+        pBright->InterfaceReference    = BddInterfaceRef;
+        pBright->InterfaceDereference  = BddInterfaceRef;
         pBright->GetPossibleBrightness = BddDdiGetPossibleBrightness;
         pBright->SetBrightness         = BddDdiSetBrightness;
         pBright->GetBrightness         = BddDdiGetBrightness;

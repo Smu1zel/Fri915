@@ -306,7 +306,13 @@ inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Conte
     if (Ready && c.Width && !(CurrentMode(*d, &Current) && SameMode(Current, Mode)))
     {
         // Windows goes back by itself if this program ends too early.
-        ModeChanged = SetWindowsMode(*d, &Mode, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL;
+        // Windows 11 lists the modes of a monitor that came back a moment before it can set them.
+        for (int i = 0; i < 20 && !ModeChanged; ++i)
+        {
+            if (i) Pause(250);
+            ModeChanged = SetWindowsMode(*d, &Mode, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL;
+            if (!Replugged) break;
+        }
         if (!ModeChanged) { Ready = false; Result = RESULT_WINDOWS; }
         Pause(300);
     }
@@ -345,7 +351,7 @@ inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Conte
     if (HadMode && CurrentMode(*d, &Current) && !SameMode(Current, Old))
     {
         Old.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
-        SetWindowsMode(*d, &Old, 0);
+        for (int i = 0; i < 20 && SetWindowsMode(*d, &Old, 0) != DISP_CHANGE_SUCCESSFUL; ++i) Pause(250);
         Pause(300);
     }
     ReadAgain(d);

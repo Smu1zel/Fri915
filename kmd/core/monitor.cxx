@@ -45,6 +45,15 @@ static VOID MonitorSleep(_In_ ULONG Milliseconds)
     KeDelayExecutionThread(KernelMode, FALSE, &Interval);
 }
 
+// An extension that could not be read this time does not make it another monitor.
+static BOOLEAN IsSameEdid(_In_reads_(INTEL_EDID_SIZE) const UCHAR* a, _In_reads_(INTEL_EDID_SIZE) const UCHAR* b)
+{
+    PAGED_CODE();
+
+    if (RtlCompareMemory(a, b, EDID_V1_BLOCK_SIZE) != EDID_V1_BLOCK_SIZE) return FALSE;
+    return !IntelHwHasExtension(a) || !IntelHwHasExtension(b) || RtlCompareMemory(a, b, INTEL_EDID_SIZE) == INTEL_EDID_SIZE;
+}
+
 VOID BASIC_DISPLAY_DRIVER::MonitorThreadStart(_In_ PVOID Context)
 {
     PAGED_CODE();
@@ -194,7 +203,7 @@ BOOLEAN BASIC_DISPLAY_DRIVER::FindMonitors(_In_ BOOLEAN Sure, _Out_ ULONG* Gone,
         if (!Good && !Now[i].Cable) All = FALSE;
         if (m->Connected && Now[i].Cable && Now[i].Cable == m->Cable) continue;
         // A monitor whose EDID cannot be read now is most likely the one that was there before.
-        if (m->Connected && !Now[i].Cable && (!Good || (m->HasEdid && RtlCompareMemory(Now[i].Edid, m->Edid, sizeof(m->Edid)) == sizeof(m->Edid)))) continue;
+        if (m->Connected && !Now[i].Cable && (!Good || (m->HasEdid && IsSameEdid(Now[i].Edid, m->Edid)))) continue;
         TakeMonitor(i, &Now[i]);
         if (m->Connected) *Gone |= Bit;
         *Came |= Bit;

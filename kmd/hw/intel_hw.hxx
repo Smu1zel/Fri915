@@ -115,17 +115,21 @@ typedef struct _INTEL_HW_DEVICE INTEL_HW_DEVICE;
 #define INTEL_MAX_PIPES    2u
 #define INTEL_MAX_MONITORS 2u
 
+// The first block and one extension, which is zero if there is none or it cannot be read
+#define INTEL_EDID_SIZE 256u
+
 // A port without an EDID is Connected if something else tells that there is a monitor
 struct INTEL_MONITOR
 {
     BOOLEAN Connected;
     BOOLEAN HasEdid;
     ULONG   Cable; // Of a TV, INTEL_TV_*. Another one is like another monitor.
-    UCHAR   Edid[128];
+    ULONG   Bus;   // Pins that its EDID came from, for DDC/CI. 0 if there is no such monitor.
+    UCHAR   Edid[INTEL_EDID_SIZE];
 };
 
 // What a monitor can show. The preferred mode is marked.
-#define INTEL_MAX_MODES (17u + IGFX_CUSTOM_MODES)
+#define INTEL_MAX_MODES (56u + IGFX_CUSTOM_MODES)
 
 struct INTEL_MODES
 {
@@ -315,6 +319,7 @@ typedef struct _INTEL_HW_DEVICE
     USHORT                 SdvoOutput;
     UCHAR                  SdvoSlave;
     UCHAR                  SdvoDdcBus;
+    BOOLEAN                DdcSlow;         // Wait longer for the other side
     USHORT                 SdvoTvOutputs;   // All that are for a TV
     UCHAR                  SdvoInput[16];   // Timing that the TV encoder wants, as it gave it
     ULONG                  Tv;              // INTEL_TV_CHIP or INTEL_TV_SDVO if there is a socket
@@ -549,10 +554,20 @@ ULONG IntelHwSeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev);
 // anywhere, nothing has changed.
 BOOLEAN IntelHwFindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL_MAX_MONITORS) INTEL_MONITOR* Monitors);
 
-// Fill the mode list. The first detailed timing of a validated EDID becomes the preferred mode.
+// Talk to the processor of a monitor. Bus is the one in INTEL_MONITOR. Data starts after the address.
+#define INTEL_DDC_CI 0x6Eu
+NTSTATUS IntelHwDdcWrite(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Bus, _In_reads_(Size) const UCHAR* Data, _In_ ULONG Size);
+// Counted: the answer has its length in it, as all of DDC/CI.
+NTSTATUS IntelHwDdcRead(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Bus, _In_ BOOLEAN Counted, _Out_writes_(Size) UCHAR* Data, _In_ ULONG Size);
+
+// Fill the mode list. The first detailed timing of a validated EDID becomes the preferred mode. The list
+// is too big for the kernel stack.
 // A laptop panel or a fixed output has one timing. Smaller modes are scaled up to it.
 // Monitor is an index into Dev->MonitorPorts.
-VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_reads_opt_(128) const UCHAR* Edid, _Out_ INTEL_MODES* Modes);
+VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_reads_opt_(INTEL_EDID_SIZE) const UCHAR* Edid, _Out_ INTEL_MODES* Modes);
+// Its part for a monitor with an EDID. Common are modes that every monitor gets.
+VOID IntelHwEdidModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_reads_(INTEL_EDID_SIZE) const UCHAR* Edid,
+                      _In_reads_(CommonCount) const INTEL_DISPLAY_TIMING* Common, _In_ ULONG CommonCount, _Inout_ INTEL_MODES* Modes);
 
 // The user's own modes, added to the list. Those that do not work here are left out.
 VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_ const IGFX_MONITOR_SETTINGS* Settings, _Inout_ INTEL_MODES* Modes);
@@ -566,9 +581,17 @@ BOOLEAN IntelHwSameMode(_In_ const INTEL_DISPLAY_TIMING* a, _In_ const INTEL_DIS
 BOOLEAN IntelHwSetTv(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const IGFX_TV_SETTINGS* Settings);
 ULONG IntelHwTvControls(_Inout_ INTEL_HW_DEVICE* Dev); // IGFX_TV_*
 
+// The first detailed timing of an EDID. FALSE if this chip cannot send it.
 BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_TIMING* Timing);
+BOOLEAN IntelHwParseTiming(_In_reads_(18) const UCHAR* Descriptor, _Out_ INTEL_DISPLAY_TIMING* Timing);
+ULONG IntelHwRefreshRate(_In_ const INTEL_DISPLAY_TIMING* Timing); // In whole Hz
 
-// What two monitors can show together, with the timing of the first
+static __inline BOOLEAN IntelHwHasExtension(_In_reads_(INTEL_EDID_SIZE) const UCHAR* Edid)
+{
+    return Edid[126] != 0 && Edid[128] != 0;
+}
+
+// What two monitors can show together, with a timing that both know if there is one, else of the first
 VOID IntelHwSharedModes(_In_ const INTEL_MODES* First, _In_ const INTEL_MODES* Second, _Out_ INTEL_MODES* Modes);
 ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev);
 

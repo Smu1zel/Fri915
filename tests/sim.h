@@ -5,6 +5,15 @@
 #include <string>
 #include <vector>
 
+struct SIM_DDC // The processor of a monitor, for DDC/CI
+{
+    bool   There;
+    UCHAR  Answer[64];      // Read from the start each time
+    ULONG  Hold;            // Microseconds that it holds the clock before each byte
+    std::vector<UCHAR> Got; // With the address of every transaction
+    ULONG  Reads;           // Bytes that the driver took
+};
+
 struct SIM_SDVO // An encoder behind SDVOB (0x70) or SDVOC (0x72)
 {
     bool   There;
@@ -13,7 +22,8 @@ struct SIM_SDVO // An encoder behind SDVOB (0x70) or SDVOC (0x72)
     UCHAR  Formats2;        // 32 to 39
     UCHAR  Formats3;        // 40 to 47
     bool   Stall, OddSize;  // In the timing it wants
-    const UCHAR* Edid;      // Of the DVI monitor behind it
+    const UCHAR* Edid;      // Of the DVI monitor behind it. 256 bytes if byte 126 is not zero, as for the others.
+    SIM_DDC Ddc;
     // What the driver set
     UCHAR  Regs[256];
     USHORT TargetOutput, ActiveOutputs, Map;
@@ -31,6 +41,7 @@ struct SIM
     USHORT   Device;
     SIM_SDVO Sdvo[2];
     const UCHAR* Vga;       // EDID of the monitor there
+    SIM_DDC  VgaDdc;
     bool     VgaLoad;       // One without an EDID
     const UCHAR* PanelEdid;
     bool     HasTv, TvFused; // The encoder in the chip

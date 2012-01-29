@@ -187,7 +187,8 @@ typedef struct _IGFX_MONITOR
     BOOLEAN     Connected;
     BOOLEAN     HasEdid; // A valid one
     ULONG       Cable;   // Of a TV, INTEL_TV_*
-    UCHAR       Edid[EDID_V1_BLOCK_SIZE];
+    ULONG       Bus;     // For DDC/CI, see INTEL_MONITOR
+    UCHAR       Edid[INTEL_EDID_SIZE];
     INTEL_MODES Modes;
     IGFX_MONITOR_SETTINGS Settings; // The user's modes, part of Modes
 } IGFX_MONITOR;
@@ -405,6 +406,9 @@ public:
                                    _Out_writes_bytes_to_(BufferSize, *LevelCount) PUCHAR BrightnessLevels);
     NTSTATUS GetBrightness(_Out_ PUCHAR Brightness);
     NTSTATUS SetBrightness(_In_ UCHAR Brightness);
+    // DDC/CI. Address is that of the monitor, with or without the direction.
+    NTSTATUS SendToMonitor(_In_ ULONG Child, _In_ ULONG Address, _In_reads_bytes_(Size) const VOID* Data, _In_ ULONG Size);
+    NTSTATUS ReceiveFromMonitor(_In_ ULONG Child, _In_ ULONG Address, _In_ ULONG Flags, _Out_writes_bytes_(Size) VOID* Data, _In_ ULONG Size);
 
 private:
     NTSTATUS EvalPanelAcpi(_In_ ULONG Method, _In_opt_ const ULONG* Argument,
@@ -593,7 +597,8 @@ private:
                                   CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath, ULONG Targets);
 
     // What these monitors can show at the same time from one picture
-    VOID ModesOf(_In_ ULONG Targets, _Out_ INTEL_MODES* Modes) const;
+    // To be freed. NULL without memory.
+    INTEL_MODES* ModesOf(_In_ ULONG Targets) const;
 
 
     // Add the current mode to the given monitor source mode set
