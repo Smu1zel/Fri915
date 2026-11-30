@@ -1,0 +1,29 @@
+/*++
+
+Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
+
+Module Name:
+
+    igfxkmd.rc
+
+Abstract:
+
+    Version information for igfxkmd.sys
+
+Environment:
+
+    Kernel mode only
+
+--*/
+
+#include <windows.h>
+#include <ntverp.h>
+
+#define VER_FILETYPE                VFT_DRV
+#define VER_FILESUBTYPE             VFT2_DRV_DISPLAY
+#define VER_FILEDESCRIPTION_STR     "Open-Source Intel WDDM Display Miniport Driver"
+#define VER_INTERNALNAME_STR        "igfxkmd.sys"
+#define VER_ORIGINALFILENAME_STR    "igfxkmd.sys"
+
+#define VER_LANGNEUTRAL
+#include "common.ver"

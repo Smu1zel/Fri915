@@ -1,0 +1,101 @@
+;++
+;
+; Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
+;
+; Module Name:
+;
+;    igfxkmd.inf
+;
+; Abstract:
+;
+;    INF file for Open-Source Intel WDDM Display Miniport Driver
+;    (Milestone 1: KMDOD modesetting baseline for GMA 900 / Gen 3)
+;
+;--
+
+[Version]
+Signature="$Windows NT$"
+Class=Display
+ClassGUID={4d36e968-e325-11ce-bfc1-08002be10318}
+Provider=%ProviderString%
+DriverVer=11/29/2026, 0.1.0.0
+CatalogFile=igfxkmd.cat
+PnpLockdown=1
+
+[DestinationDirs]
+IgfxKmd.Files = 12
+
+[SourceDisksNames]
+0=%DiskName%
+
+[SourceDisksFiles]
+igfxkmd.sys=0
+
+[Manufacturer]
+%ManufacturerName%=IntelGfx,NTx86,NTamd64
+
+;
+; Intel Gen 3 Graphics Controllers (Function 0 display adapters)
+;
+[IntelGfx.NTx86]
+%GMA900_915G%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_2582
+%GMA900_E7221%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_258A
+%GMA900_915GM%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_2592
+%GMA3150_D%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A001
+%GMA3150_M%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A011
+
+[IntelGfx.NTamd64]
+%GMA900_915G%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_2582
+%GMA900_E7221%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_258A
+%GMA900_915GM%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_2592
+%GMA3150_D%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A001
+%GMA3150_M%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A011
+
+[IgfxKmd_Inst]
+FeatureScore=F9
+CopyFiles = IgfxKmd.Files
+
+[IgfxKmd_Inst.Services]
+AddService = igfxkmd,0x00000002,IgfxKmd_Service_Inst,IgfxKmd_EventLog_Inst
+
+[IgfxKmd_Service_Inst]
+ServiceType = %SERVICE_KERNEL_DRIVER%
+StartType = %SERVICE_DEMAND_START%
+ErrorControl = %SERVICE_ERROR_IGNORE%
+ServiceBinary = %12%\igfxkmd.sys
+
+[IgfxKmd.Files]
+igfxkmd.sys
+
+[IgfxKmd_EventLog_Inst]
+AddReg = IgfxKmd_EventLog_Inst.AddReg
+
+[IgfxKmd_EventLog_Inst.AddReg]
+HKR,,EventMessageFile,%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\IoLogMsg.dll"
+HKR,,TypesSupported,%REG_DWORD%,7
+
+[Strings]
+ProviderString   = "OpenIntelWDDM"
+ManufacturerName = "OpenIntelWDDM"
+DiskName         = "Open-Source Intel WDDM Driver Disk"
+GMA900_915G      = "Intel(R) GMA 900 (915G/GV) - Open WDDM"
+GMA900_E7221     = "Intel(R) GMA 900 (E7221) - Open WDDM"
+GMA900_915GM     = "Intel(R) GMA 900 (915GM) - Open WDDM"
+GMA3150_D        = "Intel(R) GMA 3150 (Pineview Desktop) - Open WDDM"
+GMA3150_M        = "Intel(R) GMA 3150 (Pineview Mobile) - Open WDDM"
+
+SERVICE_BOOT_START     = 0x0
+SERVICE_SYSTEM_START   = 0x1
+SERVICE_AUTO_START     = 0x2
+SERVICE_DEMAND_START   = 0x3
+SERVICE_DISABLED       = 0x4
+
+SERVICE_KERNEL_DRIVER  = 0x1
+SERVICE_ERROR_IGNORE   = 0x0
+SERVICE_ERROR_NORMAL   = 0x1
+SERVICE_ERROR_SEVERE   = 0x2
+SERVICE_ERROR_CRITICAL = 0x3
+
+REG_MULTI_SZ  = 0x00010000
+REG_EXPAND_SZ = 0x00020000
+REG_DWORD     = 0x00010001

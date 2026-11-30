@@ -1,0 +1,85 @@
+/*++
+
+Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
+
+Module Name:
+
+    intel_regs_common.hxx
+
+Abstract:
+
+    Generation-agnostic Intel PCI IDs and common display register offsets
+    shared across Intel Gen 3 and Gen 4 display engines.
+
+Environment:
+
+    Kernel mode only
+
+--*/
+
+#ifndef _INTEL_REGS_COMMON_HXX_
+#define _INTEL_REGS_COMMON_HXX_
+
+#define INTEL_PCI_VENDOR_ID         0x8086
+
+// Intel Gen 3 PCI Device IDs (Function 0 display controllers)
+#define PCI_DEVICE_ID_INTEL_915G    0x2582
+#define PCI_DEVICE_ID_INTEL_E7221   0x258A
+#define PCI_DEVICE_ID_INTEL_915GM   0x2592
+#define PCI_DEVICE_ID_INTEL_945G    0x2772
+#define PCI_DEVICE_ID_INTEL_945GM   0x27A2
+#define PCI_DEVICE_ID_INTEL_945GME  0x27AE
+#define PCI_DEVICE_ID_INTEL_G33_D   0x29C2
+#define PCI_DEVICE_ID_INTEL_Q35_D   0x29B2
+#define PCI_DEVICE_ID_INTEL_Q33_D   0x29D2
+#define PCI_DEVICE_ID_INTEL_PNV_D   0xA001
+#define PCI_DEVICE_ID_INTEL_PNV_M   0xA011
+
+// Common GTT / Page Table Control
+#define INTEL_REG_PGTBL_CTL         0x02020
+
+// Common Display Clocks (Pipe A / Pipe B)
+#define INTEL_REG_DPLL_A            0x06014
+#define INTEL_REG_DPLL_B            0x06018
+#define INTEL_REG_FPA0              0x06040
+#define INTEL_REG_FPA1              0x06044
+#define INTEL_REG_FPB0              0x06048
+#define INTEL_REG_FPB1              0x0604C
+
+// Common Pipe A Timing Registers
+#define INTEL_REG_HTOTAL_A          0x60000
+#define INTEL_REG_HBLANK_A          0x60004
+#define INTEL_REG_HSYNC_A           0x60008
+#define INTEL_REG_VTOTAL_A          0x6000C
+#define INTEL_REG_VBLANK_A          0x60010
+#define INTEL_REG_VSYNC_A           0x60014
+#define INTEL_REG_PIPEASRC          0x6001C
+
+// Common Pipe B Timing Registers
+#define INTEL_REG_HTOTAL_B          0x61000
+#define INTEL_REG_HBLANK_B          0x61004
+#define INTEL_REG_HSYNC_B           0x61008
+#define INTEL_REG_VTOTAL_B          0x6100C
+#define INTEL_REG_VBLANK_B          0x61010
+#define INTEL_REG_VSYNC_B           0x61014
+#define INTEL_REG_PIPEBSRC          0x6101C
+
+// Common Analog CRT / VGA Display Port Control
+#define INTEL_REG_ADPA              0x61100
+
+// Common Pipe Configuration Registers
+#define INTEL_REG_PIPEACONF         0x70008
+#define INTEL_REG_PIPEBCONF         0x71008
+
+// Common Primary Plane A / B Registers
+#define INTEL_REG_DSPACNTR          0x70180
+#define INTEL_REG_DSPABASE          0x70184
+#define INTEL_REG_DSPASTRIDE        0x70188
+#define INTEL_REG_DSPBCNTR          0x71180
+#define INTEL_REG_DSPBBASE          0x71184
+#define INTEL_REG_DSPBSTRIDE        0x71188
+
+// Legacy VGA Control
+#define INTEL_REG_VGACNTRL          0x71400
+
+#endif // _INTEL_REGS_COMMON_HXX_
