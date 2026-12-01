@@ -80,21 +80,40 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
 
     IntelHwDumpState(&m_HwDevice);
 
-    // This sample driver only uses the frame buffer of the POST device. DxgkCbAcquirePostDisplayOwnership
-    // gives you the frame buffer address and ensures that no one else is drawing to it. Be sure to give it back!
+    // Try to acquire POST display ownership. If this fails (e.g., first install without reboot,
+    // or non-POST state), fall back to our preferred mode + GTT-backed framebuffer so StartDevice
+    // succeeds and native Gen 3 modesetting takes over on CommitVidPn.
     Status = m_DxgkInterface.DxgkCbAcquirePostDisplayOwnership(m_DxgkInterface.DeviceHandle, &(m_CurrentModes[0].DispInfo));
-    if (!NT_SUCCESS(Status) || m_CurrentModes[0].DispInfo.Width == 0)
+    IGFX_LOG_INFO("DxgkCbAcquirePostDisplayOwnership returned 0x%08X (Width=%u, Height=%u, Pitch=%u, Phys=0x%08I64X)",
+                  Status,
+                  m_CurrentModes[0].DispInfo.Width,
+                  m_CurrentModes[0].DispInfo.Height,
+                  m_CurrentModes[0].DispInfo.Pitch,
+                  m_CurrentModes[0].DispInfo.PhysicAddress.QuadPart);
+
+    if (!NT_SUCCESS(Status) || (m_CurrentModes[0].DispInfo.Width == 0))
     {
-        // The most likely cause of failure is that the driver is simply not running on a POST device, or we are running
-        // after a pre-WDDM 1.2 driver. Since we can't draw anything, we should fail to start.
-        return STATUS_UNSUCCESSFUL;
+        const INTEL_DISPLAY_TIMING* Pref = IntelHwGetPreferredFallbackMode();
+        RtlZeroMemory(&(m_CurrentModes[0].DispInfo), sizeof(m_CurrentModes[0].DispInfo));
+        m_CurrentModes[0].DispInfo.Width = Pref->HActive;
+        m_CurrentModes[0].DispInfo.Height = Pref->VActive;
+        m_CurrentModes[0].DispInfo.Pitch = Pref->Pitch;
+        m_CurrentModes[0].DispInfo.ColorFormat = D3DDDIFMT_A8R8G8B8;
+        m_CurrentModes[0].DispInfo.PhysicAddress.QuadPart = m_HwDevice.AperturePhys.QuadPart + m_HwDevice.FbApertureOffset;
+        m_CurrentModes[0].DispInfo.TargetId = 0;
+        m_CurrentModes[0].DispInfo.AcpiId = 0;
+        IGFX_LOG_INFO("Using driver-managed initial DispInfo: %ux%u pitch=%u Phys=0x%08I64X",
+                      m_CurrentModes[0].DispInfo.Width,
+                      m_CurrentModes[0].DispInfo.Height,
+                      m_CurrentModes[0].DispInfo.Pitch,
+                      m_CurrentModes[0].DispInfo.PhysicAddress.QuadPart);
     }
+
     m_Flags.DriverStarted = TRUE;
     *pNumberOfViews = MAX_VIEWS;
     *pNumberOfChildren = MAX_CHILDREN;
 
-
-   return STATUS_SUCCESS;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::StopDevice(VOID)
@@ -191,7 +210,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildRelations(_Out_writes_bytes_(ChildRelat
     {
         pChildRelations[ChildIndex].ChildDeviceType = TypeVideoOutput;
         pChildRelations[ChildIndex].ChildCapabilities.HpdAwareness = HpdAwarenessInterruptible;
-        pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = m_CurrentModes[0].Flags.IsInternal ? D3DKMDT_VOT_INTERNAL : D3DKMDT_VOT_OTHER;
+        pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = D3DKMDT_VOT_HD15;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
         // TODO: Replace 0 with the actual ACPI ID of the child device, if available
@@ -300,9 +319,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->SupportNonVGA = TRUE;
             pDriverCaps->SupportSmoothRotation = TRUE;
 
+            IGFX_LOG_INFO("QueryAdapterInfo(DRIVERCAPS) OK: OutputDataSize=%u, sizeof(DXGK_DRIVERCAPS)=%u",
+                          pQueryAdapterInfo->OutputDataSize, (UINT)sizeof(DXGK_DRIVERCAPS));
+
             return STATUS_SUCCESS;
         }
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
         case DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION:
         {
             DXGK_DISPLAY_DRIVERCAPS_EXTENSION* pDriverDisplayCaps;
@@ -326,6 +349,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
 
             return STATUS_SUCCESS;
         }
+#endif
 
         default:
         {

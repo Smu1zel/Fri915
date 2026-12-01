@@ -64,6 +64,7 @@ typedef struct _INTEL_DISPLAY_TIMING
     ULONG   VTotal;
     BOOLEAN HSyncPositive;
     BOOLEAN VSyncPositive;
+    BOOLEAN Preferred;
     ULONG   Pitch;
     ULONG   BitsPerPixel;
     ULONG   FbOffset;
@@ -102,6 +103,11 @@ typedef struct _INTEL_HW_DEVICE
     PHYSICAL_ADDRESS       GttPhys;
     SIZE_T                 GttSize;
     volatile ULONG*        GttBase;
+
+    // Driver-allocated GTT-backed framebuffer (avoids BIOS stolen memory size limits)
+    PMDL                   FbMdl;
+    ULONG                  FbApertureOffset;
+    ULONG                  FbSizeBytes;
 } INTEL_HW_DEVICE;
 
 // Generation-agnostic lifecycle & dispatch entry points
@@ -114,6 +120,15 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
 VOID IntelHwCleanup(_Inout_ INTEL_HW_DEVICE* Dev);
 
 VOID IntelHwDumpState(_In_ INTEL_HW_DEVICE* Dev);
+
+NTSTATUS IntelHwSetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
+                        _In_    ULONG                       Pipe,
+                        _In_    const INTEL_DISPLAY_TIMING* Timing);
+
+// Generation-agnostic EDID-less fallback mode table helpers
+const INTEL_DISPLAY_TIMING* IntelHwGetFallbackModes(_Out_ ULONG* Count);
+const INTEL_DISPLAY_TIMING* IntelHwFindFallbackMode(_In_ ULONG Width, _In_ ULONG Height);
+const INTEL_DISPLAY_TIMING* IntelHwGetPreferredFallbackMode(VOID);
 
 // MMIO helpers (valid when Dev->MmioBase != NULL)
 static __inline ULONG IntelRead32(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG RegOffset)

@@ -8,8 +8,8 @@ Module Name:
 
 Abstract:
 
-    Generation-agnostic Intel GPU detection, PCI config reading, and
-    generation backend dispatch.
+    Generation-agnostic Intel GPU detection, PCI config reading, fallback
+    VESA/CEA mode table for EDID-less displays, and generation backend dispatch.
 
 Environment:
 
@@ -42,6 +42,59 @@ static const INTEL_CHIP_INFO g_IntelChipTable[] =
     { PCI_DEVICE_ID_INTEL_PNV_D,  INTEL_GEN_3, FALSE, TRUE,  FALSE, "Intel GMA 3150 (Pineview Desktop)" },
     { PCI_DEVICE_ID_INTEL_PNV_M,  INTEL_GEN_3, TRUE,  TRUE,  FALSE, "Intel GMA 3150 (Pineview Mobile)" },
 };
+
+// Standard VESA DMT / CEA 60 Hz fallback modes for EDID-less analog VGA displays.
+// 1360x768 @ 60 Hz (VESA DMT) is marked Preferred for WXGA VGA TVs.
+static const INTEL_DISPLAY_TIMING g_FallbackModes[] =
+{
+    // PixelClk, HAct, HSyncS, HSyncE, HTot, VAct, VSyncS, VSyncE, VTot, HPos,  VPos,  Pref,  Pitch, Bpp, FbOff
+    {  25175,     640,   656,    752,   800,  480,   490,    492,   525, FALSE, FALSE, FALSE,  640 * 4, 32, 0 },
+    {  40000,     800,   840,    968,  1056,  600,   601,    605,   628, TRUE,  TRUE,  FALSE,  800 * 4, 32, 0 },
+    {  65000,    1024,  1048,   1184,  1344,  768,   771,    777,   806, FALSE, FALSE, FALSE, 1024 * 4, 32, 0 },
+    {  74250,    1280,  1390,   1430,  1650,  720,   725,    730,   750, TRUE,  TRUE,  FALSE, 1280 * 4, 32, 0 },
+    {  85500,    1360,  1424,   1536,  1792,  768,   771,    777,   795, TRUE,  TRUE,  TRUE,  1360 * 4, 32, 0 },
+};
+
+const INTEL_DISPLAY_TIMING* IntelHwGetFallbackModes(_Out_ ULONG* Count)
+{
+    PAGED_CODE();
+
+    if (Count != NULL)
+    {
+        *Count = RTL_NUMBER_OF(g_FallbackModes);
+    }
+    return g_FallbackModes;
+}
+
+const INTEL_DISPLAY_TIMING* IntelHwFindFallbackMode(_In_ ULONG Width, _In_ ULONG Height)
+{
+    PAGED_CODE();
+
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_FallbackModes); ++i)
+    {
+        if ((g_FallbackModes[i].HActive == Width) && (g_FallbackModes[i].VActive == Height))
+        {
+            return &g_FallbackModes[i];
+        }
+    }
+
+    return NULL;
+}
+
+const INTEL_DISPLAY_TIMING* IntelHwGetPreferredFallbackMode(VOID)
+{
+    PAGED_CODE();
+
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_FallbackModes); ++i)
+    {
+        if (g_FallbackModes[i].Preferred)
+        {
+            return &g_FallbackModes[i];
+        }
+    }
+
+    return &g_FallbackModes[0];
+}
 
 const INTEL_CHIP_INFO* IntelHwLookupChip(_In_ USHORT DeviceId)
 {
@@ -168,4 +221,18 @@ VOID IntelHwDumpState(_In_ INTEL_HW_DEVICE* Dev)
     {
         Dev->Ops->DumpState(Dev);
     }
+}
+
+NTSTATUS IntelHwSetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
+                        _In_    ULONG                       Pipe,
+                        _In_    const INTEL_DISPLAY_TIMING* Timing)
+{
+    PAGED_CODE();
+
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetMode == NULL) || (Timing == NULL))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    return Dev->Ops->SetMode(Dev, Pipe, Timing);
 }

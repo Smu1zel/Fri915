@@ -83,7 +83,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RecommendFunctionalVidPn(_In_ CONST DXGKARG_RECOM
 {
     PAGED_CODE();
 
-    BDD_ASSERT(pRecommendFunctionalVidPn == NULL);
+    BDD_ASSERT(pRecommendFunctionalVidPn != NULL);
 
     return STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN;
 }
@@ -92,7 +92,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RecommendVidPnTopology(_In_ CONST DXGKARG_RECOMME
 {
     PAGED_CODE();
 
-    BDD_ASSERT(pRecommendVidPnTopology == NULL);
+    BDD_ASSERT(pRecommendVidPnTopology != NULL);
 
     return STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN;
 }
@@ -373,8 +373,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVI
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate180 = 0;
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate270 = 0;
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM1_3_PATH_INDEPENDENT_ROTATION)
                 // Since clone is not supported, should not support path-independent rotations
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Offset0 = 1;
+#endif
 
                 SupportFieldsModified = TRUE;
             }
@@ -715,13 +717,34 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
 
     CURRENT_BDD_MODE* pCurrentBddMode = &m_CurrentModes[pPath->VidPnSourceId];
 
-    NTSTATUS Status = STATUS_SUCCESS;
+    UINT Width  = pSourceMode->Format.Graphics.PrimSurfSize.cx;
+    UINT Height = pSourceMode->Format.Graphics.PrimSurfSize.cy;
+
+    const INTEL_DISPLAY_TIMING* Mode = IntelHwFindFallbackMode(Width, Height);
+    if (Mode == NULL)
+    {
+        IGFX_LOG_ERR("SetSourceModeAndPath: Unsupported mode %ux%u", Width, Height);
+        return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    }
+
+    INTEL_DISPLAY_TIMING Timing = *Mode;
+    Timing.Pitch = Width * 4;
+    Timing.BitsPerPixel = 32;
+    Timing.FbOffset = m_HwDevice.FbApertureOffset;
+
     pCurrentBddMode->Scaling = pPath->ContentTransformation.Scaling;
-    pCurrentBddMode->SrcModeWidth = pSourceMode->Format.Graphics.PrimSurfSize.cx;
-    pCurrentBddMode->SrcModeHeight = pSourceMode->Format.Graphics.PrimSurfSize.cy;
+    pCurrentBddMode->SrcModeWidth = Width;
+    pCurrentBddMode->SrcModeHeight = Height;
     pCurrentBddMode->Rotation = pPath->ContentTransformation.Rotation;
 
+    pCurrentBddMode->DispInfo.Width = Timing.HActive;
+    pCurrentBddMode->DispInfo.Height = Timing.VActive;
+    pCurrentBddMode->DispInfo.Pitch = Timing.Pitch;
+    pCurrentBddMode->DispInfo.ColorFormat = D3DDDIFMT_A8R8G8B8;
+    pCurrentBddMode->DispInfo.PhysicAddress.QuadPart = m_HwDevice.AperturePhys.QuadPart + Timing.FbOffset;
+    pCurrentBddMode->DispInfo.TargetId = pPath->VidPnTargetId;
 
+    NTSTATUS Status = STATUS_SUCCESS;
     if (!pCurrentBddMode->Flags.DoNotMapOrUnmap)
     {
         // Map the new frame buffer
@@ -733,9 +756,16 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
 
     if (NT_SUCCESS(Status))
     {
-
         pCurrentBddMode->Flags.FrameBufferIsActive = TRUE;
         BlackOutScreen(pPath->VidPnSourceId);
+
+        // Program hardware pipe, DPLL, ADPA, and primary plane
+        Status = IntelHwSetMode(&m_HwDevice, 0, &Timing);
+        if (!NT_SUCCESS(Status))
+        {
+            IGFX_LOG_ERR("SetSourceModeAndPath: IntelHwSetMode(%ux%u) failed: 0x%08X", Width, Height, Status);
+            return Status;
+        }
 
         // Mark that the next present should be fullscreen so the screen doesn't go from black to actual pixels one dirty rect at a time.
         pCurrentBddMode->Flags.FullscreenPresent = TRUE;
@@ -831,117 +861,58 @@ NTSTATUS BASIC_DISPLAY_DRIVER::IsVidPnSourceModeFieldsValid(CONST D3DKMDT_VIDPN_
 
 
 
-// Add more mode from the table.
-struct SampleSourceMode
+static VOID PopulateVideoSignalInfo(_Out_ D3DKMDT_VIDEO_SIGNAL_INFO* SignalInfo,
+                                    _In_  const INTEL_DISPLAY_TIMING*  Mode)
 {
-    UINT ModeWidth;
-    UINT ModeHeight;
-};
+    PAGED_CODE();
 
-// The driver will advertise all modes that fit within the actual required mode (see AddSingleSourceMode below)
-const static SampleSourceMode C_SampleSourceMode[] = {{800,600},{1024,768},{1152,864},{1280,800},{1280,1024},{1400,1050},{1600,1200},{1680,1050},{1920,1200}};
-const static UINT C_SampleSourceModeMax = sizeof(C_SampleSourceMode)/sizeof(C_SampleSourceMode[0]);
+    // KMDOD (display-only) drivers must report D3DKMDT_FREQUENCY_NOTSPECIFIED for
+    // VSyncFreq, HSyncFreq, and PixelRate; otherwise dxgkrnl rejects pfnAddMode with
+    // STATUS_GRAPHICS_INVALID_FREQUENCY (0xC01E030A). Exact VESA DMT timings are
+    // still programmed in hardware by IntelHwSetMode() during CommitVidPn.
+    SignalInfo->VideoStandard = D3DKMDT_VSS_OTHER;
+    SignalInfo->ActiveSize.cx = Mode->HActive;
+    SignalInfo->ActiveSize.cy = Mode->VActive;
+    SignalInfo->TotalSize = SignalInfo->ActiveSize;
+    SignalInfo->PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    SignalInfo->HSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    SignalInfo->HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    SignalInfo->VSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    SignalInfo->VSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    SignalInfo->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
+}
 
 NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMODESET_INTERFACE* pVidPnSourceModeSetInterface,
                                                    D3DKMDT_HVIDPNSOURCEMODESET hVidPnSourceModeSet,
                                                    D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
 {
     PAGED_CODE();
+    UNREFERENCED_PARAMETER(SourceId);
 
-    // There is only one source format supported by display-only drivers, but more can be added in a 
-    // full WDDM driver if the hardware supports them
-    for (UINT PelFmtIdx = 0; PelFmtIdx < ARRAYSIZE(gBddPixelFormats); ++PelFmtIdx)
+    ULONG ModeCount = 0;
+    const INTEL_DISPLAY_TIMING* Modes = IntelHwGetFallbackModes(&ModeCount);
+
+    for (ULONG ModeIndex = 0; ModeIndex < ModeCount; ++ModeIndex)
     {
-        // Create new mode info that will be populated
-        D3DKMDT_VIDPN_SOURCE_MODE* pVidPnSourceModeInfo = NULL;
-        NTSTATUS Status = pVidPnSourceModeSetInterface->pfnCreateNewModeInfo(hVidPnSourceModeSet, &pVidPnSourceModeInfo);
-        if (!NT_SUCCESS(Status))
-        {
-            // If failed to create a new mode info, mode doesn't need to be released since it was never created
-            BDD_LOG_ERROR2("pfnCreateNewModeInfo failed with Status = 0x%I64x, hVidPnSourceModeSet = 0x%I64x", Status, hVidPnSourceModeSet);
-            return Status;
-        }
-
-        // Populate mode info with values from current mode and hard-coded values
-        // Always report 32 bpp format, this will be color converted during the present if the mode is < 32bpp
-        pVidPnSourceModeInfo->Type = D3DKMDT_RMT_GRAPHICS;
-        pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cx = m_CurrentModes[SourceId].DispInfo.Width;
-        pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cy = m_CurrentModes[SourceId].DispInfo.Height;
-        pVidPnSourceModeInfo->Format.Graphics.VisibleRegionSize = pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize;
-        pVidPnSourceModeInfo->Format.Graphics.Stride = m_CurrentModes[SourceId].DispInfo.Pitch;
-        pVidPnSourceModeInfo->Format.Graphics.PixelFormat = gBddPixelFormats[PelFmtIdx];
-        pVidPnSourceModeInfo->Format.Graphics.ColorBasis = D3DKMDT_CB_SCRGB;
-        pVidPnSourceModeInfo->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
-
-        // Add the mode to the source mode set
-        Status = pVidPnSourceModeSetInterface->pfnAddMode(hVidPnSourceModeSet, pVidPnSourceModeInfo);
-        if (!NT_SUCCESS(Status))
-        {
-            // If adding the mode failed, release the mode, if this doesn't work there is nothing that can be done, some memory will get leaked
-            NTSTATUS TempStatus = pVidPnSourceModeSetInterface->pfnReleaseModeInfo(hVidPnSourceModeSet, pVidPnSourceModeInfo);
-            UNREFERENCED_PARAMETER(TempStatus);
-            NT_ASSERT(NT_SUCCESS(TempStatus));
-
-            if (Status != STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET)
-            {
-                BDD_LOG_ERROR3("pfnAddMode failed with Status = 0x%I64x, hVidPnSourceModeSet = 0x%I64x, pVidPnSourceModeInfo = 0x%I64x", Status, hVidPnSourceModeSet, pVidPnSourceModeInfo);
-                return Status;
-            }
-        }
-    }
-
-    UINT WidthMax = m_CurrentModes[SourceId].DispInfo.Width;
-    UINT HeightMax = m_CurrentModes[SourceId].DispInfo.Height;
-
-    // Add all predefined modes that fit within the bounds of the required (POST) mode
-    for (UINT ModeIndex = 0; ModeIndex < C_SampleSourceModeMax; ++ModeIndex)
-    {
-        if (C_SampleSourceMode[ModeIndex].ModeWidth > WidthMax)
-        {
-            break;
-        }
-        else if (C_SampleSourceMode[ModeIndex].ModeWidth == WidthMax)
-        {
-            if(C_SampleSourceMode[ModeIndex].ModeHeight >= HeightMax)
-            {
-                break;
-            }
-        }
-        else
-        {
-            if(C_SampleSourceMode[ModeIndex].ModeHeight > HeightMax)
-            {
-                continue;
-            }
-        }
-
-        // There is only one source format supported by display-only drivers, but more can be added in a 
-        // full WDDM driver if the hardware supports them
         for (UINT PelFmtIdx = 0; PelFmtIdx < ARRAYSIZE(gBddPixelFormats); ++PelFmtIdx)
         {
-            // Create new mode info that will be populated
             D3DKMDT_VIDPN_SOURCE_MODE* pVidPnSourceModeInfo = NULL;
             NTSTATUS Status = pVidPnSourceModeSetInterface->pfnCreateNewModeInfo(hVidPnSourceModeSet, &pVidPnSourceModeInfo);
             if (!NT_SUCCESS(Status))
             {
-                // If failed to create a new mode info, continuing to the next mode and trying again isn't going to be at all helpful, so return
-                // Also, mode doesn't need to be released since it was never created
                 BDD_LOG_ERROR2("pfnCreateNewModeInfo failed with Status = 0x%I64x, hVidPnSourceModeSet = 0x%I64x", Status, hVidPnSourceModeSet);
                 return Status;
             }
 
-            // Populate mode info with values from mode at ModeIndex and hard-coded values
-            // Always report 32 bpp format, this will be color converted during the present if the mode at ModeIndex was < 32bpp
             pVidPnSourceModeInfo->Type = D3DKMDT_RMT_GRAPHICS;
-            pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cx = C_SampleSourceMode[ModeIndex].ModeWidth;
-            pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cy = C_SampleSourceMode[ModeIndex].ModeHeight;
+            pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cx = Modes[ModeIndex].HActive;
+            pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cy = Modes[ModeIndex].VActive;
             pVidPnSourceModeInfo->Format.Graphics.VisibleRegionSize = pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize;
-            pVidPnSourceModeInfo->Format.Graphics.Stride = 4*C_SampleSourceMode[ModeIndex].ModeWidth;
+            pVidPnSourceModeInfo->Format.Graphics.Stride = Modes[ModeIndex].Pitch;
             pVidPnSourceModeInfo->Format.Graphics.PixelFormat = gBddPixelFormats[PelFmtIdx];
             pVidPnSourceModeInfo->Format.Graphics.ColorBasis = D3DKMDT_CB_SCRGB;
             pVidPnSourceModeInfo->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
 
-            // Add the mode to the source mode set
             Status = pVidPnSourceModeSetInterface->pfnAddMode(hVidPnSourceModeSet, pVidPnSourceModeInfo);
             if (!NT_SUCCESS(Status))
             {
@@ -950,72 +921,66 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMO
                     BDD_LOG_ERROR3("pfnAddMode failed with Status = 0x%I64x, hVidPnSourceModeSet = 0x%I64x, pVidPnSourceModeInfo = 0x%I64x", Status, hVidPnSourceModeSet, pVidPnSourceModeInfo);
                 }
 
-                // If adding the mode failed, release the mode, if this doesn't work there is nothing that can be done, some memory will get leaked, continue to next mode anyway
-                Status = pVidPnSourceModeSetInterface->pfnReleaseModeInfo(hVidPnSourceModeSet, pVidPnSourceModeInfo);
-                BDD_ASSERT_CHK(NT_SUCCESS(Status));
+                NTSTATUS TempStatus = pVidPnSourceModeSetInterface->pfnReleaseModeInfo(hVidPnSourceModeSet, pVidPnSourceModeInfo);
+                UNREFERENCED_PARAMETER(TempStatus);
+                BDD_ASSERT_CHK(NT_SUCCESS(TempStatus));
             }
         }
     }
-
 
     return STATUS_SUCCESS;
 }
 
 
-// Add the current mode information (acquired from the POST frame buffer) as the target mode.
+// Populate target modes from the agnostic fallback mode table (matching pinned source if set).
 NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMODESET_INTERFACE* pVidPnTargetModeSetInterface,
                                                    D3DKMDT_HVIDPNTARGETMODESET hVidPnTargetModeSet,
                                                    _In_opt_ CONST D3DKMDT_VIDPN_SOURCE_MODE* pVidPnPinnedSourceModeInfo,
                                                    D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
 {
     PAGED_CODE();
+    UNREFERENCED_PARAMETER(SourceId);
 
-    D3DKMDT_VIDPN_TARGET_MODE* pVidPnTargetModeInfo = NULL;
-    NTSTATUS Status = pVidPnTargetModeSetInterface->pfnCreateNewModeInfo(hVidPnTargetModeSet, &pVidPnTargetModeInfo);
-    if (!NT_SUCCESS(Status))
+    ULONG ModeCount = 0;
+    const INTEL_DISPLAY_TIMING* Modes = IntelHwGetFallbackModes(&ModeCount);
+
+    for (ULONG ModeIndex = 0; ModeIndex < ModeCount; ++ModeIndex)
     {
-        // If failed to create a new mode info, mode doesn't need to be released since it was never created
-        BDD_LOG_ERROR2("pfnCreateNewModeInfo failed with Status = 0x%I64x, hVidPnTargetModeSet = 0x%I64x", Status, hVidPnTargetModeSet);
-        return Status;
-    }
-
-    pVidPnTargetModeInfo->VideoSignalInfo.VideoStandard = D3DKMDT_VSS_OTHER;
-    UNREFERENCED_PARAMETER(pVidPnPinnedSourceModeInfo);
-    pVidPnTargetModeInfo->VideoSignalInfo.TotalSize.cx = m_CurrentModes[SourceId].DispInfo.Width;
-    pVidPnTargetModeInfo->VideoSignalInfo.TotalSize.cy = m_CurrentModes[SourceId].DispInfo.Height;
-    pVidPnTargetModeInfo->VideoSignalInfo.ActiveSize = pVidPnTargetModeInfo->VideoSignalInfo.TotalSize;
-    pVidPnTargetModeInfo->VideoSignalInfo.VSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pVidPnTargetModeInfo->VideoSignalInfo.VSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pVidPnTargetModeInfo->VideoSignalInfo.HSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pVidPnTargetModeInfo->VideoSignalInfo.HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pVidPnTargetModeInfo->VideoSignalInfo.PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pVidPnTargetModeInfo->VideoSignalInfo.ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
-    // We add this as PREFERRED since it is the only supported target
-    pVidPnTargetModeInfo->Preference = D3DKMDT_MP_PREFERRED;
-
-    Status = pVidPnTargetModeSetInterface->pfnAddMode(hVidPnTargetModeSet, pVidPnTargetModeInfo);
-    if (!NT_SUCCESS(Status))
-    {
-        if (Status != STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET)
+        if (pVidPnPinnedSourceModeInfo != NULL)
         {
-            BDD_LOG_ERROR3("pfnAddMode failed with Status = 0x%I64x, hVidPnTargetModeSet = 0x%I64x, pVidPnTargetModeInfo = 0x%I64x", Status, hVidPnTargetModeSet, pVidPnTargetModeInfo);
-        }
-        else
-        {
-            Status = STATUS_SUCCESS;
+            if ((Modes[ModeIndex].HActive != pVidPnPinnedSourceModeInfo->Format.Graphics.PrimSurfSize.cx) ||
+                (Modes[ModeIndex].VActive != pVidPnPinnedSourceModeInfo->Format.Graphics.PrimSurfSize.cy))
+            {
+                continue;
+            }
         }
 
-        // If adding the mode failed, release the mode, if this doesn't work there is nothing that can be done, some memory will get leaked
-        NTSTATUS TempStatus = pVidPnTargetModeSetInterface->pfnReleaseModeInfo(hVidPnTargetModeSet, pVidPnTargetModeInfo);
-        UNREFERENCED_PARAMETER(TempStatus);
-        NT_ASSERT(NT_SUCCESS(TempStatus));
-        return Status;
+        D3DKMDT_VIDPN_TARGET_MODE* pVidPnTargetModeInfo = NULL;
+        NTSTATUS Status = pVidPnTargetModeSetInterface->pfnCreateNewModeInfo(hVidPnTargetModeSet, &pVidPnTargetModeInfo);
+        if (!NT_SUCCESS(Status))
+        {
+            BDD_LOG_ERROR2("pfnCreateNewModeInfo failed with Status = 0x%I64x, hVidPnTargetModeSet = 0x%I64x", Status, hVidPnTargetModeSet);
+            return Status;
+        }
+
+        PopulateVideoSignalInfo(&pVidPnTargetModeInfo->VideoSignalInfo, &Modes[ModeIndex]);
+        pVidPnTargetModeInfo->Preference = Modes[ModeIndex].Preferred ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
+
+        Status = pVidPnTargetModeSetInterface->pfnAddMode(hVidPnTargetModeSet, pVidPnTargetModeInfo);
+        if (!NT_SUCCESS(Status))
+        {
+            if (Status != STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET)
+            {
+                BDD_LOG_ERROR3("pfnAddMode failed with Status = 0x%I64x, hVidPnTargetModeSet = 0x%I64x, pVidPnTargetModeInfo = 0x%I64x", Status, hVidPnTargetModeSet, pVidPnTargetModeInfo);
+            }
+
+            NTSTATUS TempStatus = pVidPnTargetModeSetInterface->pfnReleaseModeInfo(hVidPnTargetModeSet, pVidPnTargetModeInfo);
+            UNREFERENCED_PARAMETER(TempStatus);
+            NT_ASSERT(NT_SUCCESS(TempStatus));
+        }
     }
-    else
-    {
-        // If AddMode succeeded with something other than STATUS_SUCCESS treat it as such anyway when propagating up
-        return STATUS_SUCCESS;
-    }
+
+    return STATUS_SUCCESS;
 }
 
 
@@ -1023,61 +988,43 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleMonitorMode(_In_ CONST DXGKARG_RECOMMEND
 {
     PAGED_CODE();
 
-    D3DKMDT_MONITOR_SOURCE_MODE* pMonitorSourceMode = NULL;
-    NTSTATUS Status = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(pRecommendMonitorModes->hMonitorSourceModeSet, &pMonitorSourceMode);
-    if (!NT_SUCCESS(Status))
+    ULONG ModeCount = 0;
+    const INTEL_DISPLAY_TIMING* Modes = IntelHwGetFallbackModes(&ModeCount);
+
+    for (ULONG ModeIndex = 0; ModeIndex < ModeCount; ++ModeIndex)
     {
-        // If failed to create a new mode info, mode doesn't need to be released since it was never created
-        BDD_LOG_ERROR2("pfnCreateNewModeInfo failed with Status = 0x%I64x, hMonitorSourceModeSet = 0x%I64x", Status, pRecommendMonitorModes->hMonitorSourceModeSet);
-        return Status;
-    }
-
-    D3DDDI_VIDEO_PRESENT_SOURCE_ID CorrespondingSourceId = FindSourceForTarget(pRecommendMonitorModes->VideoPresentTargetId, TRUE);
-
-    // Since we don't know the real monitor timing information, just use the current display mode (from the POST device) with unknown frequencies
-    pMonitorSourceMode->VideoSignalInfo.VideoStandard = D3DKMDT_VSS_OTHER;
-    pMonitorSourceMode->VideoSignalInfo.TotalSize.cx = m_CurrentModes[CorrespondingSourceId].DispInfo.Width;
-    pMonitorSourceMode->VideoSignalInfo.TotalSize.cy = m_CurrentModes[CorrespondingSourceId].DispInfo.Height;
-    pMonitorSourceMode->VideoSignalInfo.ActiveSize = pMonitorSourceMode->VideoSignalInfo.TotalSize;
-    pMonitorSourceMode->VideoSignalInfo.VSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pMonitorSourceMode->VideoSignalInfo.VSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pMonitorSourceMode->VideoSignalInfo.HSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pMonitorSourceMode->VideoSignalInfo.HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pMonitorSourceMode->VideoSignalInfo.PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    pMonitorSourceMode->VideoSignalInfo.ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
-
-    // We set the preference to PREFERRED since this is the only supported mode
-    pMonitorSourceMode->Origin = D3DKMDT_MCO_DRIVER;
-    pMonitorSourceMode->Preference = D3DKMDT_MP_PREFERRED;
-    pMonitorSourceMode->ColorBasis = D3DKMDT_CB_SRGB;
-    pMonitorSourceMode->ColorCoeffDynamicRanges.FirstChannel = 8;
-    pMonitorSourceMode->ColorCoeffDynamicRanges.SecondChannel = 8;
-    pMonitorSourceMode->ColorCoeffDynamicRanges.ThirdChannel = 8;
-    pMonitorSourceMode->ColorCoeffDynamicRanges.FourthChannel = 8;
-
-    Status = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnAddMode(pRecommendMonitorModes->hMonitorSourceModeSet, pMonitorSourceMode);
-    if (!NT_SUCCESS(Status))
-    {
-        if (Status != STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET)
+        D3DKMDT_MONITOR_SOURCE_MODE* pMonitorSourceMode = NULL;
+        NTSTATUS Status = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(pRecommendMonitorModes->hMonitorSourceModeSet, &pMonitorSourceMode);
+        if (!NT_SUCCESS(Status))
         {
-            BDD_LOG_ERROR3("pfnAddMode failed with Status = 0x%I64x, hMonitorSourceModeSet = 0x%I64x, pMonitorSourceMode = 0x%I64x",
-                            Status, pRecommendMonitorModes->hMonitorSourceModeSet, pMonitorSourceMode);
-        }
-        else
-        {
-            Status = STATUS_SUCCESS;
+            BDD_LOG_ERROR2("pfnCreateNewModeInfo failed with Status = 0x%I64x, hMonitorSourceModeSet = 0x%I64x", Status, pRecommendMonitorModes->hMonitorSourceModeSet);
+            return Status;
         }
 
-        // If adding the mode failed, release the mode, if this doesn't work there is nothing that can be done, some memory will get leaked
-        NTSTATUS TempStatus = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(pRecommendMonitorModes->hMonitorSourceModeSet, pMonitorSourceMode);
-        UNREFERENCED_PARAMETER(TempStatus);
-        NT_ASSERT(NT_SUCCESS(TempStatus));
-        return Status;
+        PopulateVideoSignalInfo(&pMonitorSourceMode->VideoSignalInfo, &Modes[ModeIndex]);
+        pMonitorSourceMode->Origin = D3DKMDT_MCO_DRIVER;
+        pMonitorSourceMode->Preference = Modes[ModeIndex].Preferred ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
+        pMonitorSourceMode->ColorBasis = D3DKMDT_CB_SRGB;
+        pMonitorSourceMode->ColorCoeffDynamicRanges.FirstChannel = 8;
+        pMonitorSourceMode->ColorCoeffDynamicRanges.SecondChannel = 8;
+        pMonitorSourceMode->ColorCoeffDynamicRanges.ThirdChannel = 8;
+        pMonitorSourceMode->ColorCoeffDynamicRanges.FourthChannel = 8;
+
+        Status = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnAddMode(pRecommendMonitorModes->hMonitorSourceModeSet, pMonitorSourceMode);
+        if (!NT_SUCCESS(Status))
+        {
+            if (Status != STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET)
+            {
+                BDD_LOG_ERROR3("pfnAddMode failed with Status = 0x%I64x, hMonitorSourceModeSet = 0x%I64x, pMonitorSourceMode = 0x%I64x",
+                                Status, pRecommendMonitorModes->hMonitorSourceModeSet, pMonitorSourceMode);
+            }
+
+            NTSTATUS TempStatus = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(pRecommendMonitorModes->hMonitorSourceModeSet, pMonitorSourceMode);
+            UNREFERENCED_PARAMETER(TempStatus);
+            NT_ASSERT(NT_SUCCESS(TempStatus));
+        }
     }
-    else
-    {
-        // If AddMode succeeded with something other than STATUS_SUCCESS treat it as such anyway when propagating up
-        return STATUS_SUCCESS;
-    }
+
+    return STATUS_SUCCESS;
 }
 

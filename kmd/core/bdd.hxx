@@ -41,6 +41,12 @@ extern "C"
     #include <winddi.h>
     #include <ntddvdeo.h>
 
+    // Target WDDM 1.2 (Windows 8 / 8.1) DDI version so KMDDOD_INITIALIZATION_DATA and
+    // DXGK_DRIVERCAPS match Windows 8.1 dxgkrnl.sys instead of defaulting to WDDM 2.7.
+    #ifndef DXGKDDI_INTERFACE_VERSION
+    #define DXGKDDI_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WIN8
+    #endif
+
     #include <d3dkmddi.h>
     #include <d3dkmthk.h>
 
