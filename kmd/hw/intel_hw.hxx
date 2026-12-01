@@ -110,6 +110,8 @@ typedef struct _INTEL_HW_DEVICE
     // VidMm-managed Aperture Segment window (above BIOS stolen memory)
     ULONG                  VidMmApertureOffset;
     ULONG                  VidMmApertureSize;
+    UCHAR*                 ApertureCpuBase; // Persistent WC mapping for Milestone 2.2 CPU Blt
+    ULONG                  ApertureCpuSize;
 
     // Single zeroed 4 KB scratch page written into unmapped GTT PTEs
     PMDL                   ScratchPageMdl;

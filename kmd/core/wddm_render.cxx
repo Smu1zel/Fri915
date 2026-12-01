@@ -39,6 +39,8 @@ typedef struct _IGFX_DMA_HEADER
     ULONG       DstAllocIndex;
     ULONG       SrcApertureOffset;
     ULONG       DstApertureOffset;
+    ULONG       SrcSize;
+    ULONG       DstSize;
     ULONG       SrcPitch;
     ULONG       DstPitch;
     ULONG       Bpp;
@@ -220,6 +222,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
         pInfo->pAllocationUsageHint = NULL;
         pInfo->Flags.Value = 0;
         pInfo->Flags.CpuVisible = 1;
+
+        if (Alloc->IsPrimary)
+        {
+            IGFX_LOG_INFO("CreateAllocation(Primary): %lux%lu pitch=%lu size=%lu",
+                          Alloc->Width, Alloc->Height, Alloc->Pitch, Alloc->Size);
+        }
     }
 
     return STATUS_SUCCESS;
@@ -406,6 +414,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
 
         Hdr->DstAllocIndex = DXGK_PRESENT_DESTINATION_INDEX;
         Hdr->SrcAllocIndex = DXGK_PRESENT_SOURCE_INDEX;
+        Hdr->DstSize = (DstAlloc != NULL) ? DstAlloc->Size : 0;
+        Hdr->SrcSize = (SrcAlloc != NULL) ? SrcAlloc->Size : 0;
         Hdr->DstPitch = (DstAlloc != NULL) ? DstAlloc->Pitch : 0;
         Hdr->SrcPitch = (SrcAlloc != NULL) ? SrcAlloc->Pitch : 0;
         Hdr->Bpp = (DstAlloc != NULL) ? DstAlloc->BitsPerPixel : 32;
@@ -424,6 +434,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
         else
         {
             Hdr->Op = IGFX_DMA_OP_NOP;
+        }
+
+        static ULONG s_PresentLogCount = 0;
+        if (s_PresentLogCount < 5)
+        {
+            s_PresentLogCount++;
+            IGFX_LOG_INFO("Present(#%lu): Op=%d SubRects=%u DstPitch=%lu SrcPitch=%lu",
+                          s_PresentLogCount, (int)Hdr->Op, pPresent->SubRectCnt, Hdr->DstPitch, Hdr->SrcPitch);
         }
 
         ULONG RectsToCopy = min(pPresent->SubRectCnt, (UINT)IGFX_MAX_BLT_RECTS);
@@ -467,6 +485,15 @@ NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFF
     {
         case DXGK_OPERATION_MAP_APERTURE_SEGMENT:
         {
+            static ULONG s_MapLogCount = 0;
+            if (s_MapLogCount < 5)
+            {
+                s_MapLogCount++;
+                IGFX_LOG_INFO("BuildPagingBuffer(MAP_APERTURE #%lu): SegPage=%Iu Pages=%Iu",
+                              s_MapLogCount,
+                              pBuildPagingBuffer->MapApertureSegment.OffsetInPages,
+                              pBuildPagingBuffer->MapApertureSegment.NumberOfPages);
+            }
             ULONG ByteOffset = m_HwDevice.VidMmApertureOffset +
                                (ULONG)(pBuildPagingBuffer->MapApertureSegment.OffsetInPages << PAGE_SHIFT);
             return IntelHwGttMapPages(&m_HwDevice,
@@ -552,6 +579,93 @@ static BOOLEAN SyncNotifyDmaCompleted(_In_ PVOID Context)
     return TRUE;
 }
 
+static VOID ExecuteCpuPresentDma(_In_ const INTEL_HW_DEVICE* Dev, _In_ const IGFX_DMA_HEADER* Hdr)
+{
+    if ((Dev->ApertureCpuBase == NULL) || (Hdr->DstPitch == 0) || (Hdr->Bpp == 0))
+    {
+        return;
+    }
+
+    ULONG BytesPerPixel = Hdr->Bpp / 8;
+    if ((BytesPerPixel == 0) || (Hdr->DstApertureOffset >= Dev->ApertureCpuSize))
+    {
+        return;
+    }
+
+    UCHAR* DstBase = Dev->ApertureCpuBase + Hdr->DstApertureOffset;
+    ULONG  DstMaxBytes = min(Hdr->DstSize, Dev->ApertureCpuSize - Hdr->DstApertureOffset);
+
+    if (Hdr->Op == IGFX_DMA_OP_COLORFILL)
+    {
+        for (ULONG r = 0; r < Hdr->SubRectCount; ++r)
+        {
+            const RECT* Rc = &Hdr->SubRects[r];
+            if ((Rc->right <= Rc->left) || (Rc->bottom <= Rc->top) || (Rc->left < 0) || (Rc->top < 0))
+            {
+                continue;
+            }
+
+            ULONG WidthPx = (ULONG)(Rc->right - Rc->left);
+            for (LONG y = Rc->top; y < Rc->bottom; ++y)
+            {
+                ULONG RowOff = (ULONG)y * Hdr->DstPitch + (ULONG)Rc->left * BytesPerPixel;
+                if ((RowOff + WidthPx * BytesPerPixel) > DstMaxBytes)
+                {
+                    break;
+                }
+                if (BytesPerPixel == 4)
+                {
+                    ULONG* Row = (ULONG*)(DstBase + RowOff);
+                    for (ULONG x = 0; x < WidthPx; ++x)
+                    {
+                        Row[x] = Hdr->Color;
+                    }
+                }
+                else
+                {
+                    RtlFillMemory(DstBase + RowOff, WidthPx * BytesPerPixel, (UCHAR)(Hdr->Color & 0xFF));
+                }
+            }
+        }
+    }
+    else if ((Hdr->Op == IGFX_DMA_OP_BLT) && (Hdr->SrcPitch != 0) && (Hdr->SrcApertureOffset < Dev->ApertureCpuSize))
+    {
+        const UCHAR* SrcBase = Dev->ApertureCpuBase + Hdr->SrcApertureOffset;
+        ULONG SrcMaxBytes = min(Hdr->SrcSize, Dev->ApertureCpuSize - Hdr->SrcApertureOffset);
+        LONG DeltaX = Hdr->SrcRect.left - Hdr->DstRect.left;
+        LONG DeltaY = Hdr->SrcRect.top - Hdr->DstRect.top;
+
+        for (ULONG r = 0; r < Hdr->SubRectCount; ++r)
+        {
+            const RECT* Rc = &Hdr->SubRects[r];
+            if ((Rc->right <= Rc->left) || (Rc->bottom <= Rc->top) || (Rc->left < 0) || (Rc->top < 0))
+            {
+                continue;
+            }
+
+            ULONG CopyBytes = (ULONG)(Rc->right - Rc->left) * BytesPerPixel;
+            for (LONG y = Rc->top; y < Rc->bottom; ++y)
+            {
+                LONG SrcY = y + DeltaY;
+                LONG SrcX = Rc->left + DeltaX;
+                if ((SrcY < 0) || (SrcX < 0))
+                {
+                    continue;
+                }
+
+                ULONG DstOff = (ULONG)y * Hdr->DstPitch + (ULONG)Rc->left * BytesPerPixel;
+                ULONG SrcOff = (ULONG)SrcY * Hdr->SrcPitch + (ULONG)SrcX * BytesPerPixel;
+                if (((DstOff + CopyBytes) > DstMaxBytes) || ((SrcOff + CopyBytes) > SrcMaxBytes))
+                {
+                    continue;
+                }
+
+                RtlCopyMemory(DstBase + DstOff, SrcBase + SrcOff, CopyBytes);
+            }
+        }
+    }
+}
+
 NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* pSubmitCommand)
 {
     if (pSubmitCommand == NULL)
@@ -559,7 +673,25 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
         return STATUS_INVALID_PARAMETER;
     }
 
-    // Milestone 2.1/2.2: Complete the fence immediately via DIRQL-synchronized callback.
+    // Milestone 2.2: Execute any CPU Present Blt/ColorFill packet from the persistently
+    // mapped aperture window before completing the fence.
+    if (!pSubmitCommand->Flags.Paging &&
+        (m_HwDevice.ApertureCpuBase != NULL) &&
+        (pSubmitCommand->DmaBufferSubmissionEndOffset > pSubmitCommand->DmaBufferSubmissionStartOffset) &&
+        ((pSubmitCommand->DmaBufferSubmissionEndOffset - pSubmitCommand->DmaBufferSubmissionStartOffset) >= sizeof(IGFX_DMA_HEADER)))
+    {
+        ULONG DmaOff = pSubmitCommand->DmaBufferPhysicalAddress.LowPart + pSubmitCommand->DmaBufferSubmissionStartOffset;
+        if ((DmaOff + sizeof(IGFX_DMA_HEADER)) <= m_HwDevice.ApertureCpuSize)
+        {
+            const IGFX_DMA_HEADER* Hdr = (const IGFX_DMA_HEADER*)(m_HwDevice.ApertureCpuBase + DmaOff);
+            if (Hdr->Magic == IGFX_DMA_MAGIC)
+            {
+                ExecuteCpuPresentDma(&m_HwDevice, Hdr);
+            }
+        }
+    }
+
+    // Complete the fence via DIRQL-synchronized callback.
     // Milestone 2.3 replaces this with PRB0 ringbuffer submission + hardware IRQ completion.
     m_LastCompletedFence = pSubmitCommand->SubmissionFenceId;
 
@@ -627,6 +759,18 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceAddress(_In_ CONST DXGKARG_SETVIDPN
 
     ULONG ApertureOffset = m_HwDevice.VidMmApertureOffset + pSetVidPnSourceAddress->PrimaryAddress.LowPart;
     ULONG Pitch = m_CurrentModes[pSetVidPnSourceAddress->VidPnSourceId].DispInfo.Pitch;
+
+    static ULONG s_FlipLogCount = 0;
+    if (s_FlipLogCount < 5)
+    {
+        s_FlipLogCount++;
+        IGFX_LOG_INFO("SetVidPnSourceAddress(#%lu): Seg=%u SegOff=0x%08X -> ApertureOff=0x%08X Pitch=%lu",
+                      s_FlipLogCount,
+                      pSetVidPnSourceAddress->PrimarySegment,
+                      pSetVidPnSourceAddress->PrimaryAddress.LowPart,
+                      ApertureOffset,
+                      Pitch);
+    }
 
     return IntelHwSetPrimarySurface(&m_HwDevice, pSetVidPnSourceAddress->VidPnSourceId, ApertureOffset, Pitch);
 }

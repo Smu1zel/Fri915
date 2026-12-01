@@ -747,6 +747,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
 
     // Program hardware pipe, DPLL, ADPA, and primary plane.
     // VidMm allocates the primary surface in Segment 1 and updates DSPABASE via SetVidPnSourceAddress.
+    IGFX_LOG_INFO("CommitVidPn -> SetSourceModeAndPath: %ux%u (TargetId=%u)", Width, Height, pPath->VidPnTargetId);
     NTSTATUS Status = IntelHwSetMode(&m_HwDevice, 0, &Timing);
     if (!NT_SUCCESS(Status))
     {

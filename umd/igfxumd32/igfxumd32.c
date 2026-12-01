@@ -112,13 +112,11 @@ HRESULT APIENTRY OpenAdapter(_Inout_ D3DDDIARG_OPENADAPTER* pOpenData)
         }
     }
 
-    pOpenData->hAdapter = (HANDLE)Adapter;
-    pOpenData->pAdapterFuncs->pfnGetCaps = IgfxGetCaps;
-    pOpenData->pAdapterFuncs->pfnCreateDevice = IgfxCreateDevice;
-    pOpenData->pAdapterFuncs->pfnCloseAdapter = IgfxCloseAdapter;
-    pOpenData->DriverVersion = D3D_UMD_INTERFACE_VERSION_WIN7;
-
-    return S_OK;
+    // Milestone 2: Decline hardware D3D9 adapter open cleanly so Windows 8.1 DWM
+    // falls back to WARP instead of failing inside d3d10level9 GetCaps.
+    UmdLog("[igfxumd] OpenAdapter returning E_FAIL (WARP fallback for Milestone 2)\n");
+    HeapFree(GetProcessHeap(), 0, Adapter);
+    return E_FAIL;
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)

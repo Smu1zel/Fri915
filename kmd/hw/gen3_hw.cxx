@@ -173,7 +173,31 @@ static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->VidMmApertureOffset = GEN3_GTT_VIDMM_BASE;
     Dev->VidMmApertureSize   = UsableAperture - GEN3_GTT_VIDMM_BASE;
 
-    // Initialize the entire VidMm GTT window to point to the zeroed scratch page
+    // For Milestone 2.2 (CPU-executed Present Blt before PRB0 HW blitter in 2.3),
+    // cap the VidMm segment to a persistently mapped 32 MB (or 16 MB fallback) WC window
+    // so SubmitCommand can safely access DMA/surface memory at DISPATCH_LEVEL.
+    ULONG MapSize = min(Dev->VidMmApertureSize, 32u * 1024u * 1024u);
+    PHYSICAL_ADDRESS VidMmPhys;
+    VidMmPhys.QuadPart = Dev->AperturePhys.QuadPart + Dev->VidMmApertureOffset;
+
+    Dev->ApertureCpuBase = (UCHAR*)MmMapIoSpace(VidMmPhys, MapSize, MmWriteCombined);
+    if ((Dev->ApertureCpuBase == NULL) && (MapSize > (16u * 1024u * 1024u)))
+    {
+        MapSize = 16u * 1024u * 1024u;
+        Dev->ApertureCpuBase = (UCHAR*)MmMapIoSpace(VidMmPhys, MapSize, MmWriteCombined);
+    }
+
+    if (Dev->ApertureCpuBase != NULL)
+    {
+        Dev->ApertureCpuSize = MapSize;
+        Dev->VidMmApertureSize = MapSize;
+    }
+    else
+    {
+        IGFX_LOG_WARN("Gen3: Could not persistently map VidMm aperture window; CPU Blt disabled");
+    }
+
+    // Initialize the VidMm GTT window to point to the zeroed scratch page
     ULONG StartPage = Dev->VidMmApertureOffset >> PAGE_SHIFT;
     ULONG NumPages  = Dev->VidMmApertureSize >> PAGE_SHIFT;
     for (ULONG i = 0; i < NumPages; ++i)
@@ -182,10 +206,11 @@ static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     }
     (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + NumPages - 1]);
 
-    IGFX_LOG_INFO("Gen3: VidMm Aperture Segment ready: Offset=0x%08X Size=%u MB (Phys=0x%08I64X, ScratchPTE=0x%08X)",
+    IGFX_LOG_INFO("Gen3: VidMm Aperture Segment ready: Offset=0x%08X Size=%u MB (Phys=0x%08I64X, CpuVa=%p, ScratchPTE=0x%08X)",
                   Dev->VidMmApertureOffset,
                   Dev->VidMmApertureSize / (1024 * 1024),
-                  Dev->AperturePhys.QuadPart + Dev->VidMmApertureOffset,
+                  VidMmPhys.QuadPart,
+                  Dev->ApertureCpuBase,
                   Dev->ScratchPagePte);
 
     return STATUS_SUCCESS;
@@ -272,6 +297,13 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
 static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
+
+    if (Dev->ApertureCpuBase != NULL)
+    {
+        MmUnmapIoSpace(Dev->ApertureCpuBase, Dev->ApertureCpuSize);
+        Dev->ApertureCpuBase = NULL;
+        Dev->ApertureCpuSize = 0;
+    }
 
     if (Dev->ScratchPageMdl != NULL)
     {
