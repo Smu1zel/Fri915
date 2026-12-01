@@ -20,7 +20,6 @@ ClassGUID={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%ProviderString%
 DriverVer=12/01/2026, 0.2.0.0
 CatalogFile=igfxkmd.cat
-PnpLockdown=1
 
 [DestinationDirs]
 IgfxKmd.Files = 12

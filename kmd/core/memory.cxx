@@ -19,7 +19,7 @@ void* __cdecl operator new(size_t Size, BDD_POOL_TYPE PoolType)
     PAGED_CODE();
 
     Size = (Size != 0) ? Size : 1;
-    POOL_TYPE NtPoolType = (PoolType == BDD_POOL_TYPE::NonPaged) ? NonPagedPoolNx : PagedPool;
+    POOL_TYPE NtPoolType = (PoolType == BDD_POOL_TYPE::NonPaged) ? NonPagedPool : PagedPool;
 
 #pragma warning(suppress: 4996) // ExAllocatePoolWithTag required for Windows 8.1 compatibility
     void* pObject = ExAllocatePoolWithTag(NtPoolType, Size, BDDTAG);
@@ -41,7 +41,7 @@ void* __cdecl operator new[](size_t Size, BDD_POOL_TYPE PoolType)
     PAGED_CODE();
 
     Size = (Size != 0) ? Size : 1;
-    POOL_TYPE NtPoolType = (PoolType == BDD_POOL_TYPE::NonPaged) ? NonPagedPoolNx : PagedPool;
+    POOL_TYPE NtPoolType = (PoolType == BDD_POOL_TYPE::NonPaged) ? NonPagedPool : PagedPool;
 
 #pragma warning(suppress: 4996) // ExAllocatePoolWithTag required for Windows 8.1 compatibility
     void* pObject = ExAllocatePoolWithTag(NtPoolType, Size, BDDTAG);
