@@ -9,6 +9,7 @@
 
 
 #include "BDD.hxx"
+#include "igfx_shared.h"
 
 #pragma code_seg("PAGE")
 
@@ -25,12 +26,16 @@ BASIC_DISPLAY_DRIVER::BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceOb
     RtlZeroMemory(m_CurrentModes, sizeof(m_CurrentModes));
     RtlZeroMemory(&m_DeviceInfo, sizeof(m_DeviceInfo));
     RtlZeroMemory(&m_HwDevice, sizeof(m_HwDevice));
+    m_LastCompletedFence = 0;
+    m_VSyncEnabled = FALSE;
 
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
     for (UINT i=0;i<MAX_VIEWS;i++)
     {
         m_HardwareBlt[i].Initialize(this,i);
     }
+#endif
 }
 
 BASIC_DISPLAY_DRIVER::~BASIC_DISPLAY_DRIVER()
@@ -80,38 +85,24 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
 
     IntelHwDumpState(&m_HwDevice);
 
-    // Try to acquire POST display ownership. If this fails (e.g., first install without reboot,
-    // or non-POST state), fall back to our preferred mode + GTT-backed framebuffer so StartDevice
-    // succeeds and native Gen 3 modesetting takes over on CommitVidPn.
-    Status = m_DxgkInterface.DxgkCbAcquirePostDisplayOwnership(m_DxgkInterface.DeviceHandle, &(m_CurrentModes[0].DispInfo));
-    IGFX_LOG_INFO("DxgkCbAcquirePostDisplayOwnership returned 0x%08X (Width=%u, Height=%u, Pitch=%u, Phys=0x%08I64X)",
-                  Status,
-                  m_CurrentModes[0].DispInfo.Width,
-                  m_CurrentModes[0].DispInfo.Height,
-                  m_CurrentModes[0].DispInfo.Pitch,
-                  m_CurrentModes[0].DispInfo.PhysicAddress.QuadPart);
-
-    if (!NT_SUCCESS(Status) || (m_CurrentModes[0].DispInfo.Width == 0))
-    {
-        const INTEL_DISPLAY_TIMING* Pref = IntelHwGetPreferredFallbackMode();
-        RtlZeroMemory(&(m_CurrentModes[0].DispInfo), sizeof(m_CurrentModes[0].DispInfo));
-        m_CurrentModes[0].DispInfo.Width = Pref->HActive;
-        m_CurrentModes[0].DispInfo.Height = Pref->VActive;
-        m_CurrentModes[0].DispInfo.Pitch = Pref->Pitch;
-        m_CurrentModes[0].DispInfo.ColorFormat = D3DDDIFMT_A8R8G8B8;
-        m_CurrentModes[0].DispInfo.PhysicAddress.QuadPart = m_HwDevice.AperturePhys.QuadPart + m_HwDevice.FbApertureOffset;
-        m_CurrentModes[0].DispInfo.TargetId = 0;
-        m_CurrentModes[0].DispInfo.AcpiId = 0;
-        IGFX_LOG_INFO("Using driver-managed initial DispInfo: %ux%u pitch=%u Phys=0x%08I64X",
-                      m_CurrentModes[0].DispInfo.Width,
-                      m_CurrentModes[0].DispInfo.Height,
-                      m_CurrentModes[0].DispInfo.Pitch,
-                      m_CurrentModes[0].DispInfo.PhysicAddress.QuadPart);
-    }
+    // Initialize initial DispInfo from our preferred fallback mode + VidMm aperture window.
+    // In Full WDDM 1.1 mode, VidMm allocates primary surfaces in Segment 1 (GTT Aperture)
+    // and CommitVidPn / SetVidPnSourceAddress program Pipe A and Plane A directly.
+    const INTEL_DISPLAY_TIMING* Pref = IntelHwGetPreferredFallbackMode();
+    RtlZeroMemory(&(m_CurrentModes[0].DispInfo), sizeof(m_CurrentModes[0].DispInfo));
+    m_CurrentModes[0].DispInfo.Width = Pref->HActive;
+    m_CurrentModes[0].DispInfo.Height = Pref->VActive;
+    m_CurrentModes[0].DispInfo.Pitch = Pref->Pitch;
+    m_CurrentModes[0].DispInfo.ColorFormat = D3DDDIFMT_A8R8G8B8;
+    m_CurrentModes[0].DispInfo.PhysicAddress.QuadPart = m_HwDevice.AperturePhys.QuadPart + m_HwDevice.VidMmApertureOffset;
+    m_CurrentModes[0].DispInfo.TargetId = 0;
+    m_CurrentModes[0].DispInfo.AcpiId = 0;
 
     m_Flags.DriverStarted = TRUE;
     *pNumberOfViews = MAX_VIEWS;
     *pNumberOfChildren = MAX_CHILDREN;
+
+    IGFX_LOG_INFO("StartDevice OK (Full WDDM 1.1): Views=%lu, Children=%lu", *pNumberOfViews, *pNumberOfChildren);
 
     return STATUS_SUCCESS;
 }
@@ -307,21 +298,96 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             }
 
             DXGK_DRIVERCAPS* pDriverCaps = (DXGK_DRIVERCAPS*)pQueryAdapterInfo->pOutputData;
-
-            // Nearly all fields must be initialized to zero, so zero out to start and then change those that are non-zero.
-            // Fields are zero since BDD is Display-Only and therefore does not support any of the render related fields.
-            // It also doesn't support hardware interrupts, gamma ramps, etc.
             RtlZeroMemory(pDriverCaps, sizeof(DXGK_DRIVERCAPS));
 
-            pDriverCaps->WDDMVersion = DXGKDDI_WDDMv1_2;
-            pDriverCaps->HighestAcceptableAddress.QuadPart = -1;
-
-            pDriverCaps->SupportNonVGA = TRUE;
-            pDriverCaps->SupportSmoothRotation = TRUE;
+            pDriverCaps->HighestAcceptableAddress.QuadPart = 0xFFFFFFFFULL;
+            pDriverCaps->MaxAllocationListSlotId = 64;
+            pDriverCaps->ApertureSegmentCommitLimit = m_HwDevice.VidMmApertureSize;
+            pDriverCaps->MaxPointerWidth = 0;
+            pDriverCaps->MaxPointerHeight = 0;
+            pDriverCaps->PointerCaps.Value = 0;
+            pDriverCaps->InterruptMessageNumber = 0;
+            pDriverCaps->NumberOfSwizzlingRanges = 0;
+            pDriverCaps->MaxOverlays = 0;
+            pDriverCaps->GammaRampCaps.Value = 0;
+            pDriverCaps->PresentationCaps.NoScreenToScreenBlt = 0;
+            pDriverCaps->PresentationCaps.NoOverlapScreenBlt = 0;
+            pDriverCaps->MaxQueuedFlipOnVSync = 1;
+            pDriverCaps->FlipCaps.FlipOnVSyncMmIo = 1;
+            pDriverCaps->FlipCaps.FlipImmediateMmIo = 1;
+            pDriverCaps->SchedulingCaps.MultiEngineAware = 0;
+            pDriverCaps->MemoryManagementCaps.OutOfOrderLock = 0;
+            pDriverCaps->MemoryManagementCaps.DedicatedPagingEngine = 0;
+            pDriverCaps->MemoryManagementCaps.PagingEngineCanSwizzle = 0;
+            pDriverCaps->MemoryManagementCaps.SectionBackedPrimary = 0;
+            pDriverCaps->MemoryManagementCaps.PagingNode = 0;
+            pDriverCaps->GpuEngineTopology.NbAsymetricProcessingNodes = 1;
 
             IGFX_LOG_INFO("QueryAdapterInfo(DRIVERCAPS) OK: OutputDataSize=%u, sizeof(DXGK_DRIVERCAPS)=%u",
                           pQueryAdapterInfo->OutputDataSize, (UINT)sizeof(DXGK_DRIVERCAPS));
 
+            return STATUS_SUCCESS;
+        }
+
+        case DXGKQAITYPE_QUERYSEGMENT:
+        {
+            if (pQueryAdapterInfo->OutputDataSize < sizeof(DXGK_QUERYSEGMENTOUT))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+
+            DXGK_QUERYSEGMENTOUT* pOut = (DXGK_QUERYSEGMENTOUT*)pQueryAdapterInfo->pOutputData;
+            if (pOut->pSegmentDescriptor == NULL)
+            {
+                pOut->NbSegment = 1;
+                pOut->PagingBufferSegmentId = 1;
+                pOut->PagingBufferSize = 64 * 1024;
+                pOut->PagingBufferPrivateDataSize = 64;
+                return STATUS_SUCCESS;
+            }
+
+            if (pOut->NbSegment < 1)
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+
+            RtlZeroMemory(&pOut->pSegmentDescriptor[0], sizeof(DXGK_SEGMENTDESCRIPTOR));
+            pOut->pSegmentDescriptor[0].BaseAddress.QuadPart = 0;
+            pOut->pSegmentDescriptor[0].CpuTranslatedAddress.QuadPart =
+                m_HwDevice.AperturePhys.QuadPart + m_HwDevice.VidMmApertureOffset;
+            pOut->pSegmentDescriptor[0].Size = m_HwDevice.VidMmApertureSize;
+            pOut->pSegmentDescriptor[0].NbOfBanks = 0;
+            pOut->pSegmentDescriptor[0].pBankRangeTable = NULL;
+            pOut->pSegmentDescriptor[0].CommitLimit = m_HwDevice.VidMmApertureSize;
+            pOut->pSegmentDescriptor[0].Flags.Value = 0;
+            pOut->pSegmentDescriptor[0].Flags.Aperture = 1;
+            pOut->pSegmentDescriptor[0].Flags.CpuVisible = 1;
+
+            pOut->NbSegment = 1;
+            pOut->PagingBufferSegmentId = 1;
+            pOut->PagingBufferSize = 64 * 1024;
+            pOut->PagingBufferPrivateDataSize = 64;
+
+            IGFX_LOG_INFO("QueryAdapterInfo(QUERYSEGMENT) OK: Seg1 Aperture Phys=0x%08I64X Size=%u MB",
+                          pOut->pSegmentDescriptor[0].CpuTranslatedAddress.QuadPart,
+                          (UINT)(pOut->pSegmentDescriptor[0].Size / (1024 * 1024)));
+
+            return STATUS_SUCCESS;
+        }
+
+        case DXGKQAITYPE_UMDRIVERPRIVATE:
+        {
+            if (pQueryAdapterInfo->OutputDataSize < sizeof(IGFX_ADAPTER_INFO))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+
+            IGFX_ADAPTER_INFO* Info = (IGFX_ADAPTER_INFO*)pQueryAdapterInfo->pOutputData;
+            Info->VendorId = m_HwDevice.VendorId;
+            Info->DeviceId = m_HwDevice.DeviceId;
+            Info->RevisionId = m_HwDevice.RevisionId;
+            Info->Generation = (m_HwDevice.ChipInfo != NULL) ? (UINT32)m_HwDevice.ChipInfo->Generation : 0;
+            Info->ApertureSize = m_HwDevice.VidMmApertureSize;
             return STATUS_SUCCESS;
         }
 
@@ -468,6 +534,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetPointerShape(_In_ CONST DXGKARG_SETPOINTERSHAP
 
     return STATUS_NOT_IMPLEMENTED;
 }
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 NTSTATUS BASIC_DISPLAY_DRIVER::PresentDisplayOnly(_In_ CONST DXGKARG_PRESENT_DISPLAYONLY* pPresentDisplayOnly)
 {
     PAGED_CODE();
@@ -550,6 +617,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StopDeviceAndReleasePostDisplayOwnership(_In_  D3
 
     return StopDevice();
 }
+#endif
 
 NTSTATUS BASIC_DISPLAY_DRIVER::QueryVidPnHWCapability(_Inout_ DXGKARG_QUERYVIDPNHWCAPABILITY* pVidPnHWCaps)
 {
@@ -778,6 +846,7 @@ VOID BASIC_DISPLAY_DRIVER::ResetDevice(VOID)
 {
 }
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 // Must be Non-Paged, as it sets up the display for a bugcheck
 NTSTATUS BASIC_DISPLAY_DRIVER::SystemDisplayEnable(_In_  D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
                                                    _In_  PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS Flags,
@@ -877,6 +946,7 @@ VOID BASIC_DISPLAY_DRIVER::SystemDisplayWrite(_In_reads_bytes_(SourceHeight * So
             1, // NumRects
             &Rect);
 }
+#endif
 
 #pragma code_seg(pop) // End Non-Paged Code
 

@@ -1,6 +1,6 @@
 ;++
 ;
-; Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
+; Open-Source WDDM 1.1 Display Driver for Intel Graphics (MS-PL)
 ;
 ; Module Name:
 ;
@@ -8,8 +8,8 @@
 ;
 ; Abstract:
 ;
-;    INF file for Open-Source Intel WDDM Display Miniport Driver
-;    (Milestone 1: KMDOD modesetting baseline for GMA 900 / Gen 3)
+;    INF file for Open-Source Intel Full WDDM 1.1 Display Driver
+;    (Milestone 2: Full WDDM 1.1 KMD + BAR 3 GTT VidMm + Stub D3D9 UMD)
 ;
 ;--
 
@@ -18,21 +18,23 @@ Signature="$Windows NT$"
 Class=Display
 ClassGUID={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%ProviderString%
-DriverVer=11/29/2026, 0.1.0.0
+DriverVer=12/01/2026, 0.2.0.0
 CatalogFile=igfxkmd.cat
 PnpLockdown=1
 
 [DestinationDirs]
 IgfxKmd.Files = 12
+IgfxUmd32.Files = 11
 
 [SourceDisksNames]
 0=%DiskName%
 
 [SourceDisksFiles]
 igfxkmd.sys=0
+igfxumd32.dll=0
 
 [Manufacturer]
-%ManufacturerName%=IntelGfx,NTx86,NTamd64
+%ManufacturerName%=IntelGfx,NTx86
 
 ;
 ; Intel Gen 3 Graphics Controllers (Function 0 display adapters)
@@ -44,16 +46,15 @@ igfxkmd.sys=0
 %GMA3150_D%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A001
 %GMA3150_M%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A011
 
-[IntelGfx.NTamd64]
-%GMA900_915G%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_2582
-%GMA900_E7221%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_258A
-%GMA900_915GM%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_2592
-%GMA3150_D%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A001
-%GMA3150_M%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A011
-
 [IgfxKmd_Inst]
-FeatureScore=F9
-CopyFiles = IgfxKmd.Files
+FeatureScore=F6
+CopyFiles = IgfxKmd.Files, IgfxUmd32.Files
+AddReg = IgfxKmd_SoftwareDeviceSettings
+
+[IgfxKmd_SoftwareDeviceSettings]
+HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, igfxumd32
+HKR,, UserModeDriverName,      %REG_MULTI_SZ%, igfxumd32.dll
+HKR,, VgaCompatible,           %REG_DWORD%,    0
 
 [IgfxKmd_Inst.Services]
 AddService = igfxkmd,0x00000002,IgfxKmd_Service_Inst,IgfxKmd_EventLog_Inst
@@ -67,6 +68,9 @@ ServiceBinary = %12%\igfxkmd.sys
 [IgfxKmd.Files]
 igfxkmd.sys
 
+[IgfxUmd32.Files]
+igfxumd32.dll
+
 [IgfxKmd_EventLog_Inst]
 AddReg = IgfxKmd_EventLog_Inst.AddReg
 
@@ -77,12 +81,12 @@ HKR,,TypesSupported,%REG_DWORD%,7
 [Strings]
 ProviderString   = "OpenIntelWDDM"
 ManufacturerName = "OpenIntelWDDM"
-DiskName         = "Open-Source Intel WDDM Driver Disk"
-GMA900_915G      = "Intel(R) GMA 900 (915G/GV) - Open WDDM"
-GMA900_E7221     = "Intel(R) GMA 900 (E7221) - Open WDDM"
-GMA900_915GM     = "Intel(R) GMA 900 (915GM) - Open WDDM"
-GMA3150_D        = "Intel(R) GMA 3150 (Pineview Desktop) - Open WDDM"
-GMA3150_M        = "Intel(R) GMA 3150 (Pineview Mobile) - Open WDDM"
+DiskName         = "Open-Source Intel WDDM 1.1 Driver Disk"
+GMA900_915G      = "Intel(R) GMA 900 (915G/GV) - Open WDDM 1.1"
+GMA900_E7221     = "Intel(R) GMA 900 (E7221) - Open WDDM 1.1"
+GMA900_915GM     = "Intel(R) GMA 900 (915GM) - Open WDDM 1.1"
+GMA3150_D        = "Intel(R) GMA 3150 (Pineview Desktop) - Open WDDM 1.1"
+GMA3150_M        = "Intel(R) GMA 3150 (Pineview Mobile) - Open WDDM 1.1"
 
 SERVICE_BOOT_START     = 0x0
 SERVICE_SYSTEM_START   = 0x1

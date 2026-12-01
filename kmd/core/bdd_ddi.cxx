@@ -27,11 +27,12 @@ DriverEntry(
     PAGED_CODE();
 
 
-    // Initialize DDI function pointers and dxgkrnl
-    KMDDOD_INITIALIZATION_DATA InitialData = {0};
+    // Initialize Full WDDM 1.1 DDI function pointers and register with dxgkrnl
+    DRIVER_INITIALIZATION_DATA InitialData = {0};
 
     InitialData.Version = DXGKDDI_INTERFACE_VERSION;
 
+    // PnP / Power / Interrupt / Child DDIs
     InitialData.DxgkDdiAddDevice                    = BddDdiAddDevice;
     InitialData.DxgkDdiStartDevice                  = BddDdiStartDevice;
     InitialData.DxgkDdiStopDevice                   = BddDdiStopDevice;
@@ -45,29 +46,54 @@ DriverEntry(
     InitialData.DxgkDdiQueryDeviceDescriptor        = BddDdiQueryDeviceDescriptor;
     InitialData.DxgkDdiSetPowerState                = BddDdiSetPowerState;
     InitialData.DxgkDdiUnload                       = BddDdiUnload;
+
+    // Adapter / VidMm / VidSch DDIs
     InitialData.DxgkDdiQueryAdapterInfo             = BddDdiQueryAdapterInfo;
+    InitialData.DxgkDdiCreateDevice                 = BddDdiCreateDevice;
+    InitialData.DxgkDdiDestroyDevice                = BddDdiDestroyDevice;
+    InitialData.DxgkDdiCreateAllocation             = BddDdiCreateAllocation;
+    InitialData.DxgkDdiDestroyAllocation            = BddDdiDestroyAllocation;
+    InitialData.DxgkDdiDescribeAllocation           = BddDdiDescribeAllocation;
+    InitialData.DxgkDdiGetStandardAllocationDriverData = BddDdiGetStandardAllocationDriverData;
+    InitialData.DxgkDdiOpenAllocation               = BddDdiOpenAllocation;
+    InitialData.DxgkDdiCloseAllocation              = BddDdiCloseAllocation;
+    InitialData.DxgkDdiCreateContext                = BddDdiCreateContext;
+    InitialData.DxgkDdiDestroyContext               = BddDdiDestroyContext;
+    InitialData.DxgkDdiPresent                      = BddDdiPresent;
+    InitialData.DxgkDdiRender                       = BddDdiRender;
+    InitialData.DxgkDdiPatch                        = BddDdiPatch;
+    InitialData.DxgkDdiSubmitCommand                = BddDdiSubmitCommand;
+    InitialData.DxgkDdiPreemptCommand               = BddDdiPreemptCommand;
+    InitialData.DxgkDdiBuildPagingBuffer            = BddDdiBuildPagingBuffer;
+    InitialData.DxgkDdiQueryCurrentFence            = BddDdiQueryCurrentFence;
+    InitialData.DxgkDdiResetFromTimeout             = BddDdiResetFromTimeout;
+    InitialData.DxgkDdiRestartFromTimeout           = BddDdiRestartFromTimeout;
+    InitialData.DxgkDdiEscape                       = BddDdiEscape;
+    InitialData.DxgkDdiCollectDbgInfo               = BddDdiCollectDbgInfo;
+
+    // Display / VidPN DDIs
+    InitialData.DxgkDdiSetPalette                   = BddDdiSetPalette;
     InitialData.DxgkDdiSetPointerPosition           = BddDdiSetPointerPosition;
     InitialData.DxgkDdiSetPointerShape              = BddDdiSetPointerShape;
     InitialData.DxgkDdiIsSupportedVidPn             = BddDdiIsSupportedVidPn;
     InitialData.DxgkDdiRecommendFunctionalVidPn     = BddDdiRecommendFunctionalVidPn;
+    InitialData.DxgkDdiRecommendVidPnTopology       = BddDdiRecommendVidPnTopology;
     InitialData.DxgkDdiEnumVidPnCofuncModality      = BddDdiEnumVidPnCofuncModality;
+    InitialData.DxgkDdiSetVidPnSourceAddress        = BddDdiSetVidPnSourceAddress;
     InitialData.DxgkDdiSetVidPnSourceVisibility     = BddDdiSetVidPnSourceVisibility;
     InitialData.DxgkDdiCommitVidPn                  = BddDdiCommitVidPn;
     InitialData.DxgkDdiUpdateActiveVidPnPresentPath = BddDdiUpdateActiveVidPnPresentPath;
     InitialData.DxgkDdiRecommendMonitorModes        = BddDdiRecommendMonitorModes;
+    InitialData.DxgkDdiGetScanLine                  = BddDdiGetScanLine;
+    InitialData.DxgkDdiControlInterrupt             = BddDdiControlInterrupt;
     InitialData.DxgkDdiQueryVidPnHWCapability       = BddDdiQueryVidPnHWCapability;
-    InitialData.DxgkDdiPresentDisplayOnly           = BddDdiPresentDisplayOnly;
-    InitialData.DxgkDdiStopDeviceAndReleasePostDisplayOwnership = BddDdiStopDeviceAndReleasePostDisplayOwnership;
-    InitialData.DxgkDdiSystemDisplayEnable          = BddDdiSystemDisplayEnable;
-    InitialData.DxgkDdiSystemDisplayWrite           = BddDdiSystemDisplayWrite;
 
-    NTSTATUS Status = DxgkInitializeDisplayOnlyDriver(pDriverObject, pRegistryPath, &InitialData);
+    NTSTATUS Status = DxgkInitialize(pDriverObject, pRegistryPath, &InitialData);
     if (!NT_SUCCESS(Status))
     {
-        BDD_LOG_ERROR1("DxgkInitializeDisplayOnlyDriver failed with Status: 0x%I64x", Status);
+        BDD_LOG_ERROR1("DxgkInitialize failed with Status: 0x%I64x", Status);
         return Status;
     }
-
 
     return Status;
 }
@@ -302,6 +328,7 @@ BddDdiSetPointerShape(
 }
 
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 NTSTATUS
 APIENTRY
 BddDdiPresentDisplayOnly(
@@ -333,6 +360,7 @@ BddDdiStopDeviceAndReleasePostDisplayOwnership(
     BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(pDeviceContext);
     return pBDD->StopDeviceAndReleasePostDisplayOwnership(TargetId, DisplayInfo);
 }
+#endif
 
 NTSTATUS
 APIENTRY
@@ -498,12 +526,162 @@ BddDdiQueryVidPnHWCapability(
     }
     return pBDD->QueryVidPnHWCapability(pVidPnHWCaps);
 }
+//
+// Full WDDM 1.1 Paged DDI wrappers
+//
+
+NTSTATUS APIENTRY BddDdiGetStandardAllocationDriverData(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA* pArgs)
+{
+    PAGED_CODE();
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->GetStandardAllocationDriverData(pArgs);
+}
+
+NTSTATUS APIENTRY BddDdiCreateAllocation(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_CREATEALLOCATION* pCreateAllocation)
+{
+    PAGED_CODE();
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->CreateAllocation(pCreateAllocation);
+}
+
+NTSTATUS APIENTRY BddDdiDestroyAllocation(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_DESTROYALLOCATION* pDestroyAllocation)
+{
+    PAGED_CODE();
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->DestroyAllocation(pDestroyAllocation);
+}
+
+NTSTATUS APIENTRY BddDdiDescribeAllocation(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_DESCRIBEALLOCATION* pDescribeAllocation)
+{
+    PAGED_CODE();
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->DescribeAllocation(pDescribeAllocation);
+}
+
+NTSTATUS APIENTRY BddDdiCreateDevice(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_CREATEDEVICE* pCreateDevice)
+{
+    PAGED_CODE();
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->CreateDevice(pCreateDevice);
+}
+
+NTSTATUS APIENTRY BddDdiDestroyDevice(_In_ CONST HANDLE hDevice)
+{
+    PAGED_CODE();
+    IGFX_DEVICE* Dev = reinterpret_cast<IGFX_DEVICE*>(hDevice);
+    return (Dev != NULL) ? Dev->Adapter->DestroyDevice(hDevice) : STATUS_SUCCESS;
+}
+
+NTSTATUS APIENTRY BddDdiOpenAllocation(_In_ CONST HANDLE hDevice, _In_ CONST DXGKARG_OPENALLOCATION* pOpenAllocation)
+{
+    PAGED_CODE();
+    IGFX_DEVICE* Dev = reinterpret_cast<IGFX_DEVICE*>(hDevice);
+    return (Dev != NULL) ? Dev->Adapter->OpenAllocation(hDevice, pOpenAllocation) : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS APIENTRY BddDdiCloseAllocation(_In_ CONST HANDLE hDevice, _In_ CONST DXGKARG_CLOSEALLOCATION* pCloseAllocation)
+{
+    PAGED_CODE();
+    IGFX_DEVICE* Dev = reinterpret_cast<IGFX_DEVICE*>(hDevice);
+    return (Dev != NULL) ? Dev->Adapter->CloseAllocation(hDevice, pCloseAllocation) : STATUS_SUCCESS;
+}
+
+NTSTATUS APIENTRY BddDdiCreateContext(_In_ CONST HANDLE hDevice, _Inout_ DXGKARG_CREATECONTEXT* pCreateContext)
+{
+    PAGED_CODE();
+    IGFX_DEVICE* Dev = reinterpret_cast<IGFX_DEVICE*>(hDevice);
+    return (Dev != NULL) ? Dev->Adapter->CreateContext(hDevice, pCreateContext) : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS APIENTRY BddDdiDestroyContext(_In_ CONST HANDLE hContext)
+{
+    PAGED_CODE();
+    IGFX_CONTEXT* Ctx = reinterpret_cast<IGFX_CONTEXT*>(hContext);
+    return ((Ctx != NULL) && (Ctx->Device != NULL)) ? Ctx->Device->Adapter->DestroyContext(hContext) : STATUS_SUCCESS;
+}
+
+NTSTATUS APIENTRY BddDdiPresent(_In_ CONST HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
+{
+    PAGED_CODE();
+    IGFX_CONTEXT* Ctx = reinterpret_cast<IGFX_CONTEXT*>(hContext);
+    return ((Ctx != NULL) && (Ctx->Device != NULL)) ? Ctx->Device->Adapter->Present(hContext, pPresent) : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS APIENTRY BddDdiRender(_In_ CONST HANDLE hContext, _Inout_ DXGKARG_RENDER* pRender)
+{
+    PAGED_CODE();
+    IGFX_CONTEXT* Ctx = reinterpret_cast<IGFX_CONTEXT*>(hContext);
+    return ((Ctx != NULL) && (Ctx->Device != NULL)) ? Ctx->Device->Adapter->Render(hContext, pRender) : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS APIENTRY BddDdiEscape(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_ESCAPE* pEscape)
+{
+    PAGED_CODE();
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->Escape(pEscape);
+}
+
+NTSTATUS APIENTRY BddDdiBuildPagingBuffer(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer)
+{
+    PAGED_CODE();
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->BuildPagingBuffer(pBuildPagingBuffer);
+}
+
 //END: Paged Code
 #pragma code_seg(pop)
 
 #pragma code_seg(push)
 #pragma code_seg()
 // BEGIN: Non-Paged Code
+
+NTSTATUS APIENTRY BddDdiPatch(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_PATCH* pPatch)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->Patch(pPatch);
+}
+
+NTSTATUS APIENTRY BddDdiSubmitCommand(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SUBMITCOMMAND* pSubmitCommand)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->SubmitCommand(pSubmitCommand);
+}
+
+NTSTATUS APIENTRY BddDdiPreemptCommand(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_PREEMPTCOMMAND* pPreemptCommand)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->PreemptCommand(pPreemptCommand);
+}
+
+NTSTATUS APIENTRY BddDdiQueryCurrentFence(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_QUERYCURRENTFENCE* pCurrentFence)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->QueryCurrentFence(pCurrentFence);
+}
+
+NTSTATUS APIENTRY BddDdiResetFromTimeout(_In_ CONST HANDLE hAdapter)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->ResetFromTimeout();
+}
+
+NTSTATUS APIENTRY BddDdiRestartFromTimeout(_In_ CONST HANDLE hAdapter)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->RestartFromTimeout();
+}
+
+NTSTATUS APIENTRY BddDdiCollectDbgInfo(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_COLLECTDBGINFO* pCollectDbgInfo)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->CollectDbgInfo(pCollectDbgInfo);
+}
+
+NTSTATUS APIENTRY BddDdiSetVidPnSourceAddress(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SETVIDPNSOURCEADDRESS* pSetVidPnSourceAddress)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->SetVidPnSourceAddress(pSetVidPnSourceAddress);
+}
+
+NTSTATUS APIENTRY BddDdiGetScanLine(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_GETSCANLINE* pGetScanLine)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->GetScanLine(pGetScanLine);
+}
+
+NTSTATUS APIENTRY BddDdiControlInterrupt(_In_ CONST HANDLE hAdapter, _In_ CONST DXGK_INTERRUPT_TYPE InterruptType, _In_ BOOLEAN EnableInterrupt)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->ControlInterrupt(InterruptType, EnableInterrupt);
+}
+
+NTSTATUS APIENTRY BddDdiSetPalette(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SETPALETTE* pSetPalette)
+{
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->SetPalette(pSetPalette);
+}
 
 VOID
 BddDdiDpcRoutine(
@@ -541,6 +719,7 @@ BddDdiResetDevice(
     pBDD->ResetDevice();
 }
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 NTSTATUS
 APIENTRY
 BddDdiSystemDisplayEnable(
@@ -573,6 +752,7 @@ BddDdiSystemDisplayWrite(
     BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(pDeviceContext);
     pBDD->SystemDisplayWrite(Source, SourceWidth, SourceHeight, SourceStride, PositionX, PositionY);
 }
+#endif
 
 // END: Non-Paged Code
 #pragma code_seg(pop)

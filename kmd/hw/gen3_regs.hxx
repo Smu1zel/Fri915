@@ -25,8 +25,8 @@ Environment:
 // 915G / Gen 3 MMIO & GTT constants
 #define GEN3_MMIO_SIZE                  (512 * 1024)
 #define GEN3_GTT_PTE_VALID              (1u << 0)
-#define GEN3_GTT_FB_OFFSET              (8u * 1024u * 1024u)   // Place driver FB at 8 MB in aperture (above BIOS stolen)
-#define GEN3_GTT_FB_MAX_SIZE            (8u * 1024u * 1024u)   // 8 MB covers up to 1920x1080x32 or 1360x768x32 easily
+#define GEN3_GTT_VIDMM_BASE             (8u * 1024u * 1024u)   // VidMm aperture segment starts at +8 MB (above BIOS stolen)
+#define GEN3_PIPEDSL_LINE_MASK          0x00000FFFu
 
 // DPLL_A / DPLL_B control bits (Gen 3 / 915G)
 #define GEN3_DPLL_VCO_ENABLE            (1u << 31)

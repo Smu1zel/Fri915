@@ -1,0 +1,668 @@
+/*++
+
+Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
+
+Module Name:
+
+    wddm_render.cxx
+
+Abstract:
+
+    Full WDDM 1.1 VidMm (Aperture Segment / GTT paging) and VidSch
+    (Device, Context, Present, Render, Patch, SubmitCommand, Fences)
+    implementations for BASIC_DISPLAY_DRIVER.
+
+Environment:
+
+    Kernel mode only
+
+--*/
+
+#include "bdd.hxx"
+#include "igfx_shared.h"
+
+#define IGFX_DMA_MAGIC      0x444D4131u // 'DMA1'
+#define IGFX_MAX_BLT_RECTS  32
+
+typedef enum _IGFX_DMA_OP
+{
+    IGFX_DMA_OP_NOP = 0,
+    IGFX_DMA_OP_BLT = 1,
+    IGFX_DMA_OP_COLORFILL = 2
+} IGFX_DMA_OP;
+
+typedef struct _IGFX_DMA_HEADER
+{
+    ULONG       Magic;
+    IGFX_DMA_OP Op;
+    ULONG       SrcAllocIndex;
+    ULONG       DstAllocIndex;
+    ULONG       SrcApertureOffset;
+    ULONG       DstApertureOffset;
+    ULONG       SrcPitch;
+    ULONG       DstPitch;
+    ULONG       Bpp;
+    ULONG       Color;
+    RECT        DstRect;
+    RECT        SrcRect;
+    ULONG       SubRectCount;
+    RECT        SubRects[IGFX_MAX_BLT_RECTS];
+} IGFX_DMA_HEADER;
+
+static ULONG AlignUp(_In_ ULONG Value, _In_ ULONG Alignment)
+{
+    return (Value + Alignment - 1) & ~(Alignment - 1);
+}
+
+static ULONG GetBppForD3dFormat(_In_ D3DDDIFORMAT Format)
+{
+    switch (Format)
+    {
+        case D3DDDIFMT_A8R8G8B8:
+        case D3DDDIFMT_X8R8G8B8:
+        case D3DDDIFMT_A8B8G8R8:
+        case D3DDDIFMT_X8B8G8R8:
+            return 32;
+        case D3DDDIFMT_R5G6B5:
+        case D3DDDIFMT_X1R5G5B5:
+        case D3DDDIFMT_A1R5G5B5:
+            return 16;
+        case D3DDDIFMT_P8:
+        case D3DDDIFMT_A8:
+            return 8;
+        default:
+            return 32;
+    }
+}
+
+#pragma code_seg("PAGE")
+
+NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
+    _Inout_ DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA* pArgs)
+{
+    PAGED_CODE();
+
+    if (pArgs == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    pArgs->AllocationPrivateDriverDataSize = sizeof(IGFX_ALLOCATION_PRIVDATA);
+    pArgs->ResourcePrivateDriverDataSize = 0;
+
+    if (pArgs->pAllocationPrivateDriverData == NULL)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    IGFX_ALLOCATION_PRIVDATA* Priv = (IGFX_ALLOCATION_PRIVDATA*)pArgs->pAllocationPrivateDriverData;
+    RtlZeroMemory(Priv, sizeof(*Priv));
+    Priv->Magic = IGFX_ALLOC_PRIVDATA_MAGIC;
+
+    switch (pArgs->StandardAllocationType)
+    {
+        case D3DKMDT_STANDARDALLOCATION_SHAREDPRIMARYSURFACE:
+        {
+            const D3DKMDT_SHAREDPRIMARYSURFACEDATA* Data = pArgs->pCreateSharedPrimarySurfaceData;
+            Priv->Width = Data->Width;
+            Priv->Height = Data->Height;
+            Priv->Format = (UINT32)Data->Format;
+            Priv->BitsPerPixel = GetBppForD3dFormat(Data->Format);
+            Priv->Pitch = AlignUp(Priv->Width * (Priv->BitsPerPixel / 8), 64);
+            Priv->Size = AlignUp(Priv->Pitch * Priv->Height, PAGE_SIZE);
+            Priv->IsPrimary = 1;
+            break;
+        }
+        case D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE:
+        {
+            const D3DKMDT_SHADOWSURFACEDATA* Data = pArgs->pCreateShadowSurfaceData;
+            Priv->Width = Data->Width;
+            Priv->Height = Data->Height;
+            Priv->Format = (UINT32)Data->Format;
+            Priv->BitsPerPixel = GetBppForD3dFormat(Data->Format);
+            Priv->Pitch = AlignUp(Priv->Width * (Priv->BitsPerPixel / 8), 64);
+            Priv->Size = AlignUp(Priv->Pitch * Priv->Height, PAGE_SIZE);
+            Priv->IsPrimary = 0;
+            pArgs->pCreateShadowSurfaceData->Pitch = Priv->Pitch;
+            break;
+        }
+        case D3DKMDT_STANDARDALLOCATION_STAGINGSURFACE:
+        {
+            const D3DKMDT_STAGINGSURFACEDATA* Data = pArgs->pCreateStagingSurfaceData;
+            Priv->Width = Data->Width;
+            Priv->Height = Data->Height;
+            Priv->Format = (UINT32)D3DDDIFMT_X8R8G8B8;
+            Priv->BitsPerPixel = 32;
+            Priv->Pitch = AlignUp(Priv->Width * 4, 64);
+            Priv->Size = AlignUp(Priv->Pitch * Priv->Height, PAGE_SIZE);
+            Priv->IsPrimary = 0;
+            pArgs->pCreateStagingSurfaceData->Pitch = Priv->Pitch;
+            break;
+        }
+        case D3DKMDT_STANDARDALLOCATION_GDISURFACE:
+        {
+            const D3DKMDT_GDISURFACEDATA* Data = pArgs->pCreateGdiSurfaceData;
+            Priv->Width = Data->Width;
+            Priv->Height = Data->Height;
+            Priv->Format = (UINT32)Data->Format;
+            Priv->BitsPerPixel = GetBppForD3dFormat(Data->Format);
+            Priv->Pitch = AlignUp(Priv->Width * (Priv->BitsPerPixel / 8), 64);
+            Priv->Size = AlignUp(Priv->Pitch * Priv->Height, PAGE_SIZE);
+            Priv->IsPrimary = 0;
+            pArgs->pCreateGdiSurfaceData->Pitch = Priv->Pitch;
+            break;
+        }
+        default:
+            IGFX_LOG_WARN("GetStandardAllocationDriverData: Unknown type %d", pArgs->StandardAllocationType);
+            return STATUS_NOT_SUPPORTED;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION* pCreateAllocation)
+{
+    PAGED_CODE();
+
+    if (pCreateAllocation == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    for (UINT i = 0; i < pCreateAllocation->NumAllocations; ++i)
+    {
+        DXGK_ALLOCATIONINFO* pInfo = &pCreateAllocation->pAllocationInfo[i];
+        IGFX_ALLOCATION* Alloc = new (BDD_POOL_TYPE::NonPaged) IGFX_ALLOCATION;
+        if (Alloc == NULL)
+        {
+            return STATUS_NO_MEMORY;
+        }
+        RtlZeroMemory(Alloc, sizeof(*Alloc));
+
+        if ((pInfo->pPrivateDriverData != NULL) &&
+            (pInfo->PrivateDriverDataSize >= sizeof(IGFX_ALLOCATION_PRIVDATA)))
+        {
+            const IGFX_ALLOCATION_PRIVDATA* Priv = (const IGFX_ALLOCATION_PRIVDATA*)pInfo->pPrivateDriverData;
+            if (Priv->Magic == IGFX_ALLOC_PRIVDATA_MAGIC)
+            {
+                Alloc->Width = Priv->Width;
+                Alloc->Height = Priv->Height;
+                Alloc->Pitch = Priv->Pitch;
+                Alloc->BitsPerPixel = Priv->BitsPerPixel;
+                Alloc->Format = (D3DDDIFORMAT)Priv->Format;
+                Alloc->Size = AlignUp(max(Priv->Size, PAGE_SIZE), PAGE_SIZE);
+                Alloc->IsPrimary = (Priv->IsPrimary != 0);
+            }
+        }
+
+        if (Alloc->Size == 0)
+        {
+            Alloc->Width = 64;
+            Alloc->Height = 64;
+            Alloc->BitsPerPixel = 32;
+            Alloc->Pitch = 256;
+            Alloc->Format = D3DDDIFMT_A8R8G8B8;
+            Alloc->Size = PAGE_SIZE * 4;
+        }
+
+        pInfo->hAllocation = Alloc;
+        pInfo->Alignment = PAGE_SIZE;
+        pInfo->Size = Alloc->Size;
+        pInfo->PitchAlignedSize = 0;
+        pInfo->HintedBank.Value = 0;
+        pInfo->PreferredSegment.Value = 0;
+        pInfo->PreferredSegment.SegmentId0 = 1;
+        pInfo->PreferredSegment.Direction0 = 0;
+        pInfo->SupportedReadSegmentSet = 1;  // Segment 1 (GTT Aperture)
+        pInfo->SupportedWriteSegmentSet = 1; // Segment 1 (GTT Aperture)
+        pInfo->EvictionSegmentSet = 0;
+        pInfo->MaximumRenamingListLength = 0;
+        pInfo->pAllocationUsageHint = NULL;
+        pInfo->Flags.Value = 0;
+        pInfo->Flags.CpuVisible = 1;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::DestroyAllocation(_In_ CONST DXGKARG_DESTROYALLOCATION* pDestroyAllocation)
+{
+    PAGED_CODE();
+
+    if (pDestroyAllocation == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    for (UINT i = 0; i < pDestroyAllocation->NumAllocations; ++i)
+    {
+        IGFX_ALLOCATION* Alloc = (IGFX_ALLOCATION*)pDestroyAllocation->pAllocationList[i];
+        if (Alloc != NULL)
+        {
+            delete Alloc;
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::DescribeAllocation(_Inout_ DXGKARG_DESCRIBEALLOCATION* pDescribeAllocation)
+{
+    PAGED_CODE();
+
+    if ((pDescribeAllocation == NULL) || (pDescribeAllocation->hAllocation == NULL))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    const IGFX_ALLOCATION* Alloc = (const IGFX_ALLOCATION*)pDescribeAllocation->hAllocation;
+    pDescribeAllocation->Width = Alloc->Width;
+    pDescribeAllocation->Height = Alloc->Height;
+    pDescribeAllocation->Format = Alloc->Format;
+    pDescribeAllocation->MultisampleMethod.NumSamples = 0;
+    pDescribeAllocation->MultisampleMethod.NumQualityLevels = 0;
+    pDescribeAllocation->RefreshRate.Numerator = 60;
+    pDescribeAllocation->RefreshRate.Denominator = 1;
+    pDescribeAllocation->PrivateDriverFormatAttribute = 0;
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::CreateDevice(_Inout_ DXGKARG_CREATEDEVICE* pCreateDevice)
+{
+    PAGED_CODE();
+
+    if (pCreateDevice == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    IGFX_DEVICE* Dev = new (BDD_POOL_TYPE::NonPaged) IGFX_DEVICE;
+    if (Dev == NULL)
+    {
+        return STATUS_NO_MEMORY;
+    }
+    RtlZeroMemory(Dev, sizeof(*Dev));
+    Dev->Adapter = this;
+    Dev->hDxgkDevice = pCreateDevice->hDevice;
+    Dev->Flags = pCreateDevice->Flags;
+
+    pCreateDevice->hDevice = Dev;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::DestroyDevice(_In_ HANDLE hDevice)
+{
+    PAGED_CODE();
+
+    IGFX_DEVICE* Dev = (IGFX_DEVICE*)hDevice;
+    if (Dev != NULL)
+    {
+        delete Dev;
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::OpenAllocation(_In_ HANDLE hDevice, _In_ CONST DXGKARG_OPENALLOCATION* pOpenAllocation)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(hDevice);
+
+    if (pOpenAllocation == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    for (UINT i = 0; i < pOpenAllocation->NumAllocations; ++i)
+    {
+        DXGKARGCB_GETHANDLEDATA GetHandleData;
+        RtlZeroMemory(&GetHandleData, sizeof(GetHandleData));
+        GetHandleData.hObject = pOpenAllocation->pOpenAllocation[i].hAllocation;
+        GetHandleData.Type = DXGK_HANDLE_ALLOCATION;
+        GetHandleData.Flags.DeviceSpecific = 0;
+
+        pOpenAllocation->pOpenAllocation[i].hDeviceSpecificAllocation =
+            m_DxgkInterface.DxgkCbGetHandleData(&GetHandleData);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::CloseAllocation(_In_ HANDLE hDevice, _In_ CONST DXGKARG_CLOSEALLOCATION* pCloseAllocation)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(hDevice);
+    UNREFERENCED_PARAMETER(pCloseAllocation);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::CreateContext(_In_ HANDLE hDevice, _Inout_ DXGKARG_CREATECONTEXT* pCreateContext)
+{
+    PAGED_CODE();
+
+    if ((hDevice == NULL) || (pCreateContext == NULL))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    IGFX_CONTEXT* Ctx = new (BDD_POOL_TYPE::NonPaged) IGFX_CONTEXT;
+    if (Ctx == NULL)
+    {
+        return STATUS_NO_MEMORY;
+    }
+    RtlZeroMemory(Ctx, sizeof(*Ctx));
+    Ctx->Device = (IGFX_DEVICE*)hDevice;
+    Ctx->NodeOrdinal = pCreateContext->NodeOrdinal;
+    Ctx->EngineAffinity = pCreateContext->EngineAffinity;
+
+    pCreateContext->hContext = Ctx;
+    pCreateContext->ContextInfo.DmaBufferSize = 64 * 1024;
+    pCreateContext->ContextInfo.DmaBufferSegmentSet = 1;
+    pCreateContext->ContextInfo.DmaBufferPrivateDataSize = 64;
+    pCreateContext->ContextInfo.AllocationListSize = 64;
+    pCreateContext->ContextInfo.PatchLocationListSize = 64;
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::DestroyContext(_In_ HANDLE hContext)
+{
+    PAGED_CODE();
+
+    IGFX_CONTEXT* Ctx = (IGFX_CONTEXT*)hContext;
+    if (Ctx != NULL)
+    {
+        delete Ctx;
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(hContext);
+
+    if (pPresent == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    // For flip-only presents, no DMA commands are required; SetVidPnSourceAddress performs the flip.
+    if (pPresent->Flags.Flip)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if ((pPresent->pDmaBuffer != NULL) && (pPresent->DmaSize >= sizeof(IGFX_DMA_HEADER)))
+    {
+        IGFX_DMA_HEADER* Hdr = (IGFX_DMA_HEADER*)pPresent->pDmaBuffer;
+        RtlZeroMemory(Hdr, sizeof(*Hdr));
+        Hdr->Magic = IGFX_DMA_MAGIC;
+
+        const IGFX_ALLOCATION* DstAlloc =
+            (const IGFX_ALLOCATION*)pPresent->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].hDeviceSpecificAllocation;
+        const IGFX_ALLOCATION* SrcAlloc =
+            (const IGFX_ALLOCATION*)pPresent->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].hDeviceSpecificAllocation;
+
+        Hdr->DstAllocIndex = DXGK_PRESENT_DESTINATION_INDEX;
+        Hdr->SrcAllocIndex = DXGK_PRESENT_SOURCE_INDEX;
+        Hdr->DstPitch = (DstAlloc != NULL) ? DstAlloc->Pitch : 0;
+        Hdr->SrcPitch = (SrcAlloc != NULL) ? SrcAlloc->Pitch : 0;
+        Hdr->Bpp = (DstAlloc != NULL) ? DstAlloc->BitsPerPixel : 32;
+        Hdr->DstRect = pPresent->DstRect;
+        Hdr->SrcRect = pPresent->SrcRect;
+        Hdr->Color = pPresent->Color;
+
+        if (pPresent->Flags.ColorFill)
+        {
+            Hdr->Op = IGFX_DMA_OP_COLORFILL;
+        }
+        else if (pPresent->Flags.Blt)
+        {
+            Hdr->Op = IGFX_DMA_OP_BLT;
+        }
+        else
+        {
+            Hdr->Op = IGFX_DMA_OP_NOP;
+        }
+
+        ULONG RectsToCopy = min(pPresent->SubRectCnt, (UINT)IGFX_MAX_BLT_RECTS);
+        Hdr->SubRectCount = RectsToCopy;
+        for (ULONG i = 0; i < RectsToCopy; ++i)
+        {
+            Hdr->SubRects[i] = pPresent->pDstSubRects[i];
+        }
+
+        pPresent->pDmaBuffer = (UCHAR*)pPresent->pDmaBuffer + sizeof(IGFX_DMA_HEADER);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_RENDER* pRender)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(hContext);
+    UNREFERENCED_PARAMETER(pRender);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::Escape(_In_ CONST DXGKARG_ESCAPE* pEscape)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(pEscape);
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer)
+{
+    PAGED_CODE();
+
+    if (pBuildPagingBuffer == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    switch (pBuildPagingBuffer->Operation)
+    {
+        case DXGK_OPERATION_MAP_APERTURE_SEGMENT:
+        {
+            ULONG ByteOffset = m_HwDevice.VidMmApertureOffset +
+                               (ULONG)(pBuildPagingBuffer->MapApertureSegment.OffsetInPages << PAGE_SHIFT);
+            return IntelHwGttMapPages(&m_HwDevice,
+                                      ByteOffset,
+                                      pBuildPagingBuffer->MapApertureSegment.pMdl,
+                                      (ULONG)pBuildPagingBuffer->MapApertureSegment.MdlOffset,
+                                      (ULONG)pBuildPagingBuffer->MapApertureSegment.NumberOfPages);
+        }
+
+        case DXGK_OPERATION_UNMAP_APERTURE_SEGMENT:
+        {
+            ULONG ByteOffset = m_HwDevice.VidMmApertureOffset +
+                               (ULONG)(pBuildPagingBuffer->UnmapApertureSegment.OffsetInPages << PAGE_SHIFT);
+            return IntelHwGttUnmapPages(&m_HwDevice,
+                                        ByteOffset,
+                                        (ULONG)pBuildPagingBuffer->UnmapApertureSegment.NumberOfPages);
+        }
+
+        case DXGK_OPERATION_FILL:
+        case DXGK_OPERATION_TRANSFER:
+        case DXGK_OPERATION_DISCARD_CONTENT:
+            return STATUS_SUCCESS;
+
+        default:
+            IGFX_LOG_WARN("BuildPagingBuffer: Unhandled operation %d", pBuildPagingBuffer->Operation);
+            return STATUS_SUCCESS;
+    }
+}
+
+#pragma code_seg(push)
+#pragma code_seg()
+// Non-paged VidSch / Display / Interrupt routines (may execute at DISPATCH_LEVEL or DIRQL)
+
+NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* pPatch)
+{
+    if ((pPatch == NULL) || (pPatch->pDmaBuffer == NULL))
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if ((pPatch->DmaBufferSubmissionEndOffset - pPatch->DmaBufferSubmissionStartOffset) >= sizeof(IGFX_DMA_HEADER))
+    {
+        IGFX_DMA_HEADER* Hdr = (IGFX_DMA_HEADER*)((UCHAR*)pPatch->pDmaBuffer + pPatch->DmaBufferSubmissionStartOffset);
+        if (Hdr->Magic == IGFX_DMA_MAGIC)
+        {
+            if (Hdr->DstAllocIndex < pPatch->AllocationListSize)
+            {
+                Hdr->DstApertureOffset = pPatch->pAllocationList[Hdr->DstAllocIndex].PhysicalAddress.LowPart;
+            }
+            if (Hdr->SrcAllocIndex < pPatch->AllocationListSize)
+            {
+                Hdr->SrcApertureOffset = pPatch->pAllocationList[Hdr->SrcAllocIndex].PhysicalAddress.LowPart;
+            }
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
+typedef struct _IGFX_SYNC_FENCE_CTX
+{
+    BASIC_DISPLAY_DRIVER* Driver;
+    UINT                  NodeOrdinal;
+    UINT                  FenceId;
+} IGFX_SYNC_FENCE_CTX;
+
+static BOOLEAN SyncNotifyDmaCompleted(_In_ PVOID Context)
+{
+    IGFX_SYNC_FENCE_CTX* Ctx = (IGFX_SYNC_FENCE_CTX*)Context;
+    DXGKARGCB_NOTIFY_INTERRUPT_DATA NotifyData;
+    RtlZeroMemory(&NotifyData, sizeof(NotifyData));
+    NotifyData.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
+    NotifyData.DmaCompleted.SubmissionFenceId = Ctx->FenceId;
+    NotifyData.DmaCompleted.NodeOrdinal = Ctx->NodeOrdinal;
+
+    Ctx->Driver->GetDxgkInterface()->DxgkCbNotifyInterrupt(
+        Ctx->Driver->GetDxgkInterface()->DeviceHandle,
+        &NotifyData);
+
+    Ctx->Driver->GetDxgkInterface()->DxgkCbQueueDpc(
+        Ctx->Driver->GetDxgkInterface()->DeviceHandle);
+
+    return TRUE;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* pSubmitCommand)
+{
+    if (pSubmitCommand == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    // Milestone 2.1/2.2: Complete the fence immediately via DIRQL-synchronized callback.
+    // Milestone 2.3 replaces this with PRB0 ringbuffer submission + hardware IRQ completion.
+    m_LastCompletedFence = pSubmitCommand->SubmissionFenceId;
+
+    IGFX_SYNC_FENCE_CTX SyncCtx;
+    SyncCtx.Driver = this;
+    SyncCtx.NodeOrdinal = 0;
+    SyncCtx.FenceId = pSubmitCommand->SubmissionFenceId;
+
+    BOOLEAN SyncRet = FALSE;
+    NTSTATUS Status = m_DxgkInterface.DxgkCbSynchronizeExecution(
+        m_DxgkInterface.DeviceHandle,
+        SyncNotifyDmaCompleted,
+        &SyncCtx,
+        0,
+        &SyncRet);
+
+    if (!NT_SUCCESS(Status))
+    {
+        // Fallback if no hardware IRQ is connected
+        SyncNotifyDmaCompleted(&SyncCtx);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::PreemptCommand(_In_ CONST DXGKARG_PREEMPTCOMMAND* pPreemptCommand)
+{
+    UNREFERENCED_PARAMETER(pPreemptCommand);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::QueryCurrentFence(_Inout_ DXGKARG_QUERYCURRENTFENCE* pCurrentFence)
+{
+    if (pCurrentFence == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    pCurrentFence->CurrentFence = m_LastCompletedFence;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::ResetFromTimeout(VOID)
+{
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::RestartFromTimeout(VOID)
+{
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::CollectDbgInfo(_In_ CONST DXGKARG_COLLECTDBGINFO* pCollectDbgInfo)
+{
+    UNREFERENCED_PARAMETER(pCollectDbgInfo);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceAddress(_In_ CONST DXGKARG_SETVIDPNSOURCEADDRESS* pSetVidPnSourceAddress)
+{
+    if ((pSetVidPnSourceAddress == NULL) || (pSetVidPnSourceAddress->VidPnSourceId >= MAX_VIEWS))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    ULONG ApertureOffset = m_HwDevice.VidMmApertureOffset + pSetVidPnSourceAddress->PrimaryAddress.LowPart;
+    ULONG Pitch = m_CurrentModes[pSetVidPnSourceAddress->VidPnSourceId].DispInfo.Pitch;
+
+    return IntelHwSetPrimarySurface(&m_HwDevice, pSetVidPnSourceAddress->VidPnSourceId, ApertureOffset, Pitch);
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::GetScanLine(_Inout_ DXGKARG_GETSCANLINE* pGetScanLine)
+{
+    if ((pGetScanLine == NULL) || (pGetScanLine->VidPnTargetId >= MAX_CHILDREN))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    ULONG ScanLine = IntelHwGetScanLine(&m_HwDevice, 0);
+    ULONG VActive = m_CurrentModes[0].DispInfo.Height;
+    if (VActive == 0)
+    {
+        VActive = 768;
+    }
+
+    pGetScanLine->ScanLine = ScanLine;
+    pGetScanLine->InVerticalBlank = (ScanLine >= VActive) ? TRUE : FALSE;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::ControlInterrupt(_In_ CONST DXGK_INTERRUPT_TYPE InterruptType, _In_ BOOLEAN EnableInterrupt)
+{
+    if (InterruptType == DXGK_INTERRUPT_CRTC_VSYNC)
+    {
+        m_VSyncEnabled = EnableInterrupt;
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::SetPalette(_In_ CONST DXGKARG_SETPALETTE* pSetPalette)
+{
+    UNREFERENCED_PARAMETER(pSetPalette);
+    return STATUS_SUCCESS;
+}
+
+#pragma code_seg(pop)

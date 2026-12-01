@@ -15,7 +15,8 @@
 // Color conversion takes place if the app's fullscreen backbuffer has different format.
 // Full display drivers can add more if the hardware supports them.
 D3DDDIFORMAT gBddPixelFormats[] = {
-    D3DDDIFMT_A8R8G8B8
+    D3DDDIFMT_A8R8G8B8,
+    D3DDDIFMT_X8R8G8B8
 };
 
 // TODO: Need to also check pinned modes and the path parameters, not just topology
@@ -730,7 +731,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     INTEL_DISPLAY_TIMING Timing = *Mode;
     Timing.Pitch = Width * 4;
     Timing.BitsPerPixel = 32;
-    Timing.FbOffset = m_HwDevice.FbApertureOffset;
+    Timing.FbOffset = m_HwDevice.VidMmApertureOffset;
 
     pCurrentBddMode->Scaling = pPath->ContentTransformation.Scaling;
     pCurrentBddMode->SrcModeWidth = Width;
@@ -744,34 +745,19 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     pCurrentBddMode->DispInfo.PhysicAddress.QuadPart = m_HwDevice.AperturePhys.QuadPart + Timing.FbOffset;
     pCurrentBddMode->DispInfo.TargetId = pPath->VidPnTargetId;
 
-    NTSTATUS Status = STATUS_SUCCESS;
-    if (!pCurrentBddMode->Flags.DoNotMapOrUnmap)
+    // Program hardware pipe, DPLL, ADPA, and primary plane.
+    // VidMm allocates the primary surface in Segment 1 and updates DSPABASE via SetVidPnSourceAddress.
+    NTSTATUS Status = IntelHwSetMode(&m_HwDevice, 0, &Timing);
+    if (!NT_SUCCESS(Status))
     {
-        // Map the new frame buffer
-        BDD_ASSERT(pCurrentBddMode->FrameBuffer.Ptr == NULL);
-        Status = MapFrameBuffer(pCurrentBddMode->DispInfo.PhysicAddress,
-                                pCurrentBddMode->DispInfo.Pitch * pCurrentBddMode->DispInfo.Height,
-                                &(pCurrentBddMode->FrameBuffer.Ptr));
+        IGFX_LOG_ERR("SetSourceModeAndPath: IntelHwSetMode(%ux%u) failed: 0x%08X", Width, Height, Status);
+        return Status;
     }
 
-    if (NT_SUCCESS(Status))
-    {
-        pCurrentBddMode->Flags.FrameBufferIsActive = TRUE;
-        BlackOutScreen(pPath->VidPnSourceId);
+    pCurrentBddMode->Flags.FrameBufferIsActive = TRUE;
+    pCurrentBddMode->Flags.FullscreenPresent = TRUE;
 
-        // Program hardware pipe, DPLL, ADPA, and primary plane
-        Status = IntelHwSetMode(&m_HwDevice, 0, &Timing);
-        if (!NT_SUCCESS(Status))
-        {
-            IGFX_LOG_ERR("SetSourceModeAndPath: IntelHwSetMode(%ux%u) failed: 0x%08X", Width, Height, Status);
-            return Status;
-        }
-
-        // Mark that the next present should be fullscreen so the screen doesn't go from black to actual pixels one dirty rect at a time.
-        pCurrentBddMode->Flags.FullscreenPresent = TRUE;
-    }
-
-    return Status;
+    return STATUS_SUCCESS;
 }
 
 
@@ -866,19 +852,18 @@ static VOID PopulateVideoSignalInfo(_Out_ D3DKMDT_VIDEO_SIGNAL_INFO* SignalInfo,
 {
     PAGED_CODE();
 
-    // KMDOD (display-only) drivers must report D3DKMDT_FREQUENCY_NOTSPECIFIED for
-    // VSyncFreq, HSyncFreq, and PixelRate; otherwise dxgkrnl rejects pfnAddMode with
-    // STATUS_GRAPHICS_INVALID_FREQUENCY (0xC01E030A). Exact VESA DMT timings are
-    // still programmed in hardware by IntelHwSetMode() during CommitVidPn.
-    SignalInfo->VideoStandard = D3DKMDT_VSS_OTHER;
+    // Full WDDM 1.1 drivers report exact VESA DMT signal timings and frequencies.
+    UINT64 PixelRateHz = (UINT64)Mode->PixelClockKHz * 1000ULL;
+    SignalInfo->VideoStandard = D3DKMDT_VSS_VESA_DMT;
+    SignalInfo->TotalSize.cx = Mode->HTotal;
+    SignalInfo->TotalSize.cy = Mode->VTotal;
     SignalInfo->ActiveSize.cx = Mode->HActive;
     SignalInfo->ActiveSize.cy = Mode->VActive;
-    SignalInfo->TotalSize = SignalInfo->ActiveSize;
-    SignalInfo->PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    SignalInfo->HSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    SignalInfo->HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    SignalInfo->VSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
-    SignalInfo->VSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    SignalInfo->PixelRate = (SIZE_T)PixelRateHz;
+    SignalInfo->HSyncFreq.Numerator = (UINT)PixelRateHz;
+    SignalInfo->HSyncFreq.Denominator = Mode->HTotal;
+    SignalInfo->VSyncFreq.Numerator = (UINT)PixelRateHz;
+    SignalInfo->VSyncFreq.Denominator = Mode->HTotal * Mode->VTotal;
     SignalInfo->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
 }
 

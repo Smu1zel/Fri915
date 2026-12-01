@@ -236,3 +236,58 @@ NTSTATUS IntelHwSetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     return Dev->Ops->SetMode(Dev, Pipe, Timing);
 }
+
+#pragma code_seg(push)
+#pragma code_seg()
+// Non-paged hardware ops (may be called at DISPATCH_LEVEL or DIRQL, e.g., SetVidPnSourceAddress / GetScanLine / BuildPagingBuffer)
+
+NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
+                                  _In_    ULONG            Pipe,
+                                  _In_    ULONG            Offset,
+                                  _In_    ULONG            Pitch)
+{
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetPrimarySurface == NULL))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    return Dev->Ops->SetPrimarySurface(Dev, Pipe, Offset, Pitch);
+}
+
+NTSTATUS IntelHwGttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
+                            _In_    ULONG            ApertureByteOffset,
+                            _In_    PMDL             Mdl,
+                            _In_    ULONG            MdlPageOffset,
+                            _In_    ULONG            PageCount)
+{
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->GttMapPages == NULL))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    return Dev->Ops->GttMapPages(Dev, ApertureByteOffset, Mdl, MdlPageOffset, PageCount);
+}
+
+NTSTATUS IntelHwGttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
+                              _In_    ULONG            ApertureByteOffset,
+                              _In_    ULONG            PageCount)
+{
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->GttUnmapPages == NULL))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    return Dev->Ops->GttUnmapPages(Dev, ApertureByteOffset, PageCount);
+}
+
+ULONG IntelHwGetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
+{
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->GetScanLine == NULL))
+    {
+        return 0;
+    }
+
+    return Dev->Ops->GetScanLine(Dev, Pipe);
+}
+
+#pragma code_seg(pop)

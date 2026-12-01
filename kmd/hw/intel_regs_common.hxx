@@ -67,8 +67,10 @@ Environment:
 // Common Analog CRT / VGA Display Port Control
 #define INTEL_REG_ADPA              0x61100
 
-// Common Pipe Configuration Registers
+// Common Pipe Configuration & Scanline Registers
+#define INTEL_REG_PIPEADSL          0x70000
 #define INTEL_REG_PIPEACONF         0x70008
+#define INTEL_REG_PIPEBDSL          0x71000
 #define INTEL_REG_PIPEBCONF         0x71008
 
 // Common Primary Plane A / B Registers

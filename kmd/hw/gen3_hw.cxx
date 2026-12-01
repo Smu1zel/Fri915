@@ -9,8 +9,8 @@ Module Name:
 Abstract:
 
     Intel Gen 3 (GMA 900 / 915G / 945G / G33 / Pineview) hardware backend.
-    Handles PCI BAR discovery, MMIO/GTT mapping, GTT-backed framebuffer
-    allocation, DPLL calculation, and Pipe A analog CRT modesetting.
+    Handles PCI BAR discovery, MMIO/GTT mapping, VidMm GTT aperture paging,
+    DPLL calculation, and Pipe A analog CRT modesetting.
 
 Environment:
 
@@ -117,70 +117,76 @@ static BOOLEAN Gen3FindBestPll(_In_ ULONG TargetKHz, _Out_ GEN3_DPLL_PARAMS* Bes
     return Found;
 }
 
-static NTSTATUS Gen3AllocateGttFramebuffer(_Inout_ INTEL_HW_DEVICE* Dev)
+static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    Dev->FbMdl = NULL;
-    Dev->FbApertureOffset = 0;
-    Dev->FbSizeBytes = 0;
+    Dev->ScratchPageMdl = NULL;
+    Dev->ScratchPagePte = 0;
+    Dev->VidMmApertureOffset = 0;
+    Dev->VidMmApertureSize = 0;
 
-    if ((Dev->GttBase == NULL) || (Dev->AperturePhys.QuadPart == 0))
+    if ((Dev->GttBase == NULL) || (Dev->AperturePhys.QuadPart == 0) || (Dev->ApertureSize <= GEN3_GTT_VIDMM_BASE))
     {
-        IGFX_LOG_WARN("Gen3: Separate GTT not mapped; falling back to stolen memory at offset 0");
-        return STATUS_SUCCESS;
+        IGFX_LOG_ERR("Gen3InitVidMmGtt: GTT or Aperture not available for VidMm segment");
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    ULONG StartPage = GEN3_GTT_FB_OFFSET >> PAGE_SHIFT;
-    ULONG NumPages  = GEN3_GTT_FB_MAX_SIZE >> PAGE_SHIFT;
-    ULONG MaxGttPages = (ULONG)(Dev->GttSize / sizeof(ULONG));
-
-    if (((StartPage + NumPages) > MaxGttPages) ||
-        ((GEN3_GTT_FB_OFFSET + GEN3_GTT_FB_MAX_SIZE) > Dev->ApertureSize))
+    ULONG MaxGttBytes = (ULONG)(Dev->GttSize / sizeof(ULONG)) * PAGE_SIZE;
+    ULONG UsableAperture = (ULONG)min(Dev->ApertureSize, (SIZE_T)MaxGttBytes);
+    if (UsableAperture <= GEN3_GTT_VIDMM_BASE)
     {
-        IGFX_LOG_WARN("Gen3: Aperture/GTT too small for 8 MB FB at 0x%X; falling back to offset 0",
-                      GEN3_GTT_FB_OFFSET);
-        return STATUS_SUCCESS;
+        IGFX_LOG_ERR("Gen3InitVidMmGtt: Usable aperture 0x%X too small", UsableAperture);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
+    // Allocate a single zeroed 4 KB scratch page below 4 GB for unmapped GTT entries
     PHYSICAL_ADDRESS LowAddr;
     PHYSICAL_ADDRESS HighAddr;
     PHYSICAL_ADDRESS SkipBytes;
     LowAddr.QuadPart = 0;
-    HighAddr.QuadPart = 0xFFFFFFFFULL; // Gen 3 32-bit physical address space
+    HighAddr.QuadPart = 0xFFFFFFFFULL;
     SkipBytes.QuadPart = 0;
 
     PMDL Mdl = MmAllocatePagesForMdlEx(LowAddr,
                                        HighAddr,
                                        SkipBytes,
-                                       GEN3_GTT_FB_MAX_SIZE,
+                                       PAGE_SIZE,
                                        MmWriteCombined,
                                        MM_ALLOCATE_FULLY_REQUIRED);
     if (Mdl == NULL)
     {
-        IGFX_LOG_WARN("Gen3: MmAllocatePagesForMdlEx(%u bytes) failed; falling back to stolen memory at offset 0",
-                      GEN3_GTT_FB_MAX_SIZE);
-        return STATUS_SUCCESS;
+        IGFX_LOG_ERR("Gen3InitVidMmGtt: Failed to allocate 4 KB GTT scratch page");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    PVOID ScratchVa = MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority);
+    if (ScratchVa != NULL)
+    {
+        RtlZeroMemory(ScratchVa, PAGE_SIZE);
     }
 
     PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Mdl);
+    Dev->ScratchPageMdl = Mdl;
+    Dev->ScratchPagePte = ((ULONG)(PfnArray[0] << PAGE_SHIFT)) | GEN3_GTT_PTE_VALID;
+
+    Dev->VidMmApertureOffset = GEN3_GTT_VIDMM_BASE;
+    Dev->VidMmApertureSize   = UsableAperture - GEN3_GTT_VIDMM_BASE;
+
+    // Initialize the entire VidMm GTT window to point to the zeroed scratch page
+    ULONG StartPage = Dev->VidMmApertureOffset >> PAGE_SHIFT;
+    ULONG NumPages  = Dev->VidMmApertureSize >> PAGE_SHIFT;
     for (ULONG i = 0; i < NumPages; ++i)
     {
-        ULONG Pte = ((ULONG)(PfnArray[i] << PAGE_SHIFT)) | GEN3_GTT_PTE_VALID;
-        WRITE_REGISTER_ULONG(&Dev->GttBase[StartPage + i], Pte);
+        WRITE_REGISTER_ULONG(&Dev->GttBase[StartPage + i], Dev->ScratchPagePte);
     }
-
-    // Posting read to flush GTT writes
     (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + NumPages - 1]);
 
-    Dev->FbMdl = Mdl;
-    Dev->FbApertureOffset = GEN3_GTT_FB_OFFSET;
-    Dev->FbSizeBytes = GEN3_GTT_FB_MAX_SIZE;
-
-    IGFX_LOG_INFO("Gen3: Mapped %u KB GTT framebuffer at Aperture+0x%08X (Phys=0x%08I64X)",
-                  GEN3_GTT_FB_MAX_SIZE / 1024,
-                  Dev->FbApertureOffset,
-                  Dev->AperturePhys.QuadPart + Dev->FbApertureOffset);
+    IGFX_LOG_INFO("Gen3: VidMm Aperture Segment ready: Offset=0x%08X Size=%u MB (Phys=0x%08I64X, ScratchPTE=0x%08X)",
+                  Dev->VidMmApertureOffset,
+                  Dev->VidMmApertureSize / (1024 * 1024),
+                  Dev->AperturePhys.QuadPart + Dev->VidMmApertureOffset,
+                  Dev->ScratchPagePte);
 
     return STATUS_SUCCESS;
 }
@@ -195,14 +201,6 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    // Walk translated PCI memory resources.
-    // On 915G/945G (HasSeparateGttBar == TRUE):
-    //   - Memory resource 0: MMIO (512 KB, BAR 0)
-    //   - Memory resource 1: GMADR aperture (128 MB / 256 MB, BAR 2)
-    //   - Memory resource 2: GTT PTEs (256 KB / 512 KB, BAR 3)
-    // On G33/Pineview (HasSeparateGttBar == FALSE):
-    //   - Memory resource 0: GTTMMADR (MMIO + GTT combined, 512 KB / 1 MB)
-    //   - Memory resource 1: GMADR aperture (256 MB)
     ULONG MemBarIndex = 0;
     const CM_FULL_RESOURCE_DESCRIPTOR* FullDesc = &DeviceInfo->TranslatedResourceList->List[0];
     const CM_PARTIAL_RESOURCE_LIST* PartialList = &FullDesc->PartialResourceList;
@@ -258,7 +256,8 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
         Dev->GttBase = (volatile ULONG*)MmMapIoSpace(Dev->GttPhys, Dev->GttSize, MmNonCached);
         if (Dev->GttBase == NULL)
         {
-            IGFX_LOG_WARN("Gen3Init: MmMapIoSpace failed for separate GTT BAR (non-fatal for Milestone 1)");
+            IGFX_LOG_ERR("Gen3Init: MmMapIoSpace failed for separate GTT BAR");
+            return STATUS_INSUFFICIENT_RESOURCES;
         }
     }
 
@@ -267,18 +266,15 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
                   Dev->AperturePhys.QuadPart, Dev->ApertureSize,
                   Dev->GttBase, Dev->GttSize);
 
-    (VOID)Gen3AllocateGttFramebuffer(Dev);
-
-    return STATUS_SUCCESS;
+    return Gen3InitVidMmGtt(Dev);
 }
 
 static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    if (Dev->FbMdl != NULL)
+    if (Dev->ScratchPageMdl != NULL)
     {
-        // Point Plane A back to offset 0 before clearing GTT entries so scanout never touches freed pages
         if (Dev->MmioBase != NULL)
         {
             IntelWrite32(Dev, INTEL_REG_DSPABASE, 0);
@@ -286,10 +282,10 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
             Gen3SleepMs(20);
         }
 
-        if (Dev->GttBase != NULL)
+        if ((Dev->GttBase != NULL) && (Dev->VidMmApertureSize > 0))
         {
-            ULONG StartPage = Dev->FbApertureOffset >> PAGE_SHIFT;
-            ULONG NumPages  = Dev->FbSizeBytes >> PAGE_SHIFT;
+            ULONG StartPage = Dev->VidMmApertureOffset >> PAGE_SHIFT;
+            ULONG NumPages  = Dev->VidMmApertureSize >> PAGE_SHIFT;
             for (ULONG i = 0; i < NumPages; ++i)
             {
                 WRITE_REGISTER_ULONG(&Dev->GttBase[StartPage + i], 0);
@@ -297,11 +293,10 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
             (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + NumPages - 1]);
         }
 
-        MmFreePagesFromMdl(Dev->FbMdl);
-        ExFreePool(Dev->FbMdl);
-        Dev->FbMdl = NULL;
-        Dev->FbApertureOffset = 0;
-        Dev->FbSizeBytes = 0;
+        MmFreePagesFromMdl(Dev->ScratchPageMdl);
+        ExFreePool(Dev->ScratchPageMdl);
+        Dev->ScratchPageMdl = NULL;
+        Dev->ScratchPagePte = 0;
     }
 
     if (Dev->GttBase != NULL)
@@ -460,24 +455,98 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     return STATUS_SUCCESS;
 }
 
+#pragma code_seg(push)
+#pragma code_seg()
+// Non-paged Gen 3 hardware ops
+
 static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
                                       _In_    ULONG            Pipe,
                                       _In_    ULONG            Offset,
                                       _In_    ULONG            Pitch)
 {
-    PAGED_CODE();
-
     if ((Dev->MmioBase == NULL) || (Pipe != 0))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
-    IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Pitch);
+    if (Pitch != 0)
+    {
+        IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Pitch);
+    }
     IntelWrite32(Dev, INTEL_REG_DSPABASE, Offset);
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
 
     return STATUS_SUCCESS;
 }
+
+static NTSTATUS Gen3GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
+                                _In_    ULONG            ApertureByteOffset,
+                                _In_    PMDL             Mdl,
+                                _In_    ULONG            MdlPageOffset,
+                                _In_    ULONG            PageCount)
+{
+    if ((Dev->GttBase == NULL) || (Mdl == NULL) || (PageCount == 0))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    ULONG StartPage = ApertureByteOffset >> PAGE_SHIFT;
+    ULONG MaxPages  = (ULONG)(Dev->GttSize / sizeof(ULONG));
+    if ((StartPage >= MaxPages) || (PageCount > (MaxPages - StartPage)))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Mdl);
+    for (ULONG i = 0; i < PageCount; ++i)
+    {
+        ULONG Pte = ((ULONG)(PfnArray[MdlPageOffset + i] << PAGE_SHIFT)) | GEN3_GTT_PTE_VALID;
+        WRITE_REGISTER_ULONG(&Dev->GttBase[StartPage + i], Pte);
+    }
+
+    // Posting read to flush GTT writes
+    (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + PageCount - 1]);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS Gen3GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
+                                  _In_    ULONG            ApertureByteOffset,
+                                  _In_    ULONG            PageCount)
+{
+    if ((Dev->GttBase == NULL) || (PageCount == 0))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    ULONG StartPage = ApertureByteOffset >> PAGE_SHIFT;
+    ULONG MaxPages  = (ULONG)(Dev->GttSize / sizeof(ULONG));
+    if ((StartPage >= MaxPages) || (PageCount > (MaxPages - StartPage)))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    for (ULONG i = 0; i < PageCount; ++i)
+    {
+        WRITE_REGISTER_ULONG(&Dev->GttBase[StartPage + i], Dev->ScratchPagePte);
+    }
+
+    // Posting read to flush GTT writes
+    (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + PageCount - 1]);
+    return STATUS_SUCCESS;
+}
+
+static ULONG Gen3GetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
+{
+    if (Dev->MmioBase == NULL)
+    {
+        return 0;
+    }
+
+    ULONG Reg = (Pipe == 0) ? INTEL_REG_PIPEADSL : INTEL_REG_PIPEBDSL;
+    return IntelRead32(Dev, Reg) & GEN3_PIPEDSL_LINE_MASK;
+}
+
+#pragma code_seg(pop)
 
 static const INTEL_HW_OPS g_Gen3HwOps =
 {
@@ -485,7 +554,10 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3Cleanup,
     Gen3DumpState,
     Gen3SetMode,
-    Gen3SetPrimarySurface
+    Gen3SetPrimarySurface,
+    Gen3GttMapPages,
+    Gen3GttUnmapPages,
+    Gen3GetScanLine
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

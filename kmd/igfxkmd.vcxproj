@@ -84,7 +84,7 @@
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(DDK_INC_PATH);$(SDK_INC_PATH)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <ClCompile>
-      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)core;$(ProjectDir)hw;$(DDK_INC_PATH);$(SDK_INC_PATH);$(KIT_SHARED_INC_PATH_WDK)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)core;$(ProjectDir)hw;$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH);$(KIT_SHARED_INC_PATH_WDK)</AdditionalIncludeDirectories>
       <WarningLevel>Level4</WarningLevel>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -99,8 +99,8 @@
     <ClCompile Include="core\bdd_dmm.cxx" />
     <ClCompile Include="core\bdd_util.cxx" />
     <ClCompile Include="core\bltfuncs.cxx" />
-    <ClCompile Include="core\blthw.cxx" />
     <ClCompile Include="core\memory.cxx" />
+    <ClCompile Include="core\wddm_render.cxx" />
     <ClCompile Include="hw\intel_hw.cxx" />
     <ClCompile Include="hw\gen3_hw.cxx" />
     <ResourceCompile Include="igfxkmd.rc" />
@@ -116,6 +116,7 @@
   <ItemGroup>
     <Inf Include="igfxkmd.inf" />
     <FilesToPackage Include="$(TargetPath)" Condition="'$(ConfigurationType)'=='Driver' or '$(ConfigurationType)'=='DynamicLibrary'" />
+    <FilesToPackage Include="$(OutDir)igfxumd32.dll" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

@@ -41,10 +41,9 @@ extern "C"
     #include <winddi.h>
     #include <ntddvdeo.h>
 
-    // Target WDDM 1.2 (Windows 8 / 8.1) DDI version so KMDDOD_INITIALIZATION_DATA and
-    // DXGK_DRIVERCAPS match Windows 8.1 dxgkrnl.sys instead of defaulting to WDDM 2.7.
+    // Target WDDM 1.1 (Windows 7 / 8.1) Full Display Miniport DDI version.
     #ifndef DXGKDDI_INTERFACE_VERSION
-    #define DXGKDDI_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WIN8
+    #define DXGKDDI_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WIN7
     #endif
 
     #include <d3dkmddi.h>
@@ -145,6 +144,31 @@ typedef struct _CURRENT_BDD_MODE
 
 class BASIC_DISPLAY_DRIVER;
 
+typedef struct _IGFX_ALLOCATION
+{
+    ULONG        Width;
+    ULONG        Height;
+    ULONG        Pitch;
+    ULONG        BitsPerPixel;
+    D3DDDIFORMAT Format;
+    ULONG        Size;
+    BOOLEAN      IsPrimary;
+} IGFX_ALLOCATION;
+
+typedef struct _IGFX_DEVICE
+{
+    BASIC_DISPLAY_DRIVER*  Adapter;
+    HANDLE                 hDxgkDevice;
+    DXGK_CREATEDEVICEFLAGS Flags;
+} IGFX_DEVICE;
+
+typedef struct _IGFX_CONTEXT
+{
+    IGFX_DEVICE* Device;
+    UINT         NodeOrdinal;
+    UINT         EngineAffinity;
+} IGFX_CONTEXT;
+
 class BDD_HWBLT
 {
 public:
@@ -193,7 +217,9 @@ private:
     CURRENT_BDD_MODE m_CurrentModes[MAX_VIEWS];
 
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
     BDD_HWBLT        m_HardwareBlt[MAX_VIEWS];
+#endif
 
     // Current monitorpower state (this needs to be changed if MAX_CHILDREN != 1)
     DEVICE_POWER_STATE m_MonitorPowerState;
@@ -212,6 +238,10 @@ private:
 
     // Generation-agnostic Intel GPU hardware abstraction
     INTEL_HW_DEVICE m_HwDevice;
+
+    // Full WDDM 1.1 scheduler / VSync state
+    UINT            m_LastCompletedFence;
+    BOOLEAN         m_VSyncEnabled;
 
 public:
     BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceObject);
@@ -234,6 +264,35 @@ public:
 
     // Must be Non-Paged
     VOID ResetDevice(VOID);
+
+    // Full WDDM 1.1 VidMm / VidSch / Display methods (implemented in wddm_render.cxx)
+    NTSTATUS GetStandardAllocationDriverData(_Inout_ DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA* pArgs);
+    NTSTATUS CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION* pCreateAllocation);
+    NTSTATUS DestroyAllocation(_In_ CONST DXGKARG_DESTROYALLOCATION* pDestroyAllocation);
+    NTSTATUS DescribeAllocation(_Inout_ DXGKARG_DESCRIBEALLOCATION* pDescribeAllocation);
+    NTSTATUS CreateDevice(_Inout_ DXGKARG_CREATEDEVICE* pCreateDevice);
+    NTSTATUS DestroyDevice(_In_ HANDLE hDevice);
+    NTSTATUS OpenAllocation(_In_ HANDLE hDevice, _In_ CONST DXGKARG_OPENALLOCATION* pOpenAllocation);
+    NTSTATUS CloseAllocation(_In_ HANDLE hDevice, _In_ CONST DXGKARG_CLOSEALLOCATION* pCloseAllocation);
+    NTSTATUS CreateContext(_In_ HANDLE hDevice, _Inout_ DXGKARG_CREATECONTEXT* pCreateContext);
+    NTSTATUS DestroyContext(_In_ HANDLE hContext);
+    NTSTATUS Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent);
+    NTSTATUS Render(_In_ HANDLE hContext, _Inout_ DXGKARG_RENDER* pRender);
+    NTSTATUS Escape(_In_ CONST DXGKARG_ESCAPE* pEscape);
+    NTSTATUS BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer);
+
+    // Must be Non-Paged
+    NTSTATUS Patch(_In_ CONST DXGKARG_PATCH* pPatch);
+    NTSTATUS SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* pSubmitCommand);
+    NTSTATUS PreemptCommand(_In_ CONST DXGKARG_PREEMPTCOMMAND* pPreemptCommand);
+    NTSTATUS QueryCurrentFence(_Inout_ DXGKARG_QUERYCURRENTFENCE* pCurrentFence);
+    NTSTATUS ResetFromTimeout(VOID);
+    NTSTATUS RestartFromTimeout(VOID);
+    NTSTATUS CollectDbgInfo(_In_ CONST DXGKARG_COLLECTDBGINFO* pCollectDbgInfo);
+    NTSTATUS SetVidPnSourceAddress(_In_ CONST DXGKARG_SETVIDPNSOURCEADDRESS* pSetVidPnSourceAddress);
+    NTSTATUS GetScanLine(_Inout_ DXGKARG_GETSCANLINE* pGetScanLine);
+    NTSTATUS ControlInterrupt(_In_ CONST DXGK_INTERRUPT_TYPE InterruptType, _In_ BOOLEAN EnableInterrupt);
+    NTSTATUS SetPalette(_In_ CONST DXGKARG_SETPALETTE* pSetPalette);
 
 
     const CURRENT_BDD_MODE* GetCurrentMode(UINT SourceId) const
@@ -275,7 +334,9 @@ public:
 
     NTSTATUS SetPointerShape(_In_ CONST DXGKARG_SETPOINTERSHAPE* pSetPointerShape);
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
     NTSTATUS PresentDisplayOnly(_In_ CONST DXGKARG_PRESENT_DISPLAYONLY* pPresentDisplayOnly);
+#endif
 
     NTSTATUS IsSupportedVidPn(_Inout_ DXGKARG_ISSUPPORTEDVIDPN* pIsSupportedVidPn);
 
@@ -295,6 +356,7 @@ public:
 
     NTSTATUS QueryVidPnHWCapability(_Inout_ DXGKARG_QUERYVIDPNHWCAPABILITY* pVidPnHWCaps);
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
     // Part of PnPStop (PnP instance only), returns current mode information (which will be passed to fallback instance by dxgkrnl)
     NTSTATUS StopDeviceAndReleasePostDisplayOwnership(_In_  D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
                                                       _Out_ DXGK_DISPLAY_INFORMATION*      pDisplayInfo);
@@ -315,6 +377,7 @@ public:
                             _In_                                     UINT  SourceStride,
                             _In_                                     INT   PositionX,
                             _In_                                     INT   PositionY);
+#endif
 
 
 private:
@@ -520,11 +583,13 @@ BddDdiSetPointerShape(
     _In_ CONST HANDLE                         hAdapter,
     _In_ CONST DXGKARG_SETPOINTERSHAPE*       pSetPointerShape);
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 NTSTATUS
 APIENTRY
 BddDdiPresentDisplayOnly(
     _In_ CONST HANDLE                         hAdapter,
     _In_ CONST DXGKARG_PRESENT_DISPLAYONLY*   pPresentDisplayOnly);
+#endif
 
 NTSTATUS
 APIENTRY
@@ -580,6 +645,34 @@ BddDdiQueryVidPnHWCapability(
     _In_ CONST HANDLE                         hAdapter,
     _Inout_ DXGKARG_QUERYVIDPNHWCAPABILITY*   pVidPnHWCaps);
 
+// Full WDDM 1.1 DDI entry points
+NTSTATUS APIENTRY BddDdiGetStandardAllocationDriverData(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA* pArgs);
+NTSTATUS APIENTRY BddDdiCreateAllocation(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_CREATEALLOCATION* pCreateAllocation);
+NTSTATUS APIENTRY BddDdiDestroyAllocation(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_DESTROYALLOCATION* pDestroyAllocation);
+NTSTATUS APIENTRY BddDdiDescribeAllocation(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_DESCRIBEALLOCATION* pDescribeAllocation);
+NTSTATUS APIENTRY BddDdiCreateDevice(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_CREATEDEVICE* pCreateDevice);
+NTSTATUS APIENTRY BddDdiDestroyDevice(_In_ CONST HANDLE hDevice);
+NTSTATUS APIENTRY BddDdiOpenAllocation(_In_ CONST HANDLE hDevice, _In_ CONST DXGKARG_OPENALLOCATION* pOpenAllocation);
+NTSTATUS APIENTRY BddDdiCloseAllocation(_In_ CONST HANDLE hDevice, _In_ CONST DXGKARG_CLOSEALLOCATION* pCloseAllocation);
+NTSTATUS APIENTRY BddDdiCreateContext(_In_ CONST HANDLE hDevice, _Inout_ DXGKARG_CREATECONTEXT* pCreateContext);
+NTSTATUS APIENTRY BddDdiDestroyContext(_In_ CONST HANDLE hContext);
+NTSTATUS APIENTRY BddDdiPresent(_In_ CONST HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent);
+NTSTATUS APIENTRY BddDdiRender(_In_ CONST HANDLE hContext, _Inout_ DXGKARG_RENDER* pRender);
+NTSTATUS APIENTRY BddDdiEscape(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_ESCAPE* pEscape);
+NTSTATUS APIENTRY BddDdiBuildPagingBuffer(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer);
+NTSTATUS APIENTRY BddDdiPatch(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_PATCH* pPatch);
+NTSTATUS APIENTRY BddDdiSubmitCommand(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SUBMITCOMMAND* pSubmitCommand);
+NTSTATUS APIENTRY BddDdiPreemptCommand(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_PREEMPTCOMMAND* pPreemptCommand);
+NTSTATUS APIENTRY BddDdiQueryCurrentFence(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_QUERYCURRENTFENCE* pCurrentFence);
+NTSTATUS APIENTRY BddDdiResetFromTimeout(_In_ CONST HANDLE hAdapter);
+NTSTATUS APIENTRY BddDdiRestartFromTimeout(_In_ CONST HANDLE hAdapter);
+NTSTATUS APIENTRY BddDdiCollectDbgInfo(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_COLLECTDBGINFO* pCollectDbgInfo);
+NTSTATUS APIENTRY BddDdiSetVidPnSourceAddress(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SETVIDPNSOURCEADDRESS* pSetVidPnSourceAddress);
+NTSTATUS APIENTRY BddDdiGetScanLine(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_GETSCANLINE* pGetScanLine);
+NTSTATUS APIENTRY BddDdiControlInterrupt(_In_ CONST HANDLE hAdapter, _In_ CONST DXGK_INTERRUPT_TYPE InterruptType, _In_ BOOLEAN EnableInterrupt);
+NTSTATUS APIENTRY BddDdiSetPalette(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SETPALETTE* pSetPalette);
+
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 NTSTATUS
 APIENTRY
 BddDdiStopDeviceAndReleasePostDisplayOwnership(
@@ -609,6 +702,7 @@ BddDdiSystemDisplayWrite(
     _In_  UINT  SourceStride,
     _In_  UINT  PositionX,
     _In_  UINT  PositionY);
+#endif
 
 //
 // Frame buffer map/unmap

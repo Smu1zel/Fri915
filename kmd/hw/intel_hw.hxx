@@ -79,6 +79,9 @@ typedef struct _INTEL_HW_OPS
     VOID     (*DumpState)(_In_ INTEL_HW_DEVICE* Dev);
     NTSTATUS (*SetMode)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const INTEL_DISPLAY_TIMING* Timing);
     NTSTATUS (*SetPrimarySurface)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Offset, _In_ ULONG Pitch);
+    NTSTATUS (*GttMapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ PMDL Mdl, _In_ ULONG MdlPageOffset, _In_ ULONG PageCount);
+    NTSTATUS (*GttUnmapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ ULONG PageCount);
+    ULONG    (*GetScanLine)(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
 } INTEL_HW_OPS;
 
 typedef struct _INTEL_HW_DEVICE
@@ -104,10 +107,13 @@ typedef struct _INTEL_HW_DEVICE
     SIZE_T                 GttSize;
     volatile ULONG*        GttBase;
 
-    // Driver-allocated GTT-backed framebuffer (avoids BIOS stolen memory size limits)
-    PMDL                   FbMdl;
-    ULONG                  FbApertureOffset;
-    ULONG                  FbSizeBytes;
+    // VidMm-managed Aperture Segment window (above BIOS stolen memory)
+    ULONG                  VidMmApertureOffset;
+    ULONG                  VidMmApertureSize;
+
+    // Single zeroed 4 KB scratch page written into unmapped GTT PTEs
+    PMDL                   ScratchPageMdl;
+    ULONG                  ScratchPagePte;
 } INTEL_HW_DEVICE;
 
 // Generation-agnostic lifecycle & dispatch entry points
@@ -124,6 +130,23 @@ VOID IntelHwDumpState(_In_ INTEL_HW_DEVICE* Dev);
 NTSTATUS IntelHwSetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                         _In_    ULONG                       Pipe,
                         _In_    const INTEL_DISPLAY_TIMING* Timing);
+
+NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
+                                  _In_    ULONG            Pipe,
+                                  _In_    ULONG            Offset,
+                                  _In_    ULONG            Pitch);
+
+NTSTATUS IntelHwGttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
+                            _In_    ULONG            ApertureByteOffset,
+                            _In_    PMDL             Mdl,
+                            _In_    ULONG            MdlPageOffset,
+                            _In_    ULONG            PageCount);
+
+NTSTATUS IntelHwGttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
+                              _In_    ULONG            ApertureByteOffset,
+                              _In_    ULONG            PageCount);
+
+ULONG IntelHwGetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
 
 // Generation-agnostic EDID-less fallback mode table helpers
 const INTEL_DISPLAY_TIMING* IntelHwGetFallbackModes(_Out_ ULONG* Count);
