@@ -671,6 +671,12 @@ NTSTATUS APIENTRY BddDdiSetVidPnSourceAddress(_In_ CONST HANDLE hAdapter, _In_ C
 NTSTATUS APIENTRY BddDdiGetScanLine(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_GETSCANLINE* pGetScanLine);
 NTSTATUS APIENTRY BddDdiControlInterrupt(_In_ CONST HANDLE hAdapter, _In_ CONST DXGK_INTERRUPT_TYPE InterruptType, _In_ BOOLEAN EnableInterrupt);
 NTSTATUS APIENTRY BddDdiSetPalette(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SETPALETTE* pSetPalette);
+NTSTATUS APIENTRY BddDdiAcquireSwizzlingRange(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_ACQUIRESWIZZLINGRANGE* pAcquireSwizzlingRange);
+NTSTATUS APIENTRY BddDdiReleaseSwizzlingRange(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_RELEASESWIZZLINGRANGE* pReleaseSwizzlingRange);
+NTSTATUS APIENTRY BddDdiStopCapture(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_STOPCAPTURE* pStopCapture);
+NTSTATUS APIENTRY BddDdiSetDisplayPrivateDriverFormat(_In_ CONST HANDLE hAdapter, _In_ DXGKARG_SETDISPLAYPRIVATEDRIVERFORMAT* CONST pSetDisplayPrivateDriverFormat);
+NTSTATUS BddDdiLinkDevice(_In_ CONST PDEVICE_OBJECT PhysicalDeviceObject, _In_ CONST PVOID MiniportDeviceContext, _Inout_ PLINKED_DEVICE LinkedDevice);
+NTSTATUS APIENTRY BddDdiNotifyAcpiEvent(_In_ CONST PVOID MiniportDeviceContext, _In_ DXGK_EVENT_TYPE EventType, _In_ ULONG Event, _In_ PVOID Argument, _Out_ PULONG AcpiFlags);
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 NTSTATUS

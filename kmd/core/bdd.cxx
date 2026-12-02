@@ -322,6 +322,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->MemoryManagementCaps.SectionBackedPrimary = 0;
             pDriverCaps->MemoryManagementCaps.PagingNode = 0;
             pDriverCaps->GpuEngineTopology.NbAsymetricProcessingNodes = 1;
+            pDriverCaps->WDDMVersion = DXGKDDI_WDDMv1;
 
             IGFX_LOG_INFO("QueryAdapterInfo(DRIVERCAPS) OK: OutputDataSize=%u, sizeof(DXGK_DRIVERCAPS)=%u",
                           pQueryAdapterInfo->OutputDataSize, (UINT)sizeof(DXGK_DRIVERCAPS));

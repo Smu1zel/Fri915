@@ -45,6 +45,7 @@ DriverEntry(
     InitialData.DxgkDdiQueryChildStatus             = BddDdiQueryChildStatus;
     InitialData.DxgkDdiQueryDeviceDescriptor        = BddDdiQueryDeviceDescriptor;
     InitialData.DxgkDdiSetPowerState                = BddDdiSetPowerState;
+    InitialData.DxgkDdiNotifyAcpiEvent              = BddDdiNotifyAcpiEvent;
     InitialData.DxgkDdiUnload                       = BddDdiUnload;
 
     // Adapter / VidMm / VidSch DDIs
@@ -55,6 +56,8 @@ DriverEntry(
     InitialData.DxgkDdiDestroyAllocation            = BddDdiDestroyAllocation;
     InitialData.DxgkDdiDescribeAllocation           = BddDdiDescribeAllocation;
     InitialData.DxgkDdiGetStandardAllocationDriverData = BddDdiGetStandardAllocationDriverData;
+    InitialData.DxgkDdiAcquireSwizzlingRange        = BddDdiAcquireSwizzlingRange;
+    InitialData.DxgkDdiReleaseSwizzlingRange        = BddDdiReleaseSwizzlingRange;
     InitialData.DxgkDdiOpenAllocation               = BddDdiOpenAllocation;
     InitialData.DxgkDdiCloseAllocation              = BddDdiCloseAllocation;
     InitialData.DxgkDdiCreateContext                = BddDdiCreateContext;
@@ -70,6 +73,8 @@ DriverEntry(
     InitialData.DxgkDdiRestartFromTimeout           = BddDdiRestartFromTimeout;
     InitialData.DxgkDdiEscape                       = BddDdiEscape;
     InitialData.DxgkDdiCollectDbgInfo               = BddDdiCollectDbgInfo;
+    InitialData.DxgkDdiLinkDevice                   = BddDdiLinkDevice;
+    InitialData.DxgkDdiSetDisplayPrivateDriverFormat = BddDdiSetDisplayPrivateDriverFormat;
 
     // Display / VidPN DDIs
     InitialData.DxgkDdiSetPalette                   = BddDdiSetPalette;
@@ -85,10 +90,13 @@ DriverEntry(
     InitialData.DxgkDdiUpdateActiveVidPnPresentPath = BddDdiUpdateActiveVidPnPresentPath;
     InitialData.DxgkDdiRecommendMonitorModes        = BddDdiRecommendMonitorModes;
     InitialData.DxgkDdiGetScanLine                  = BddDdiGetScanLine;
+    InitialData.DxgkDdiStopCapture                  = BddDdiStopCapture;
     InitialData.DxgkDdiControlInterrupt             = BddDdiControlInterrupt;
     InitialData.DxgkDdiQueryVidPnHWCapability       = BddDdiQueryVidPnHWCapability;
 
     NTSTATUS Status = DxgkInitialize(pDriverObject, pRegistryPath, &InitialData);
+    IGFX_LOG_INFO("DriverEntry: DxgkInitialize(Version=0x%X, Size=%u) returned 0x%08X",
+                  InitialData.Version, (UINT)sizeof(InitialData), Status);
     if (!NT_SUCCESS(Status))
     {
         BDD_LOG_ERROR1("DxgkInitialize failed with Status: 0x%I64x", Status);
@@ -619,6 +627,61 @@ NTSTATUS APIENTRY BddDdiBuildPagingBuffer(_In_ CONST HANDLE hAdapter, _Inout_ DX
 {
     PAGED_CODE();
     return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->BuildPagingBuffer(pBuildPagingBuffer);
+}
+
+NTSTATUS APIENTRY BddDdiAcquireSwizzlingRange(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_ACQUIRESWIZZLINGRANGE* pAcquireSwizzlingRange)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(hAdapter);
+    UNREFERENCED_PARAMETER(pAcquireSwizzlingRange);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS APIENTRY BddDdiReleaseSwizzlingRange(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_RELEASESWIZZLINGRANGE* pReleaseSwizzlingRange)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(hAdapter);
+    UNREFERENCED_PARAMETER(pReleaseSwizzlingRange);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS APIENTRY BddDdiStopCapture(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_STOPCAPTURE* pStopCapture)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(hAdapter);
+    UNREFERENCED_PARAMETER(pStopCapture);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS APIENTRY BddDdiSetDisplayPrivateDriverFormat(_In_ CONST HANDLE hAdapter, _In_ DXGKARG_SETDISPLAYPRIVATEDRIVERFORMAT* CONST pSetDisplayPrivateDriverFormat)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(hAdapter);
+    UNREFERENCED_PARAMETER(pSetDisplayPrivateDriverFormat);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BddDdiLinkDevice(_In_ CONST PDEVICE_OBJECT PhysicalDeviceObject, _In_ CONST PVOID MiniportDeviceContext, _Inout_ PLINKED_DEVICE LinkedDevice)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(PhysicalDeviceObject);
+    UNREFERENCED_PARAMETER(MiniportDeviceContext);
+    UNREFERENCED_PARAMETER(LinkedDevice);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS APIENTRY BddDdiNotifyAcpiEvent(_In_ CONST PVOID MiniportDeviceContext, _In_ DXGK_EVENT_TYPE EventType, _In_ ULONG Event, _In_ PVOID Argument, _Out_ PULONG AcpiFlags)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(MiniportDeviceContext);
+    UNREFERENCED_PARAMETER(EventType);
+    UNREFERENCED_PARAMETER(Event);
+    UNREFERENCED_PARAMETER(Argument);
+    if (AcpiFlags != NULL)
+    {
+        *AcpiFlags = 0;
+    }
+    return STATUS_SUCCESS;
 }
 
 //END: Paged Code
