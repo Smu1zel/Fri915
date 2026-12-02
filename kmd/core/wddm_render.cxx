@@ -22,7 +22,7 @@ Environment:
 #include "igfx_shared.h"
 
 #define IGFX_DMA_MAGIC      0x444D4131u // 'DMA1'
-#define IGFX_MAX_BLT_RECTS  32
+#define IGFX_MAX_BLT_RECTS  128
 
 typedef enum _IGFX_DMA_OP
 {
@@ -422,6 +422,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
 
         Hdr->DstAllocIndex = DXGK_PRESENT_DESTINATION_INDEX;
         Hdr->SrcAllocIndex = DXGK_PRESENT_SOURCE_INDEX;
+        // Pre-populate addresses from pAllocationList! In WDDM, dxgkrnl skips DxgkDdiPatch
+        // whenever all referenced allocations are already resident at the same addresses.
+        Hdr->DstApertureOffset = pPresent->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].PhysicalAddress.LowPart;
+        Hdr->SrcApertureOffset = pPresent->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].PhysicalAddress.LowPart;
         Hdr->DstSize = (DstAlloc != NULL) ? DstAlloc->Size : 0;
         Hdr->SrcSize = (SrcAlloc != NULL) ? SrcAlloc->Size : 0;
         Hdr->DstPitch = (DstAlloc != NULL) ? DstAlloc->Pitch : 0;
