@@ -498,7 +498,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceVisibility(_In_ CONST DXGKARG_SETVI
         {
             m_CurrentModes[SourceId].Flags.FullscreenPresent = TRUE;
         }
-        else
+        else if (m_CurrentModes[SourceId].FrameBuffer.Ptr != NULL)
         {
             BlackOutScreen(SourceId);
         }

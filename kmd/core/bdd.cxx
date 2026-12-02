@@ -668,7 +668,8 @@ VOID BASIC_DISPLAY_DRIVER::BlackOutScreen(D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceI
     PHYSICAL_ADDRESS NewPhysAddrEnd;
     NewPhysAddrEnd.QuadPart = NewPhysAddrStart.QuadPart + (ScreenHeight * ScreenPitch);
 
-    if (m_CurrentModes[SourceId].Flags.FrameBufferIsActive)
+    if (m_CurrentModes[SourceId].Flags.FrameBufferIsActive &&
+        (m_CurrentModes[SourceId].FrameBuffer.Ptr != NULL))
     {
         BYTE* MappedAddr = reinterpret_cast<BYTE*>(m_CurrentModes[SourceId].FrameBuffer.Ptr);
 
