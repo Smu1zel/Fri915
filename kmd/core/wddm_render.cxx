@@ -460,6 +460,27 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
         }
 
         pPresent->pDmaBuffer = (UCHAR*)pPresent->pDmaBuffer + sizeof(IGFX_DMA_HEADER);
+
+        // Emit patch location entries for destination and source so VidMm guarantees
+        // both allocations are resident in Segment 1 and patched in DxgkDdiPatch.
+        if ((pPresent->pPatchLocationListOut != NULL) &&
+            ((pPresent->pPatchLocationListOut + 2) <= pPresent->pPatchLocationListOut + pPresent->PatchLocationListOutSize))
+        {
+            D3DDDI_PATCHLOCATIONLIST* PatchOut = pPresent->pPatchLocationListOut;
+            RtlZeroMemory(PatchOut, sizeof(D3DDDI_PATCHLOCATIONLIST) * 2);
+
+            PatchOut[0].AllocationIndex = DXGK_PRESENT_DESTINATION_INDEX;
+            PatchOut[0].SlotId = 0;
+            PatchOut[0].PatchOffset = FIELD_OFFSET(IGFX_DMA_HEADER, DstApertureOffset);
+            PatchOut[0].SplitOffset = 0;
+
+            PatchOut[1].AllocationIndex = DXGK_PRESENT_SOURCE_INDEX;
+            PatchOut[1].SlotId = 1;
+            PatchOut[1].PatchOffset = FIELD_OFFSET(IGFX_DMA_HEADER, SrcApertureOffset);
+            PatchOut[1].SplitOffset = 0;
+
+            pPresent->pPatchLocationListOut += 2;
+        }
     }
 
     return STATUS_SUCCESS;
@@ -547,13 +568,31 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* pPatch)
         IGFX_DMA_HEADER* Hdr = (IGFX_DMA_HEADER*)((UCHAR*)pPatch->pDmaBuffer + pPatch->DmaBufferSubmissionStartOffset);
         if (Hdr->Magic == IGFX_DMA_MAGIC)
         {
+            UINT DstSeg = 0;
+            UINT SrcSeg = 0;
             if (Hdr->DstAllocIndex < pPatch->AllocationListSize)
             {
+                DstSeg = pPatch->pAllocationList[Hdr->DstAllocIndex].SegmentId;
                 Hdr->DstApertureOffset = pPatch->pAllocationList[Hdr->DstAllocIndex].PhysicalAddress.LowPart;
             }
             if (Hdr->SrcAllocIndex < pPatch->AllocationListSize)
             {
+                SrcSeg = pPatch->pAllocationList[Hdr->SrcAllocIndex].SegmentId;
                 Hdr->SrcApertureOffset = pPatch->pAllocationList[Hdr->SrcAllocIndex].PhysicalAddress.LowPart;
+            }
+
+            static ULONG s_PatchLogCount = 0;
+            if (s_PatchLogCount < 5)
+            {
+                s_PatchLogCount++;
+                IGFX_LOG_INFO("Patch(#%lu): Op=%d Dst(Seg=%u Off=0x%X Size=%lu) Src(Seg=%u Off=0x%X Size=%lu) Rect=(%ld,%ld-%ld,%ld)",
+                              s_PatchLogCount, (int)Hdr->Op,
+                              DstSeg, Hdr->DstApertureOffset, Hdr->DstSize,
+                              SrcSeg, Hdr->SrcApertureOffset, Hdr->SrcSize,
+                              (Hdr->SubRectCount > 0) ? Hdr->SubRects[0].left : 0,
+                              (Hdr->SubRectCount > 0) ? Hdr->SubRects[0].top : 0,
+                              (Hdr->SubRectCount > 0) ? Hdr->SubRects[0].right : 0,
+                              (Hdr->SubRectCount > 0) ? Hdr->SubRects[0].bottom : 0);
             }
         }
     }
@@ -694,6 +733,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
             const IGFX_DMA_HEADER* Hdr = (const IGFX_DMA_HEADER*)(m_HwDevice.ApertureCpuBase + DmaOff);
             if (Hdr->Magic == IGFX_DMA_MAGIC)
             {
+                static ULONG s_SubLogCount = 0;
+                if (s_SubLogCount < 5)
+                {
+                    s_SubLogCount++;
+                    IGFX_LOG_INFO("SubmitCommand(#%lu): DmaOff=0x%X Op=%d DstOff=0x%X SrcOff=0x%X",
+                                  s_SubLogCount, DmaOff, (int)Hdr->Op, Hdr->DstApertureOffset, Hdr->SrcApertureOffset);
+                }
                 ExecuteCpuPresentDma(&m_HwDevice, Hdr);
             }
         }
