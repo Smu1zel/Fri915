@@ -318,7 +318,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->MaxQueuedFlipOnVSync = 1;
             pDriverCaps->FlipCaps.FlipOnVSyncMmIo = 1;
             pDriverCaps->FlipCaps.FlipImmediateMmIo = 1;
-            pDriverCaps->SchedulingCaps.MultiEngineAware = 0;
+            pDriverCaps->SchedulingCaps.MultiEngineAware = 1;
             pDriverCaps->MemoryManagementCaps.OutOfOrderLock = 0;
             pDriverCaps->MemoryManagementCaps.DedicatedPagingEngine = 0;
             pDriverCaps->MemoryManagementCaps.PagingEngineCanSwizzle = 0;
