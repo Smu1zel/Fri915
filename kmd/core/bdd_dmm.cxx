@@ -77,6 +77,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::IsSupportedVidPn(_Inout_ DXGKARG_ISSUPPORTEDVIDPN
 
     // All sources succeeded so this VidPn is supported
     pIsSupportedVidPn->IsVidPnSupported = TRUE;
+    static ULONG s_IsSupLogCount = 0;
+    if (s_IsSupLogCount < 5)
+    {
+        s_IsSupLogCount++;
+        IGFX_LOG_INFO("IsSupportedVidPn(#%lu, hVidPn=%p) -> TRUE", s_IsSupLogCount, pIsSupportedVidPn->hDesiredVidPn);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -85,6 +91,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RecommendFunctionalVidPn(_In_ CONST DXGKARG_RECOM
     PAGED_CODE();
 
     BDD_ASSERT(pRecommendFunctionalVidPn != NULL);
+    IGFX_LOG_INFO("RecommendFunctionalVidPn -> NO_RECOMMENDED_FUNCTIONAL_VIDPN");
 
     return STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN;
 }
@@ -94,17 +101,16 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RecommendVidPnTopology(_In_ CONST DXGKARG_RECOMME
     PAGED_CODE();
 
     BDD_ASSERT(pRecommendVidPnTopology != NULL);
+    IGFX_LOG_INFO("RecommendVidPnTopology -> NO_RECOMMENDED_VIDPN_TOPOLOGY");
 
-    return STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN;
+    return STATUS_GRAPHICS_NO_RECOMMENDED_VIDPN_TOPOLOGY;
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::RecommendMonitorModes(_In_ CONST DXGKARG_RECOMMENDMONITORMODES* CONST pRecommendMonitorModes)
 {
     PAGED_CODE();
 
-    // This is always called to recommend modes for the monitor. The sample driver doesn't provide EDID for a monitor, so 
-    // the OS prefills the list with default monitor modes. Since the required mode might not be in the list, it should 
-    // be provided as a recommended mode.
+    IGFX_LOG_INFO("RecommendMonitorModes(TargetId=%u)", pRecommendMonitorModes->VideoPresentTargetId);
     return AddSingleMonitorMode(pRecommendMonitorModes);
 }
 
@@ -114,6 +120,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVI
     PAGED_CODE();
 
     BDD_ASSERT(pEnumCofuncModality != NULL);
+    static ULONG s_EnumLogCount = 0;
+    if (s_EnumLogCount < 5)
+    {
+        s_EnumLogCount++;
+        IGFX_LOG_INFO("EnumVidPnCofuncModality(#%lu, PivotType=%d)", s_EnumLogCount, (int)pEnumCofuncModality->EnumPivotType);
+    }
 
     D3DKMDT_HVIDPNTOPOLOGY                   hVidPnTopology = 0;
     D3DKMDT_HVIDPNSOURCEMODESET              hVidPnSourceModeSet = 0;
@@ -506,6 +518,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
 
     BDD_ASSERT(pCommitVidPn != NULL);
     BDD_ASSERT(pCommitVidPn->AffectedVidPnSourceId < MAX_VIEWS);
+
+    IGFX_LOG_INFO("CommitVidPn(SourceId=%u, hFunctionalVidPn=%p, PathPoweredOff=%u)",
+                  pCommitVidPn->AffectedVidPnSourceId,
+                  pCommitVidPn->hFunctionalVidPn,
+                  pCommitVidPn->Flags.PathPoweredOff);
 
     NTSTATUS                                 Status;
     SIZE_T                                   NumPaths = 0;

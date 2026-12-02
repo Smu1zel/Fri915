@@ -94,6 +94,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
 
     if (pArgs->pAllocationPrivateDriverData == NULL)
     {
+        IGFX_LOG_INFO("GetStandardAllocationDriverData(Type=%d, query size) -> %u",
+                      (int)pArgs->StandardAllocationType, pArgs->AllocationPrivateDriverDataSize);
         return STATUS_SUCCESS;
     }
 
@@ -295,6 +297,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateDevice(_Inout_ DXGKARG_CREATEDEVICE* pCreat
     Dev->hDxgkDevice = pCreateDevice->hDevice;
     Dev->Flags = pCreateDevice->Flags;
 
+    IGFX_LOG_INFO("CreateDevice(hDxgkDevice=%p, SystemDevice=%u) -> %p",
+                  pCreateDevice->hDevice, pCreateDevice->Flags.SystemDevice, Dev);
+
     pCreateDevice->hDevice = Dev;
     return STATUS_SUCCESS;
 }
@@ -362,6 +367,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateContext(_In_ HANDLE hDevice, _Inout_ DXGKAR
     Ctx->Device = (IGFX_DEVICE*)hDevice;
     Ctx->NodeOrdinal = pCreateContext->NodeOrdinal;
     Ctx->EngineAffinity = pCreateContext->EngineAffinity;
+
+    IGFX_LOG_INFO("CreateContext(Node=%u, EngineAffinity=0x%X) -> %p",
+                  pCreateContext->NodeOrdinal, pCreateContext->EngineAffinity, Ctx);
 
     pCreateContext->hContext = Ctx;
     pCreateContext->ContextInfo.DmaBufferSize = 64 * 1024;

@@ -209,6 +209,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildRelations(_Out_writes_bytes_(ChildRelat
         pChildRelations[ChildIndex].ChildUid = ChildIndex;
     }
 
+    IGFX_LOG_INFO("QueryChildRelations OK: Count=%lu (HD15 CRT)", ChildRelationsCount);
     return STATUS_SUCCESS;
 }
 
@@ -228,6 +229,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildStatus(_Inout_ DXGK_CHILD_STATUS* pChil
             // HpdAwarenessInterruptible was reported since HpdAwarenessNone is deprecated.
             // However, BDD has no knowledge of HotPlug events, so just always return connected.
             pChildStatus->HotPlug.Connected = IsDriverActive();
+            IGFX_LOG_INFO("QueryChildStatus(ChildUid=%u, StatusConnection) -> Connected=%u",
+                          pChildStatus->ChildUid, pChildStatus->HotPlug.Connected);
             return STATUS_SUCCESS;
         }
 
