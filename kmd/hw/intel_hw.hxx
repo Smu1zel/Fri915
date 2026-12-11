@@ -82,6 +82,9 @@ typedef struct _INTEL_HW_OPS
     NTSTATUS (*GttMapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ PMDL Mdl, _In_ ULONG MdlPageOffset, _In_ ULONG PageCount);
     NTSTATUS (*GttUnmapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ ULONG PageCount);
     ULONG    (*GetScanLine)(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
+    NTSTATUS (*SubmitFence)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId);
+    BOOLEAN  (*HandleInterrupt)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence);
+    ULONG    (*ReadCompletedFence)(_In_ const INTEL_HW_DEVICE* Dev);
 } INTEL_HW_OPS;
 
 typedef struct _INTEL_HW_DEVICE
@@ -116,6 +119,17 @@ typedef struct _INTEL_HW_DEVICE
     // Single zeroed 4 KB scratch page written into unmapped GTT PTEs
     PMDL                   ScratchPageMdl;
     ULONG                  ScratchPagePte;
+
+    // Primary Render Ringbuffer (PRB0) & Hardware Status Page (HWS_PGA)
+    BOOLEAN                RingInitialized;
+    PMDL                   RingMdl;
+    ULONG                  RingGttOffset;
+    ULONG                  RingSize;
+    ULONG                  RingTail;
+    volatile ULONG*        RingCpuBase;
+    PHYSICAL_ADDRESS       HwsPhys;
+    volatile ULONG*        HwsCpuBase;
+    ULONG                  IrqCount;
 } INTEL_HW_DEVICE;
 
 // Generation-agnostic lifecycle & dispatch entry points
@@ -149,6 +163,12 @@ NTSTATUS IntelHwGttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
                               _In_    ULONG            PageCount);
 
 ULONG IntelHwGetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
+
+NTSTATUS IntelHwSubmitFence(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId);
+
+BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence);
+
+ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev);
 
 // Generation-agnostic EDID-less fallback mode table helpers
 const INTEL_DISPLAY_TIMING* IntelHwGetFallbackModes(_Out_ ULONG* Count);

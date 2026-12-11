@@ -836,6 +836,18 @@ D3DDDI_VIDEO_PRESENT_SOURCE_ID BASIC_DISPLAY_DRIVER::FindSourceForTarget(D3DDDI_
 
 VOID BASIC_DISPLAY_DRIVER::DpcRoutine(VOID)
 {
+    static ULONG s_DpcLogCount = 0;
+    if ((s_DpcLogCount < 5) && m_HwDevice.RingInitialized)
+    {
+        s_DpcLogCount++;
+        IGFX_LOG_INFO("DpcRoutine(#%lu): HW PRB0 IRQ count=%lu, CompletedFence=%u, HEAD=0x%X, TAIL=0x%X",
+                      s_DpcLogCount,
+                      m_HwDevice.IrqCount,
+                      m_LastCompletedFence,
+                      IntelRead32(&m_HwDevice, INTEL_REG_PRB0_HEAD),
+                      IntelRead32(&m_HwDevice, INTEL_REG_PRB0_TAIL));
+    }
+
     m_DxgkInterface.DxgkCbNotifyDpc((HANDLE)m_DxgkInterface.DeviceHandle);
 }
 
@@ -843,8 +855,24 @@ BOOLEAN BASIC_DISPLAY_DRIVER::InterruptRoutine(_In_  ULONG MessageNumber)
 {
     UNREFERENCED_PARAMETER(MessageNumber);
 
-    // BDD cannot handle interrupts
-    return FALSE;
+    ULONG CompletedFence = 0;
+    if (!IntelHwHandleInterrupt(&m_HwDevice, &CompletedFence))
+    {
+        return FALSE;
+    }
+
+    m_LastCompletedFence = CompletedFence;
+
+    DXGKARGCB_NOTIFY_INTERRUPT_DATA NotifyData;
+    RtlZeroMemory(&NotifyData, sizeof(NotifyData));
+    NotifyData.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
+    NotifyData.DmaCompleted.SubmissionFenceId = CompletedFence;
+    NotifyData.DmaCompleted.NodeOrdinal = 0;
+
+    m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &NotifyData);
+    m_DxgkInterface.DxgkCbQueueDpc(m_DxgkInterface.DeviceHandle);
+
+    return TRUE;
 }
 
 VOID BASIC_DISPLAY_DRIVER::ResetDevice(VOID)

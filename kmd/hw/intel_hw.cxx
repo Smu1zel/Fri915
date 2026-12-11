@@ -290,4 +290,34 @@ ULONG IntelHwGetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
     return Dev->Ops->GetScanLine(Dev, Pipe);
 }
 
+NTSTATUS IntelHwSubmitFence(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId)
+{
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SubmitFence == NULL))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    return Dev->Ops->SubmitFence(Dev, FenceId);
+}
+
+BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence)
+{
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->HandleInterrupt == NULL))
+    {
+        return FALSE;
+    }
+
+    return Dev->Ops->HandleInterrupt(Dev, OutCompletedFence);
+}
+
+ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->ReadCompletedFence == NULL))
+    {
+        return 0;
+    }
+
+    return Dev->Ops->ReadCompletedFence(Dev);
+}
+
 #pragma code_seg(pop)

@@ -25,8 +25,30 @@ Environment:
 // 915G / Gen 3 MMIO & GTT constants
 #define GEN3_MMIO_SIZE                  (512 * 1024)
 #define GEN3_GTT_PTE_VALID              (1u << 0)
-#define GEN3_GTT_VIDMM_BASE             (8u * 1024u * 1024u)   // VidMm aperture segment starts at +8 MB (above BIOS stolen)
+#define GEN3_GTT_RING_OFFSET            (8u * 1024u * 1024u)   // 64 KB PRB0 ringbuffer at +8 MB (above BIOS stolen)
+#define GEN3_RING_SIZE                  (64u * 1024u)
+#define GEN3_RING_MASK                  (GEN3_RING_SIZE - 1u)
+#define GEN3_GTT_VIDMM_BASE             (9u * 1024u * 1024u)   // VidMm aperture segment starts at +9 MB
 #define GEN3_PIPEDSL_LINE_MASK          0x00000FFFu
+
+// PRB0 Ringbuffer Control / Head / Tail masks
+#define GEN3_RING_VALID                 (1u << 0)
+#define GEN3_RING_HEAD_ADDR_MASK        0x001FFFFCu
+#define GEN3_RING_TAIL_ADDR_MASK        0x001FFFF8u
+
+// Hardware Status Page (HWS) dword slot for DMA completion fences
+#define GEN3_HWS_FENCE_INDEX            0x20u
+
+// Gen 3 Interrupt Bits (IER / IIR / IMR / ISR)
+#define GEN3_IRQ_USER_INTERRUPT         (1u << 1)
+
+// Gen 3 Memory Interface (MI) Instructions
+#define GEN3_MI_INSTR(opcode, flags)    (((opcode) << 23) | (flags))
+#define GEN3_MI_NOOP                    GEN3_MI_INSTR(0x00u, 0u)
+#define GEN3_MI_USER_INTERRUPT          GEN3_MI_INSTR(0x02u, 0u)
+#define GEN3_MI_FLUSH                   GEN3_MI_INSTR(0x04u, 0u)
+#define GEN3_MI_STORE_DWORD_INDEX       GEN3_MI_INSTR(0x21u, 1u)
+#define GEN3_MI_STORE_DWORD_INDEX_SHIFT 2u
 
 // DPLL_A / DPLL_B control bits (Gen 3 / 915G)
 #define GEN3_DPLL_VCO_ENABLE            (1u << 31)

@@ -38,6 +38,24 @@ Environment:
 // Common GTT / Page Table Control
 #define INTEL_REG_PGTBL_CTL         0x02020
 
+// Common Primary Render Ringbuffer (PRB0) & Hardware Status Page
+#define INTEL_REG_PRB0_TAIL         0x02030
+#define INTEL_REG_PRB0_HEAD         0x02034
+#define INTEL_REG_PRB0_START        0x02038
+#define INTEL_REG_PRB0_CTL          0x0203C
+#define INTEL_REG_HWS_PGA           0x02080
+#define INTEL_REG_IPEIR             0x02088
+#define INTEL_REG_IPEHR             0x0208C
+#define INTEL_REG_INSTDONE          0x02090
+
+// Common Interrupt Control Registers (Gen 3 / Gen 4)
+#define INTEL_REG_HWSTAM            0x02098
+#define INTEL_REG_IER               0x020A0
+#define INTEL_REG_IIR               0x020A4
+#define INTEL_REG_IMR               0x020A8
+#define INTEL_REG_ISR               0x020AC
+#define INTEL_REG_ACTHD             0x020C8
+
 // Common Display Clocks (Pipe A / Pipe B)
 #define INTEL_REG_DPLL_A            0x06014
 #define INTEL_REG_DPLL_B            0x06018

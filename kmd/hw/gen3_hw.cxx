@@ -216,6 +216,113 @@ static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    Dev->RingInitialized = FALSE;
+    Dev->RingMdl = NULL;
+    Dev->RingCpuBase = NULL;
+    Dev->HwsCpuBase = NULL;
+    Dev->RingTail = 0;
+    Dev->IrqCount = 0;
+
+    if ((Dev->MmioBase == NULL) || (Dev->GttBase == NULL) || (Dev->AperturePhys.QuadPart == 0))
+    {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    // 1. Allocate 4 KB non-cached Hardware Status Page (HWS_PGA) below 4 GB
+    PHYSICAL_ADDRESS LowAddr;
+    PHYSICAL_ADDRESS HighAddr;
+    PHYSICAL_ADDRESS BoundaryAddr;
+    LowAddr.QuadPart = 0;
+    HighAddr.QuadPart = 0xFFFFFFFFULL;
+    BoundaryAddr.QuadPart = 0;
+
+    Dev->HwsCpuBase = (volatile ULONG*)MmAllocateContiguousMemorySpecifyCache(
+        PAGE_SIZE, LowAddr, HighAddr, BoundaryAddr, MmNonCached);
+    if (Dev->HwsCpuBase == NULL)
+    {
+        IGFX_LOG_ERR("Gen3InitRingBuffer: Failed to allocate 4 KB HWS_PGA page");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlZeroMemory((PVOID)Dev->HwsCpuBase, PAGE_SIZE);
+    Dev->HwsPhys = MmGetPhysicalAddress((PVOID)Dev->HwsCpuBase);
+
+    // 2. Allocate 64 KB PRB0 ringbuffer pages below 4 GB and map into BAR 3 GTT at +8 MB
+    PHYSICAL_ADDRESS SkipBytes;
+    SkipBytes.QuadPart = 0;
+    Dev->RingMdl = MmAllocatePagesForMdlEx(LowAddr,
+                                           HighAddr,
+                                           SkipBytes,
+                                           GEN3_RING_SIZE,
+                                           MmWriteCombined,
+                                           MM_ALLOCATE_FULLY_REQUIRED);
+    if (Dev->RingMdl == NULL)
+    {
+        IGFX_LOG_ERR("Gen3InitRingBuffer: Failed to allocate 64 KB ringbuffer pages");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Dev->RingGttOffset = GEN3_GTT_RING_OFFSET;
+    Dev->RingSize = GEN3_RING_SIZE;
+
+    ULONG RingStartPage = Dev->RingGttOffset >> PAGE_SHIFT;
+    ULONG RingNumPages  = Dev->RingSize >> PAGE_SHIFT;
+    PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Dev->RingMdl);
+    for (ULONG i = 0; i < RingNumPages; ++i)
+    {
+        ULONG Pte = ((ULONG)(PfnArray[i] << PAGE_SHIFT)) | GEN3_GTT_PTE_VALID;
+        WRITE_REGISTER_ULONG(&Dev->GttBase[RingStartPage + i], Pte);
+    }
+    (VOID)READ_REGISTER_ULONG(&Dev->GttBase[RingStartPage + RingNumPages - 1]);
+
+    // 3. Map ringbuffer through GMADR aperture as WriteCombined
+    PHYSICAL_ADDRESS RingAperturePhys;
+    RingAperturePhys.QuadPart = Dev->AperturePhys.QuadPart + Dev->RingGttOffset;
+    Dev->RingCpuBase = (volatile ULONG*)MmMapIoSpace(RingAperturePhys, Dev->RingSize, MmWriteCombined);
+    if (Dev->RingCpuBase == NULL)
+    {
+        IGFX_LOG_ERR("Gen3InitRingBuffer: MmMapIoSpace failed for ringbuffer");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory((PVOID)Dev->RingCpuBase, Dev->RingSize);
+
+    // 4. Stop PRB0, program HWS_PGA and PRB0_START/CTL
+    IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
+    IntelWrite32(Dev, INTEL_REG_PRB0_HEAD, 0);
+    IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, 0);
+    IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
+
+    IntelWrite32(Dev, INTEL_REG_HWS_PGA, Dev->HwsPhys.LowPart);
+    IntelPostingRead32(Dev, INTEL_REG_HWS_PGA);
+
+    IntelWrite32(Dev, INTEL_REG_PRB0_START, Dev->RingGttOffset);
+    ULONG RingCtl = ((Dev->RingSize - PAGE_SIZE) & 0x001FF000u) | GEN3_RING_VALID;
+    IntelWrite32(Dev, INTEL_REG_PRB0_CTL, RingCtl);
+    IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
+
+    // 5. Enable MI_USER_INTERRUPT in HWSTAM / IIR / IMR / IER
+    IntelWrite32(Dev, INTEL_REG_HWSTAM, 0xFFFFFFFFu);
+    IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
+    IntelWrite32(Dev, INTEL_REG_IMR, ~GEN3_IRQ_USER_INTERRUPT);
+    IntelWrite32(Dev, INTEL_REG_IER, GEN3_IRQ_USER_INTERRUPT);
+    IntelPostingRead32(Dev, INTEL_REG_IER);
+
+    Dev->RingInitialized = TRUE;
+
+    IGFX_LOG_INFO("Gen3: PRB0 ringbuffer ready (GTT=0x%08X CpuVa=%p HWS_PGA=0x%08X CTL=0x%08X IER=0x%08X)",
+                  Dev->RingGttOffset,
+                  Dev->RingCpuBase,
+                  Dev->HwsPhys.LowPart,
+                  IntelRead32(Dev, INTEL_REG_PRB0_CTL),
+                  IntelRead32(Dev, INTEL_REG_IER));
+
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo)
 {
     PAGED_CODE();
@@ -291,12 +398,71 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
                   Dev->AperturePhys.QuadPart, Dev->ApertureSize,
                   Dev->GttBase, Dev->GttSize);
 
-    return Gen3InitVidMmGtt(Dev);
+    NTSTATUS Status = Gen3InitVidMmGtt(Dev);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    return Gen3InitRingBuffer(Dev);
 }
 
 static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
+
+    // Disable GPU interrupts and stop PRB0 first
+    if (Dev->MmioBase != NULL)
+    {
+        IntelWrite32(Dev, INTEL_REG_IER, 0);
+        IntelWrite32(Dev, INTEL_REG_IMR, 0xFFFFFFFFu);
+        IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
+        IntelPostingRead32(Dev, INTEL_REG_IER);
+
+        if (Dev->RingInitialized)
+        {
+            IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
+            IntelWrite32(Dev, INTEL_REG_PRB0_HEAD, 0);
+            IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, 0);
+            IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
+            Gen3SleepMs(10);
+        }
+    }
+    Dev->RingInitialized = FALSE;
+
+    if (Dev->RingCpuBase != NULL)
+    {
+        MmUnmapIoSpace((PVOID)Dev->RingCpuBase, Dev->RingSize);
+        Dev->RingCpuBase = NULL;
+    }
+
+    if (Dev->RingMdl != NULL)
+    {
+        if (Dev->GttBase != NULL)
+        {
+            ULONG RingStartPage = Dev->RingGttOffset >> PAGE_SHIFT;
+            ULONG RingNumPages  = Dev->RingSize >> PAGE_SHIFT;
+            for (ULONG i = 0; i < RingNumPages; ++i)
+            {
+                WRITE_REGISTER_ULONG(&Dev->GttBase[RingStartPage + i], Dev->ScratchPagePte);
+            }
+            (VOID)READ_REGISTER_ULONG(&Dev->GttBase[RingStartPage + RingNumPages - 1]);
+        }
+        MmFreePagesFromMdl(Dev->RingMdl);
+        ExFreePool(Dev->RingMdl);
+        Dev->RingMdl = NULL;
+    }
+
+    if (Dev->HwsCpuBase != NULL)
+    {
+        if (Dev->MmioBase != NULL)
+        {
+            IntelWrite32(Dev, INTEL_REG_HWS_PGA, 0);
+            IntelPostingRead32(Dev, INTEL_REG_HWS_PGA);
+        }
+        MmFreeContiguousMemorySpecifyCache((PVOID)Dev->HwsCpuBase, PAGE_SIZE, MmNonCached);
+        Dev->HwsCpuBase = NULL;
+    }
 
     if (Dev->ApertureCpuBase != NULL)
     {
@@ -578,6 +744,88 @@ static ULONG Gen3GetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
     return IntelRead32(Dev, Reg) & GEN3_PIPEDSL_LINE_MASK;
 }
 
+static __inline VOID Gen3RingEmit(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Dword)
+{
+    Dev->RingCpuBase[(Dev->RingTail & GEN3_RING_MASK) >> 2] = Dword;
+    Dev->RingTail = (Dev->RingTail + 4u) & GEN3_RING_MASK;
+}
+
+static NTSTATUS Gen3SubmitFence(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId)
+{
+    if (!Dev->RingInitialized || (Dev->RingCpuBase == NULL) || (Dev->MmioBase == NULL))
+    {
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    // Ensure at least 64 bytes of free space in PRB0 before emitting 6 dwords (24 bytes)
+    for (ULONG Spin = 0; Spin < 5000; ++Spin)
+    {
+        ULONG Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
+        ULONG FreeBytes = (Head - Dev->RingTail - 8u) & GEN3_RING_MASK;
+        if (FreeBytes >= 64u)
+        {
+            break;
+        }
+        KeStallExecutionProcessor(1);
+    }
+
+    // Emit QWORD-aligned fence write to HWS_PGA + MI_USER_INTERRUPT
+    Gen3RingEmit(Dev, GEN3_MI_STORE_DWORD_INDEX);
+    Gen3RingEmit(Dev, GEN3_HWS_FENCE_INDEX << GEN3_MI_STORE_DWORD_INDEX_SHIFT);
+    Gen3RingEmit(Dev, FenceId);
+    Gen3RingEmit(Dev, GEN3_MI_NOOP);
+    Gen3RingEmit(Dev, GEN3_MI_USER_INTERRUPT);
+    Gen3RingEmit(Dev, GEN3_MI_NOOP);
+
+    // Flush WriteCombined ringbuffer writes before advancing PRB0_TAIL
+    KeMemoryBarrier();
+    IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, Dev->RingTail & GEN3_RING_TAIL_ADDR_MASK);
+    IntelPostingRead32(Dev, INTEL_REG_PRB0_TAIL);
+
+    return STATUS_SUCCESS;
+}
+
+static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence)
+{
+    if ((OutCompletedFence != NULL))
+    {
+        *OutCompletedFence = 0;
+    }
+
+    if (!Dev->RingInitialized || (Dev->MmioBase == NULL) || (Dev->HwsCpuBase == NULL))
+    {
+        return FALSE;
+    }
+
+    ULONG Iir = IntelRead32(Dev, INTEL_REG_IIR);
+    if ((Iir & GEN3_IRQ_USER_INTERRUPT) == 0)
+    {
+        return FALSE;
+    }
+
+    // Acknowledge user interrupt
+    IntelWrite32(Dev, INTEL_REG_IIR, GEN3_IRQ_USER_INTERRUPT);
+    IntelPostingRead32(Dev, INTEL_REG_IIR);
+
+    Dev->IrqCount++;
+    if (OutCompletedFence != NULL)
+    {
+        *OutCompletedFence = Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX];
+    }
+
+    return TRUE;
+}
+
+static ULONG Gen3ReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    if ((Dev == NULL) || (Dev->HwsCpuBase == NULL))
+    {
+        return 0;
+    }
+
+    return Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX];
+}
+
 #pragma code_seg(pop)
 
 static const INTEL_HW_OPS g_Gen3HwOps =
@@ -589,7 +837,10 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3SetPrimarySurface,
     Gen3GttMapPages,
     Gen3GttUnmapPages,
-    Gen3GetScanLine
+    Gen3GetScanLine,
+    Gen3SubmitFence,
+    Gen3HandleInterrupt,
+    Gen3ReadCompletedFence
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

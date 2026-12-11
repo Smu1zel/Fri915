@@ -749,8 +749,15 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
         }
     }
 
-    // Complete the fence via DIRQL-synchronized callback.
-    // Milestone 2.3 replaces this with PRB0 ringbuffer submission + hardware IRQ completion.
+    // Milestone 2.3a: Submit a real GPU fence packet (MI_STORE_DWORD_INDEX + MI_USER_INTERRUPT)
+    // to PRB0 so the GMA 900 command streamer executes it and raises a PCI IRQ on completion.
+    NTSTATUS Status = IntelHwSubmitFence(&m_HwDevice, pSubmitCommand->SubmissionFenceId);
+    if (NT_SUCCESS(Status))
+    {
+        return STATUS_SUCCESS;
+    }
+
+    // Fallback if ringbuffer is not initialized
     m_LastCompletedFence = pSubmitCommand->SubmissionFenceId;
 
     IGFX_SYNC_FENCE_CTX SyncCtx;
@@ -759,7 +766,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
     SyncCtx.FenceId = pSubmitCommand->SubmissionFenceId;
 
     BOOLEAN SyncRet = FALSE;
-    NTSTATUS Status = m_DxgkInterface.DxgkCbSynchronizeExecution(
+    Status = m_DxgkInterface.DxgkCbSynchronizeExecution(
         m_DxgkInterface.DeviceHandle,
         SyncNotifyDmaCompleted,
         &SyncCtx,
@@ -768,7 +775,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
 
     if (!NT_SUCCESS(Status))
     {
-        // Fallback if no hardware IRQ is connected
         SyncNotifyDmaCompleted(&SyncCtx);
     }
 
@@ -788,7 +794,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryCurrentFence(_Inout_ DXGKARG_QUERYCURRENTFEN
         return STATUS_INVALID_PARAMETER;
     }
 
-    pCurrentFence->CurrentFence = m_LastCompletedFence;
+    if (m_HwDevice.RingInitialized)
+    {
+        pCurrentFence->CurrentFence = IntelHwReadCompletedFence(&m_HwDevice);
+    }
+    else
+    {
+        pCurrentFence->CurrentFence = m_LastCompletedFence;
+    }
     return STATUS_SUCCESS;
 }
 
