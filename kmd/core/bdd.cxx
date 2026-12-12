@@ -313,8 +313,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->NumberOfSwizzlingRanges = 0;
             pDriverCaps->MaxOverlays = 0;
             pDriverCaps->GammaRampCaps.Value = 0;
-            pDriverCaps->PresentationCaps.NoScreenToScreenBlt = 0;
-            pDriverCaps->PresentationCaps.NoOverlapScreenBlt = 0;
+            pDriverCaps->PresentationCaps.NoScreenToScreenBlt = 1;
+            pDriverCaps->PresentationCaps.NoOverlapScreenBlt = 1;
             pDriverCaps->MaxQueuedFlipOnVSync = 1;
             pDriverCaps->FlipCaps.FlipOnVSyncMmIo = 1;
             pDriverCaps->FlipCaps.FlipImmediateMmIo = 1;

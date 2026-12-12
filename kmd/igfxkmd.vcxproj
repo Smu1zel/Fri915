@@ -109,6 +109,8 @@
     <ClInclude Include="core\bdd.hxx" />
     <ClInclude Include="core\bdd_errorlog.hxx" />
     <ClInclude Include="hw\intel_hw.hxx" />
+    <ClInclude Include="hw\intel_blt.hxx" />
+    <ClInclude Include="hw\gen3_blt.hxx" />
     <ClInclude Include="hw\intel_regs_common.hxx" />
     <ClInclude Include="hw\gen3_hw.hxx" />
     <ClInclude Include="hw\gen3_regs.hxx" />

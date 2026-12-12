@@ -50,6 +50,12 @@ Environment:
 #define GEN3_MI_STORE_DWORD_INDEX       GEN3_MI_INSTR(0x21u, 1u)
 #define GEN3_MI_STORE_DWORD_INDEX_SHIFT 2u
 
+// Linear XY blits, including the 32-bit alpha and RGB write enables.
+#define GEN3_XY_COLOR_BLT32             0x54300004u
+#define GEN3_XY_SRC_COPY_BLT32          0x54F00006u
+#define GEN3_BR13_COLOR32               0x03F00000u
+#define GEN3_BR13_COPY32                0x03CC0000u
+
 // DPLL_A / DPLL_B control bits (Gen 3 / 915G)
 #define GEN3_DPLL_VCO_ENABLE            (1u << 31)
 #define GEN3_DPLL_VGA_MODE_DIS          (1u << 28)

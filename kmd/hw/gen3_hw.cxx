@@ -21,6 +21,7 @@ Environment:
 #include "bdd.hxx"
 #include "gen3_hw.hxx"
 #include "gen3_regs.hxx"
+#include "gen3_blt.hxx"
 
 #pragma code_seg("PAGE")
 
@@ -173,30 +174,6 @@ static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->VidMmApertureOffset = GEN3_GTT_VIDMM_BASE;
     Dev->VidMmApertureSize   = UsableAperture - GEN3_GTT_VIDMM_BASE;
 
-    // For Milestone 2.2 (CPU-executed Present Blt before PRB0 HW blitter in 2.3),
-    // cap the VidMm segment to a persistently mapped 32 MB (or 16 MB fallback) WC window
-    // so SubmitCommand can safely access DMA/surface memory at DISPATCH_LEVEL.
-    ULONG MapSize = min(Dev->VidMmApertureSize, 32u * 1024u * 1024u);
-    PHYSICAL_ADDRESS VidMmPhys;
-    VidMmPhys.QuadPart = Dev->AperturePhys.QuadPart + Dev->VidMmApertureOffset;
-
-    Dev->ApertureCpuBase = (UCHAR*)MmMapIoSpace(VidMmPhys, MapSize, MmWriteCombined);
-    if ((Dev->ApertureCpuBase == NULL) && (MapSize > (16u * 1024u * 1024u)))
-    {
-        MapSize = 16u * 1024u * 1024u;
-        Dev->ApertureCpuBase = (UCHAR*)MmMapIoSpace(VidMmPhys, MapSize, MmWriteCombined);
-    }
-
-    if (Dev->ApertureCpuBase != NULL)
-    {
-        Dev->ApertureCpuSize = MapSize;
-        Dev->VidMmApertureSize = MapSize;
-    }
-    else
-    {
-        IGFX_LOG_WARN("Gen3: Could not persistently map VidMm aperture window; CPU Blt disabled");
-    }
-
     // Initialize the VidMm GTT window to point to the zeroed scratch page
     ULONG StartPage = Dev->VidMmApertureOffset >> PAGE_SHIFT;
     ULONG NumPages  = Dev->VidMmApertureSize >> PAGE_SHIFT;
@@ -206,15 +183,15 @@ static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     }
     (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + NumPages - 1]);
 
-    IGFX_LOG_INFO("Gen3: VidMm Aperture Segment ready: Offset=0x%08X Size=%u MB (Phys=0x%08I64X, CpuVa=%p, ScratchPTE=0x%08X)",
+    IGFX_LOG_INFO("Gen3: VidMm Aperture Segment ready: Offset=0x%08X Size=%u MB (ScratchPTE=0x%08X)",
                   Dev->VidMmApertureOffset,
                   Dev->VidMmApertureSize / (1024 * 1024),
-                  VidMmPhys.QuadPart,
-                  Dev->ApertureCpuBase,
                   Dev->ScratchPagePte);
 
     return STATUS_SUCCESS;
 }
+
+static void Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev);
 
 static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
 {
@@ -225,6 +202,8 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->RingCpuBase = NULL;
     Dev->HwsCpuBase = NULL;
     Dev->RingTail = 0;
+    KeInitializeSpinLock(&Dev->RingLock);
+    Dev->SubmissionStopped = FALSE;
     Dev->IrqCount = 0;
 
     if ((Dev->MmioBase == NULL) || (Dev->GttBase == NULL) || (Dev->AperturePhys.QuadPart == 0))
@@ -290,8 +269,22 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     }
     RtlZeroMemory((PVOID)Dev->RingCpuBase, Dev->RingSize);
 
-    // 4. Stop PRB0, program HWS_PGA and PRB0_START/CTL
+    Gen3ProgramRing(Dev);
+    Dev->RingInitialized = TRUE;
+    IGFX_LOG_INFO("Gen3: PRB0 ready GTT=%x HWS=%x CTL=%x IER=%x",
+                  Dev->RingGttOffset, Dev->HwsPhys.LowPart,
+                  IntelRead32(Dev, INTEL_REG_PRB0_CTL), IntelRead32(Dev, INTEL_REG_IER));
+    return STATUS_SUCCESS;
+}
+
+// Called during startup and at PASSIVE_LEVEL while VidSch has suspended submission.
+static void Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    IntelWrite32(Dev, INTEL_REG_IER, 0);
+    IntelWrite32(Dev, INTEL_REG_IMR, 0xFFFFFFFFu);
     IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
+    IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
+    Dev->RingTail = 0;
     IntelWrite32(Dev, INTEL_REG_PRB0_HEAD, 0);
     IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, 0);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
@@ -304,23 +297,38 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelWrite32(Dev, INTEL_REG_PRB0_CTL, RingCtl);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
 
-    // 5. Enable MI_USER_INTERRUPT in HWSTAM / IIR / IMR / IER
+    // Enable MI_USER_INTERRUPT in HWSTAM / IIR / IMR / IER.
     IntelWrite32(Dev, INTEL_REG_HWSTAM, 0xFFFFFFFFu);
     IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
     IntelWrite32(Dev, INTEL_REG_IMR, ~GEN3_IRQ_USER_INTERRUPT);
     IntelWrite32(Dev, INTEL_REG_IER, GEN3_IRQ_USER_INTERRUPT);
     IntelPostingRead32(Dev, INTEL_REG_IER);
 
-    Dev->RingInitialized = TRUE;
+}
 
-    IGFX_LOG_INFO("Gen3: PRB0 ringbuffer ready (GTT=0x%08X CpuVa=%p HWS_PGA=0x%08X CTL=0x%08X IER=0x%08X)",
-                  Dev->RingGttOffset,
-                  Dev->RingCpuBase,
-                  Dev->HwsPhys.LowPart,
-                  IntelRead32(Dev, INTEL_REG_PRB0_CTL),
-                  IntelRead32(Dev, INTEL_REG_IER));
-
-    return STATUS_SUCCESS;
+static NTSTATUS Gen3ResetRing(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    if (!Dev->RingInitialized) return STATUS_DEVICE_NOT_READY;
+    Dev->SubmissionStopped = TRUE;
+    IGFX_LOG_WARN("Resetting PRB0 head=%x tail=%x completed=%lu",
+                  IntelRead32(Dev, INTEL_REG_PRB0_HEAD), Dev->RingTail,
+                  Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX]);
+    // Preserve the last completed HWS value. Unpublished work has no fence.
+    Gen3ProgramRing(Dev);
+    for (ULONG retry = 0; retry < 100; ++retry)
+    {
+        if ((IntelRead32(Dev, INTEL_REG_PRB0_CTL) & GEN3_RING_VALID) &&
+            !(IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK) &&
+            !(IntelRead32(Dev, INTEL_REG_PRB0_TAIL) & GEN3_RING_TAIL_ADDR_MASK))
+        {
+            Dev->SubmissionStopped = FALSE;
+            return STATUS_SUCCESS;
+        }
+        KeStallExecutionProcessor(1);
+    }
+    IGFX_LOG_ERR("PRB0 did not restart");
+    return STATUS_IO_TIMEOUT;
 }
 
 static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo)
@@ -462,13 +470,6 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
         }
         MmFreeContiguousMemorySpecifyCache((PVOID)Dev->HwsCpuBase, PAGE_SIZE, MmNonCached);
         Dev->HwsCpuBase = NULL;
-    }
-
-    if (Dev->ApertureCpuBase != NULL)
-    {
-        MmUnmapIoSpace(Dev->ApertureCpuBase, Dev->ApertureCpuSize);
-        Dev->ApertureCpuBase = NULL;
-        Dev->ApertureCpuSize = 0;
     }
 
     if (Dev->ScratchPageMdl != NULL)
@@ -750,23 +751,54 @@ static __inline VOID Gen3RingEmit(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Dword
     Dev->RingTail = (Dev->RingTail + 4u) & GEN3_RING_MASK;
 }
 
-static NTSTATUS Gen3SubmitFence(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId)
+static NTSTATUS Gen3SubmitBlt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt)
 {
     if (!Dev->RingInitialized || (Dev->RingCpuBase == NULL) || (Dev->MmioBase == NULL))
     {
         return STATUS_DEVICE_NOT_READY;
     }
 
-    // Ensure at least 64 bytes of free space in PRB0 before emitting 6 dwords (24 bytes)
-    for (ULONG Spin = 0; Spin < 5000; ++Spin)
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&Dev->RingLock, &oldIrql);
+    if (Dev->SubmissionStopped)
     {
-        ULONG Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
-        ULONG FreeBytes = (Head - Dev->RingTail - 8u) & GEN3_RING_MASK;
-        if (FreeBytes >= 64u)
-        {
+        KeReleaseSpinLock(&Dev->RingLock, oldIrql);
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    // Pad before wrapping so no instruction straddles the end of PRB0.
+    const ULONG bytes = Gen3SubmissionBytes(Blt);
+    const ULONG pad = Gen3WrapBytes(Dev->RingTail, bytes);
+    ULONG head = 0;
+    for (ULONG spin = 0; ; ++spin)
+    {
+        head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
+        if (head < GEN3_RING_SIZE && Gen3FreeBytes(head, Dev->RingTail) >= bytes + pad)
             break;
+        if (spin == 1000)
+        {
+            Dev->SubmissionStopped = TRUE;
+            KeReleaseSpinLock(&Dev->RingLock, oldIrql);
+            IGFX_LOG_ERR("PRB0 timeout head=%x tail=%x need=%lu fence=%lu",
+                         head, Dev->RingTail, bytes + pad, FenceId);
+            return STATUS_IO_TIMEOUT;
         }
         KeStallExecutionProcessor(1);
+    }
+
+    for (ULONG i = 0; i < pad; i += 4)
+        Gen3RingEmit(Dev, GEN3_MI_NOOP);
+    if (Blt && Blt->Count)
+    {
+        for (ULONG i = 0; i < Blt->Count; ++i)
+        {
+            ULONG packet[8];
+            ULONG n = Gen3EncodeBlt(*Blt, i, Dev->VidMmApertureOffset, packet);
+            for (ULONG j = 0; j < n; ++j)
+                Gen3RingEmit(Dev, packet[j]);
+        }
+        Gen3RingEmit(Dev, GEN3_MI_FLUSH);
+        Gen3RingEmit(Dev, GEN3_MI_NOOP);
     }
 
     // Emit QWORD-aligned fence write to HWS_PGA + MI_USER_INTERRUPT
@@ -781,6 +813,7 @@ static NTSTATUS Gen3SubmitFence(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId
     KeMemoryBarrier();
     IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, Dev->RingTail & GEN3_RING_TAIL_ADDR_MASK);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_TAIL);
+    KeReleaseSpinLock(&Dev->RingLock, oldIrql);
 
     return STATUS_SUCCESS;
 }
@@ -838,9 +871,10 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3GttMapPages,
     Gen3GttUnmapPages,
     Gen3GetScanLine,
-    Gen3SubmitFence,
+    Gen3SubmitBlt,
     Gen3HandleInterrupt,
-    Gen3ReadCompletedFence
+    Gen3ReadCompletedFence,
+    Gen3ResetRing
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

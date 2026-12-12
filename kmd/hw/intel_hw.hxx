@@ -22,6 +22,7 @@ Environment:
 #define _INTEL_HW_HXX_
 
 #include "intel_regs_common.hxx"
+#include "intel_blt.hxx"
 
 #define IGFX_LOG_PREFIX "[igfxkmd] "
 
@@ -82,9 +83,10 @@ typedef struct _INTEL_HW_OPS
     NTSTATUS (*GttMapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ PMDL Mdl, _In_ ULONG MdlPageOffset, _In_ ULONG PageCount);
     NTSTATUS (*GttUnmapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ ULONG PageCount);
     ULONG    (*GetScanLine)(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
-    NTSTATUS (*SubmitFence)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId);
+    NTSTATUS (*SubmitBlt)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt);
     BOOLEAN  (*HandleInterrupt)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence);
     ULONG    (*ReadCompletedFence)(_In_ const INTEL_HW_DEVICE* Dev);
+    NTSTATUS (*ResetRing)(_Inout_ INTEL_HW_DEVICE* Dev);
 } INTEL_HW_OPS;
 
 typedef struct _INTEL_HW_DEVICE
@@ -113,8 +115,8 @@ typedef struct _INTEL_HW_DEVICE
     // VidMm-managed Aperture Segment window (above BIOS stolen memory)
     ULONG                  VidMmApertureOffset;
     ULONG                  VidMmApertureSize;
-    UCHAR*                 ApertureCpuBase; // Persistent WC mapping for Milestone 2.2 CPU Blt
-    ULONG                  ApertureCpuSize;
+    KSPIN_LOCK             RingLock;
+    BOOLEAN                SubmissionStopped;
 
     // Single zeroed 4 KB scratch page written into unmapped GTT PTEs
     PMDL                   ScratchPageMdl;
@@ -164,7 +166,7 @@ NTSTATUS IntelHwGttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
 
 ULONG IntelHwGetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
 
-NTSTATUS IntelHwSubmitFence(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId);
+NTSTATUS IntelHwSubmitBlt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt);
 
 BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence);
 

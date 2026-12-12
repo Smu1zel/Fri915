@@ -290,14 +290,14 @@ ULONG IntelHwGetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
     return Dev->Ops->GetScanLine(Dev, Pipe);
 }
 
-NTSTATUS IntelHwSubmitFence(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId)
+NTSTATUS IntelHwSubmitBlt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt)
 {
-    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SubmitFence == NULL))
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SubmitBlt == NULL))
     {
         return STATUS_NOT_SUPPORTED;
     }
 
-    return Dev->Ops->SubmitFence(Dev, FenceId);
+    return Dev->Ops->SubmitBlt(Dev, FenceId, Blt);
 }
 
 BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence)

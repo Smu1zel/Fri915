@@ -21,35 +21,12 @@ Environment:
 #include "bdd.hxx"
 #include "igfx_shared.h"
 
-#define IGFX_DMA_MAGIC      0x444D4131u // 'DMA1'
-#define IGFX_MAX_BLT_RECTS  128
-
-typedef enum _IGFX_DMA_OP
+// VidSch tracks relocations in DMA memory. The full command stays in
+// driver-resident private data so SubmitCommand needs no CPU aperture VA.
+struct IGFX_DMA_OFFSETS
 {
-    IGFX_DMA_OP_NOP = 0,
-    IGFX_DMA_OP_BLT = 1,
-    IGFX_DMA_OP_COLORFILL = 2
-} IGFX_DMA_OP;
-
-typedef struct _IGFX_DMA_HEADER
-{
-    ULONG       Magic;
-    IGFX_DMA_OP Op;
-    ULONG       SrcAllocIndex;
-    ULONG       DstAllocIndex;
-    ULONG       SrcApertureOffset;
-    ULONG       DstApertureOffset;
-    ULONG       SrcSize;
-    ULONG       DstSize;
-    ULONG       SrcPitch;
-    ULONG       DstPitch;
-    ULONG       Bpp;
-    ULONG       Color;
-    RECT        DstRect;
-    RECT        SrcRect;
-    ULONG       SubRectCount;
-    RECT        SubRects[IGFX_MAX_BLT_RECTS];
-} IGFX_DMA_HEADER;
+    ULONG Dst, Src;
+};
 
 static ULONG AlignUp(_In_ ULONG Value, _In_ ULONG Alignment)
 {
@@ -374,7 +351,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateContext(_In_ HANDLE hDevice, _Inout_ DXGKAR
     pCreateContext->hContext = Ctx;
     pCreateContext->ContextInfo.DmaBufferSize = 64 * 1024;
     pCreateContext->ContextInfo.DmaBufferSegmentSet = 1;
-    pCreateContext->ContextInfo.DmaBufferPrivateDataSize = 64;
+    pCreateContext->ContextInfo.DmaBufferPrivateDataSize = sizeof(INTEL_BLT);
     pCreateContext->ContextInfo.AllocationListSize = 64;
     pCreateContext->ContextInfo.PatchLocationListSize = 64;
 
@@ -393,100 +370,119 @@ NTSTATUS BASIC_DISPLAY_DRIVER::DestroyContext(_In_ HANDLE hContext)
     return STATUS_SUCCESS;
 }
 
-NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
+static bool DescribeBltSurface(const DXGK_ALLOCATIONLIST& entry, INTEL_BLT_SURFACE& s, ULONG limit)
+{
+    const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)entry.hDeviceSpecificAllocation;
+    if (!a || a->BitsPerPixel != 32 ||
+        (a->Format != D3DDDIFMT_X8R8G8B8 && a->Format != D3DDDIFMT_A8R8G8B8))
+        return false;
+    s.Width = a->Width;
+    s.Height = a->Height;
+    s.Size = a->Size;
+    s.Pitch = a->Pitch;
+    s.Offset = 0;
+    if (!IntelBltSurfaceValid(s, limit))
+        return false;
+    // Nonresident allocations must be resolved by Patch before submission.
+    if (!entry.SegmentId)
+    {
+        s.Offset = MAXULONG;
+        return true;
+    }
+    s.Offset = entry.PhysicalAddress.LowPart;
+    return entry.SegmentId == 1 && !entry.PhysicalAddress.HighPart && IntelBltSurfaceValid(s, limit);
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRESENT* p)
 {
     PAGED_CODE();
     UNREFERENCED_PARAMETER(hContext);
+    if (!p) return STATUS_INVALID_PARAMETER;
+    if (p->Flags.Flip) return STATUS_SUCCESS;
+    if (p->Flags.Blt == p->Flags.ColorFill || p->Flags.Rotate || p->Flags.LinearToSrgb ||
+        p->Flags.SrcColorKey || p->Flags.DstColorKey)
+        return STATUS_ILLEGAL_INSTRUCTION;
 
-    if (pPresent == NULL)
-    {
+    const UINT patches = p->Flags.Blt ? 2 : 1;
+    if (!p->pAllocationList || (p->SubRectCnt && !p->pDstSubRects) ||
+        p->MultipassOffset > p->SubRectCnt)
         return STATUS_INVALID_PARAMETER;
-    }
+    if (!p->pDmaBuffer || p->DmaSize < sizeof(IGFX_DMA_OFFSETS) ||
+        !p->pDmaBufferPrivateData || p->DmaBufferPrivateDataSize < sizeof(INTEL_BLT) ||
+        !p->pPatchLocationListOut || p->PatchLocationListOutSize < patches)
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
 
-    // For flip-only presents, no DMA commands are required; SetVidPnSourceAddress performs the flip.
-    if (pPresent->Flags.Flip)
+    INTEL_BLT* b = (INTEL_BLT*)p->pDmaBufferPrivateData;
+    RtlZeroMemory(b, sizeof(*b));
+    b->Magic = INTEL_BLT_MAGIC;
+    b->Copy = p->Flags.Blt;
+    b->Color = p->Color;
+    const ULONG limit = m_HwDevice.VidMmApertureSize;
+    const DXGK_ALLOCATIONLIST& dst = p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX];
+    if (!DescribeBltSurface(dst, b->Dst, limit))
+        return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
+    const RECT& d = p->DstRect;
+    const RECT& s = p->SrcRect;
+    if (b->Copy)
     {
-        return STATUS_SUCCESS;
+        const DXGK_ALLOCATIONLIST& src = p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX];
+        if (!DescribeBltSurface(src, b->Src, limit))
+            return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
+        if (src.hDeviceSpecificAllocation == dst.hDeviceSpecificAllocation ||
+            (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
+            (LONGLONG)s.bottom - s.top != (LONGLONG)d.bottom - d.top)
+            return STATUS_ILLEGAL_INSTRUCTION;
     }
 
-    if ((pPresent->pDmaBuffer != NULL) && (pPresent->DmaSize >= sizeof(IGFX_DMA_HEADER)))
+    const UINT first = p->MultipassOffset;
+    const UINT count = min(p->SubRectCnt - first, INTEL_BLT_MAX_RECTS);
+    for (UINT i = 0; i < count; ++i)
     {
-        IGFX_DMA_HEADER* Hdr = (IGFX_DMA_HEADER*)pPresent->pDmaBuffer;
-        RtlZeroMemory(Hdr, sizeof(*Hdr));
-        Hdr->Magic = IGFX_DMA_MAGIC;
-
-        const IGFX_ALLOCATION* DstAlloc =
-            (const IGFX_ALLOCATION*)pPresent->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].hDeviceSpecificAllocation;
-        const IGFX_ALLOCATION* SrcAlloc =
-            (const IGFX_ALLOCATION*)pPresent->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].hDeviceSpecificAllocation;
-
-        Hdr->DstAllocIndex = DXGK_PRESENT_DESTINATION_INDEX;
-        Hdr->SrcAllocIndex = DXGK_PRESENT_SOURCE_INDEX;
-        // Pre-populate addresses from pAllocationList! In WDDM, dxgkrnl skips DxgkDdiPatch
-        // whenever all referenced allocations are already resident at the same addresses.
-        Hdr->DstApertureOffset = pPresent->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].PhysicalAddress.LowPart;
-        Hdr->SrcApertureOffset = pPresent->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].PhysicalAddress.LowPart;
-        Hdr->DstSize = (DstAlloc != NULL) ? DstAlloc->Size : 0;
-        Hdr->SrcSize = (SrcAlloc != NULL) ? SrcAlloc->Size : 0;
-        Hdr->DstPitch = (DstAlloc != NULL) ? DstAlloc->Pitch : 0;
-        Hdr->SrcPitch = (SrcAlloc != NULL) ? SrcAlloc->Pitch : 0;
-        Hdr->Bpp = (DstAlloc != NULL) ? DstAlloc->BitsPerPixel : 32;
-        Hdr->DstRect = pPresent->DstRect;
-        Hdr->SrcRect = pPresent->SrcRect;
-        Hdr->Color = pPresent->Color;
-
-        if (pPresent->Flags.ColorFill)
+        const RECT& r = p->pDstSubRects[first + i];
+        if (r.left >= r.right || r.top >= r.bottom) continue;
+        if (r.left < 0 || r.top < 0 || (ULONG)r.right > b->Dst.Width ||
+            (ULONG)r.bottom > b->Dst.Height)
+            return STATUS_INVALID_PARAMETER;
+        INTEL_BLT_RECT& out = b->Rects[b->Count++];
+        out.Left = r.left;
+        out.Top = r.top;
+        out.Right = r.right;
+        out.Bottom = r.bottom;
+        if (b->Copy)
         {
-            Hdr->Op = IGFX_DMA_OP_COLORFILL;
-        }
-        else if (pPresent->Flags.Blt)
-        {
-            Hdr->Op = IGFX_DMA_OP_BLT;
-        }
-        else
-        {
-            Hdr->Op = IGFX_DMA_OP_NOP;
-        }
-
-        static ULONG s_PresentLogCount = 0;
-        if (s_PresentLogCount < 5)
-        {
-            s_PresentLogCount++;
-            IGFX_LOG_INFO("Present(#%lu): Op=%d SubRects=%u DstPitch=%lu SrcPitch=%lu",
-                          s_PresentLogCount, (int)Hdr->Op, pPresent->SubRectCnt, Hdr->DstPitch, Hdr->SrcPitch);
-        }
-
-        ULONG RectsToCopy = min(pPresent->SubRectCnt, (UINT)IGFX_MAX_BLT_RECTS);
-        Hdr->SubRectCount = RectsToCopy;
-        for (ULONG i = 0; i < RectsToCopy; ++i)
-        {
-            Hdr->SubRects[i] = pPresent->pDstSubRects[i];
-        }
-
-        pPresent->pDmaBuffer = (UCHAR*)pPresent->pDmaBuffer + sizeof(IGFX_DMA_HEADER);
-
-        // Emit patch location entries for destination and source so VidMm guarantees
-        // both allocations are resident in Segment 1 and patched in DxgkDdiPatch.
-        if ((pPresent->pPatchLocationListOut != NULL) &&
-            ((pPresent->pPatchLocationListOut + 2) <= pPresent->pPatchLocationListOut + pPresent->PatchLocationListOutSize))
-        {
-            D3DDDI_PATCHLOCATIONLIST* PatchOut = pPresent->pPatchLocationListOut;
-            RtlZeroMemory(PatchOut, sizeof(D3DDDI_PATCHLOCATIONLIST) * 2);
-
-            PatchOut[0].AllocationIndex = DXGK_PRESENT_DESTINATION_INDEX;
-            PatchOut[0].SlotId = 0;
-            PatchOut[0].PatchOffset = FIELD_OFFSET(IGFX_DMA_HEADER, DstApertureOffset);
-            PatchOut[0].SplitOffset = 0;
-
-            PatchOut[1].AllocationIndex = DXGK_PRESENT_SOURCE_INDEX;
-            PatchOut[1].SlotId = 1;
-            PatchOut[1].PatchOffset = FIELD_OFFSET(IGFX_DMA_HEADER, SrcApertureOffset);
-            PatchOut[1].SplitOffset = 0;
-
-            pPresent->pPatchLocationListOut += 2;
+            LONGLONG x = (LONGLONG)r.left + s.left - d.left;
+            LONGLONG y = (LONGLONG)r.top + s.top - d.top;
+            if (x < 0 || y < 0 || x + r.right - r.left > b->Src.Width ||
+                y + r.bottom - r.top > b->Src.Height)
+                return STATUS_INVALID_PARAMETER;
+            out.SrcX = (ULONG)x;
+            out.SrcY = (ULONG)y;
         }
     }
+    if (b->Dst.Offset != MAXULONG && b->Src.Offset != MAXULONG && !IntelBltValid(*b, limit))
+        return STATUS_INVALID_PARAMETER;
 
+    IGFX_DMA_OFFSETS* dma = (IGFX_DMA_OFFSETS*)p->pDmaBuffer;
+    dma->Dst = b->Dst.Offset;
+    dma->Src = b->Src.Offset;
+    D3DDDI_PATCHLOCATIONLIST* list = p->pPatchLocationListOut;
+    RtlZeroMemory(list, patches * sizeof(*list));
+    list[0].AllocationIndex = DXGK_PRESENT_DESTINATION_INDEX;
+    list[0].PatchOffset = FIELD_OFFSET(IGFX_DMA_OFFSETS, Dst);
+    if (b->Copy)
+    {
+        list[1].AllocationIndex = DXGK_PRESENT_SOURCE_INDEX;
+        list[1].SlotId = 1;
+        list[1].PatchOffset = FIELD_OFFSET(IGFX_DMA_OFFSETS, Src);
+    }
+    p->pPatchLocationListOut += patches;
+    p->pDmaBuffer = dma + 1;
+    p->pDmaBufferPrivateData = b + 1;
+    if (first + count < p->SubRectCnt)
+    {
+        p->MultipassOffset = first + count;
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -527,8 +523,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFF
                               pBuildPagingBuffer->MapApertureSegment.OffsetInPages,
                               pBuildPagingBuffer->MapApertureSegment.NumberOfPages);
             }
+            const auto& range = pBuildPagingBuffer->MapApertureSegment;
+            const ULONG pages = m_HwDevice.VidMmApertureSize >> PAGE_SHIFT;
+            if (range.OffsetInPages >= pages || range.NumberOfPages > pages - range.OffsetInPages)
+                return STATUS_INVALID_PARAMETER;
             ULONG ByteOffset = m_HwDevice.VidMmApertureOffset +
-                               (ULONG)(pBuildPagingBuffer->MapApertureSegment.OffsetInPages << PAGE_SHIFT);
+                               (ULONG)(range.OffsetInPages << PAGE_SHIFT);
             return IntelHwGttMapPages(&m_HwDevice,
                                       ByteOffset,
                                       pBuildPagingBuffer->MapApertureSegment.pMdl,
@@ -538,8 +538,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFF
 
         case DXGK_OPERATION_UNMAP_APERTURE_SEGMENT:
         {
+            const auto& range = pBuildPagingBuffer->UnmapApertureSegment;
+            const ULONG pages = m_HwDevice.VidMmApertureSize >> PAGE_SHIFT;
+            if (range.OffsetInPages >= pages || range.NumberOfPages > pages - range.OffsetInPages)
+                return STATUS_INVALID_PARAMETER;
             ULONG ByteOffset = m_HwDevice.VidMmApertureOffset +
-                               (ULONG)(pBuildPagingBuffer->UnmapApertureSegment.OffsetInPages << PAGE_SHIFT);
+                               (ULONG)(range.OffsetInPages << PAGE_SHIFT);
             return IntelHwGttUnmapPages(&m_HwDevice,
                                         ByteOffset,
                                         (ULONG)pBuildPagingBuffer->UnmapApertureSegment.NumberOfPages);
@@ -560,224 +564,81 @@ NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFF
 #pragma code_seg()
 // Non-paged VidSch / Display / Interrupt routines (may execute at DISPATCH_LEVEL or DIRQL)
 
-NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* pPatch)
+template<class T>
+static INTEL_BLT* PresentRecord(const T* p)
 {
-    if ((pPatch == NULL) || (pPatch->pDmaBuffer == NULL))
-    {
+    UINT start = p->DmaBufferPrivateDataSubmissionStartOffset;
+    UINT end = p->DmaBufferPrivateDataSubmissionEndOffset;
+    if (!p->pDmaBufferPrivateData || start > end || end > p->DmaBufferPrivateDataSize ||
+        end - start != sizeof(INTEL_BLT) || (start & 3))
+        return NULL;
+    return (INTEL_BLT*)((UCHAR*)p->pDmaBufferPrivateData + start);
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* p)
+{
+    if (!p) return STATUS_INVALID_PARAMETER;
+    if (p->Flags.Paging || p->Flags.NullRendering ||
+        p->DmaBufferSubmissionStartOffset == p->DmaBufferSubmissionEndOffset)
         return STATUS_SUCCESS;
-    }
 
-    if ((pPatch->DmaBufferSubmissionEndOffset - pPatch->DmaBufferSubmissionStartOffset) >= sizeof(IGFX_DMA_HEADER))
+    INTEL_BLT* b = PresentRecord(p);
+    UINT start = p->DmaBufferSubmissionStartOffset;
+    UINT end = p->DmaBufferSubmissionEndOffset;
+    if (!b || b->Magic != INTEL_BLT_MAGIC || !p->pDmaBuffer || start > end ||
+        end > p->DmaBufferSize || end - start != sizeof(IGFX_DMA_OFFSETS) ||
+        !p->pAllocationList || p->AllocationListSize <= DXGK_PRESENT_DESTINATION_INDEX)
+        return STATUS_INVALID_PARAMETER;
+
+    const DXGK_ALLOCATIONLIST& dst = p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX];
+    if (dst.SegmentId != 1 || dst.PhysicalAddress.HighPart) return STATUS_INVALID_PARAMETER;
+    b->Dst.Offset = dst.PhysicalAddress.LowPart;
+    if (b->Copy)
     {
-        IGFX_DMA_HEADER* Hdr = (IGFX_DMA_HEADER*)((UCHAR*)pPatch->pDmaBuffer + pPatch->DmaBufferSubmissionStartOffset);
-        if (Hdr->Magic == IGFX_DMA_MAGIC)
-        {
-            UINT DstSeg = 0;
-            UINT SrcSeg = 0;
-            if (Hdr->DstAllocIndex < pPatch->AllocationListSize)
-            {
-                DstSeg = pPatch->pAllocationList[Hdr->DstAllocIndex].SegmentId;
-                Hdr->DstApertureOffset = pPatch->pAllocationList[Hdr->DstAllocIndex].PhysicalAddress.LowPart;
-            }
-            if (Hdr->SrcAllocIndex < pPatch->AllocationListSize)
-            {
-                SrcSeg = pPatch->pAllocationList[Hdr->SrcAllocIndex].SegmentId;
-                Hdr->SrcApertureOffset = pPatch->pAllocationList[Hdr->SrcAllocIndex].PhysicalAddress.LowPart;
-            }
-
-            static ULONG s_PatchLogCount = 0;
-            if (s_PatchLogCount < 5)
-            {
-                s_PatchLogCount++;
-                IGFX_LOG_INFO("Patch(#%lu): Op=%d Dst(Seg=%u Off=0x%X Size=%lu) Src(Seg=%u Off=0x%X Size=%lu) Rect=(%ld,%ld-%ld,%ld)",
-                              s_PatchLogCount, (int)Hdr->Op,
-                              DstSeg, Hdr->DstApertureOffset, Hdr->DstSize,
-                              SrcSeg, Hdr->SrcApertureOffset, Hdr->SrcSize,
-                              (Hdr->SubRectCount > 0) ? Hdr->SubRects[0].left : 0,
-                              (Hdr->SubRectCount > 0) ? Hdr->SubRects[0].top : 0,
-                              (Hdr->SubRectCount > 0) ? Hdr->SubRects[0].right : 0,
-                              (Hdr->SubRectCount > 0) ? Hdr->SubRects[0].bottom : 0);
-            }
-        }
+        const DXGK_ALLOCATIONLIST& src = p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX];
+        if (src.SegmentId != 1 || src.PhysicalAddress.HighPart) return STATUS_INVALID_PARAMETER;
+        b->Src.Offset = src.PhysicalAddress.LowPart;
     }
-
+    if (!IntelBltValid(*b, m_HwDevice.VidMmApertureSize)) return STATUS_INVALID_PARAMETER;
+    IGFX_DMA_OFFSETS* dma = (IGFX_DMA_OFFSETS*)((UCHAR*)p->pDmaBuffer + start);
+    dma->Dst = b->Dst.Offset;
+    dma->Src = b->Src.Offset;
     return STATUS_SUCCESS;
 }
 
-typedef struct _IGFX_SYNC_FENCE_CTX
+NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p)
 {
-    BASIC_DISPLAY_DRIVER* Driver;
-    UINT                  NodeOrdinal;
-    UINT                  FenceId;
-} IGFX_SYNC_FENCE_CTX;
-
-static BOOLEAN SyncNotifyDmaCompleted(_In_ PVOID Context)
-{
-    IGFX_SYNC_FENCE_CTX* Ctx = (IGFX_SYNC_FENCE_CTX*)Context;
-    DXGKARGCB_NOTIFY_INTERRUPT_DATA NotifyData;
-    RtlZeroMemory(&NotifyData, sizeof(NotifyData));
-    NotifyData.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
-    NotifyData.DmaCompleted.SubmissionFenceId = Ctx->FenceId;
-    NotifyData.DmaCompleted.NodeOrdinal = Ctx->NodeOrdinal;
-
-    Ctx->Driver->GetDxgkInterface()->DxgkCbNotifyInterrupt(
-        Ctx->Driver->GetDxgkInterface()->DeviceHandle,
-        &NotifyData);
-
-    Ctx->Driver->GetDxgkInterface()->DxgkCbQueueDpc(
-        Ctx->Driver->GetDxgkInterface()->DeviceHandle);
-
-    return TRUE;
-}
-
-static VOID ExecuteCpuPresentDma(_In_ const INTEL_HW_DEVICE* Dev, _In_ const IGFX_DMA_HEADER* Hdr)
-{
-    if ((Dev->ApertureCpuBase == NULL) || (Hdr->DstPitch == 0) || (Hdr->Bpp == 0))
+    if (!p) return STATUS_INVALID_PARAMETER;
+    const INTEL_BLT* b = NULL;
+    if (!p->Flags.Paging && !p->Flags.NullRendering && !p->Flags.Flip &&
+        p->DmaBufferSubmissionEndOffset != p->DmaBufferSubmissionStartOffset)
     {
-        return;
-    }
-
-    ULONG BytesPerPixel = Hdr->Bpp / 8;
-    if ((BytesPerPixel == 0) || (Hdr->DstApertureOffset >= Dev->ApertureCpuSize))
-    {
-        return;
-    }
-
-    UCHAR* DstBase = Dev->ApertureCpuBase + Hdr->DstApertureOffset;
-    ULONG  DstMaxBytes = min(Hdr->DstSize, Dev->ApertureCpuSize - Hdr->DstApertureOffset);
-
-    if (Hdr->Op == IGFX_DMA_OP_COLORFILL)
-    {
-        for (ULONG r = 0; r < Hdr->SubRectCount; ++r)
+        b = PresentRecord(p);
+        if (!b || !IntelBltValid(*b, m_HwDevice.VidMmApertureSize) ||
+            p->DmaBufferSubmissionEndOffset < p->DmaBufferSubmissionStartOffset ||
+            p->DmaBufferSubmissionEndOffset > p->DmaBufferSize ||
+            p->DmaBufferSubmissionEndOffset - p->DmaBufferSubmissionStartOffset != sizeof(IGFX_DMA_OFFSETS))
         {
-            const RECT* Rc = &Hdr->SubRects[r];
-            if ((Rc->right <= Rc->left) || (Rc->bottom <= Rc->top) || (Rc->left < 0) || (Rc->top < 0))
-            {
-                continue;
-            }
-
-            ULONG WidthPx = (ULONG)(Rc->right - Rc->left);
-            for (LONG y = Rc->top; y < Rc->bottom; ++y)
-            {
-                ULONG RowOff = (ULONG)y * Hdr->DstPitch + (ULONG)Rc->left * BytesPerPixel;
-                if ((RowOff + WidthPx * BytesPerPixel) > DstMaxBytes)
-                {
-                    break;
-                }
-                if (BytesPerPixel == 4)
-                {
-                    ULONG* Row = (ULONG*)(DstBase + RowOff);
-                    for (ULONG x = 0; x < WidthPx; ++x)
-                    {
-                        Row[x] = Hdr->Color;
-                    }
-                }
-                else
-                {
-                    RtlFillMemory(DstBase + RowOff, WidthPx * BytesPerPixel, (UCHAR)(Hdr->Color & 0xFF));
-                }
-            }
+            IGFX_LOG_ERR("Invalid Present submission fence=%u private=%u..%u",
+                         p->SubmissionFenceId, p->DmaBufferPrivateDataSubmissionStartOffset,
+                         p->DmaBufferPrivateDataSubmissionEndOffset);
+            KIRQL irql;
+            KeAcquireSpinLock(&m_HwDevice.RingLock, &irql);
+            m_HwDevice.SubmissionStopped = TRUE;
+            KeReleaseSpinLock(&m_HwDevice.RingLock, irql);
+            return STATUS_SUCCESS;
         }
+        static ULONG logged = 0;
+        if (logged++ < 8)
+            IGFX_LOG_INFO("PRB0 BLT copy=%lu rects=%lu dma=%x dst=%x src=%x fence=%u",
+                          b->Copy, b->Count, p->DmaBufferPhysicalAddress.LowPart,
+                          b->Dst.Offset, b->Src.Offset, p->SubmissionFenceId);
     }
-    else if ((Hdr->Op == IGFX_DMA_OP_BLT) && (Hdr->SrcPitch != 0) && (Hdr->SrcApertureOffset < Dev->ApertureCpuSize))
-    {
-        const UCHAR* SrcBase = Dev->ApertureCpuBase + Hdr->SrcApertureOffset;
-        ULONG SrcMaxBytes = min(Hdr->SrcSize, Dev->ApertureCpuSize - Hdr->SrcApertureOffset);
-        LONG DeltaX = Hdr->SrcRect.left - Hdr->DstRect.left;
-        LONG DeltaY = Hdr->SrcRect.top - Hdr->DstRect.top;
-
-        for (ULONG r = 0; r < Hdr->SubRectCount; ++r)
-        {
-            const RECT* Rc = &Hdr->SubRects[r];
-            if ((Rc->right <= Rc->left) || (Rc->bottom <= Rc->top) || (Rc->left < 0) || (Rc->top < 0))
-            {
-                continue;
-            }
-
-            ULONG CopyBytes = (ULONG)(Rc->right - Rc->left) * BytesPerPixel;
-            for (LONG y = Rc->top; y < Rc->bottom; ++y)
-            {
-                LONG SrcY = y + DeltaY;
-                LONG SrcX = Rc->left + DeltaX;
-                if ((SrcY < 0) || (SrcX < 0))
-                {
-                    continue;
-                }
-
-                ULONG DstOff = (ULONG)y * Hdr->DstPitch + (ULONG)Rc->left * BytesPerPixel;
-                ULONG SrcOff = (ULONG)SrcY * Hdr->SrcPitch + (ULONG)SrcX * BytesPerPixel;
-                if (((DstOff + CopyBytes) > DstMaxBytes) || ((SrcOff + CopyBytes) > SrcMaxBytes))
-                {
-                    continue;
-                }
-
-                RtlCopyMemory(DstBase + DstOff, SrcBase + SrcOff, CopyBytes);
-            }
-        }
-    }
-}
-
-NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* pSubmitCommand)
-{
-    if (pSubmitCommand == NULL)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    // Milestone 2.2: Execute any CPU Present Blt/ColorFill packet from the persistently
-    // mapped aperture window before completing the fence.
-    if (!pSubmitCommand->Flags.Paging &&
-        (m_HwDevice.ApertureCpuBase != NULL) &&
-        (pSubmitCommand->DmaBufferSubmissionEndOffset > pSubmitCommand->DmaBufferSubmissionStartOffset) &&
-        ((pSubmitCommand->DmaBufferSubmissionEndOffset - pSubmitCommand->DmaBufferSubmissionStartOffset) >= sizeof(IGFX_DMA_HEADER)))
-    {
-        ULONG DmaOff = pSubmitCommand->DmaBufferPhysicalAddress.LowPart + pSubmitCommand->DmaBufferSubmissionStartOffset;
-        if ((DmaOff + sizeof(IGFX_DMA_HEADER)) <= m_HwDevice.ApertureCpuSize)
-        {
-            const IGFX_DMA_HEADER* Hdr = (const IGFX_DMA_HEADER*)(m_HwDevice.ApertureCpuBase + DmaOff);
-            if (Hdr->Magic == IGFX_DMA_MAGIC)
-            {
-                static ULONG s_SubLogCount = 0;
-                if (s_SubLogCount < 5)
-                {
-                    s_SubLogCount++;
-                    IGFX_LOG_INFO("SubmitCommand(#%lu): DmaOff=0x%X Op=%d DstOff=0x%X SrcOff=0x%X",
-                                  s_SubLogCount, DmaOff, (int)Hdr->Op, Hdr->DstApertureOffset, Hdr->SrcApertureOffset);
-                }
-                ExecuteCpuPresentDma(&m_HwDevice, Hdr);
-            }
-        }
-    }
-
-    // Milestone 2.3a: Submit a real GPU fence packet (MI_STORE_DWORD_INDEX + MI_USER_INTERRUPT)
-    // to PRB0 so the GMA 900 command streamer executes it and raises a PCI IRQ on completion.
-    NTSTATUS Status = IntelHwSubmitFence(&m_HwDevice, pSubmitCommand->SubmissionFenceId);
-    if (NT_SUCCESS(Status))
-    {
-        return STATUS_SUCCESS;
-    }
-
-    // Fallback if ringbuffer is not initialized
-    m_LastCompletedFence = pSubmitCommand->SubmissionFenceId;
-
-    IGFX_SYNC_FENCE_CTX SyncCtx;
-    SyncCtx.Driver = this;
-    SyncCtx.NodeOrdinal = 0;
-    SyncCtx.FenceId = pSubmitCommand->SubmissionFenceId;
-
-    BOOLEAN SyncRet = FALSE;
-    Status = m_DxgkInterface.DxgkCbSynchronizeExecution(
-        m_DxgkInterface.DeviceHandle,
-        SyncNotifyDmaCompleted,
-        &SyncCtx,
-        0,
-        &SyncRet);
-
-    if (!NT_SUCCESS(Status))
-    {
-        SyncNotifyDmaCompleted(&SyncCtx);
-    }
-
+    // A failing DDI return bugchecks VidSch. Leave a stalled queue outstanding
+    // for watchdog recovery, never synthesize completion or bypass older work.
+    NTSTATUS status = IntelHwSubmitBlt(&m_HwDevice, p->SubmissionFenceId, b);
+    if (!NT_SUCCESS(status) && status != STATUS_DEVICE_NOT_READY)
+        IGFX_LOG_ERR("PRB0 stopped at fence %u status=%x", p->SubmissionFenceId, status);
     return STATUS_SUCCESS;
 }
 
@@ -807,7 +668,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryCurrentFence(_Inout_ DXGKARG_QUERYCURRENTFEN
 
 NTSTATUS BASIC_DISPLAY_DRIVER::ResetFromTimeout(VOID)
 {
-    return STATUS_SUCCESS;
+    if (!m_HwDevice.Ops || !m_HwDevice.Ops->ResetRing) return STATUS_DEVICE_NOT_READY;
+    return m_HwDevice.Ops->ResetRing(&m_HwDevice);
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::RestartFromTimeout(VOID)
