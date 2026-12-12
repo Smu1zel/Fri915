@@ -22,6 +22,12 @@ Environment:
 #include "gen3_hw.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_blt.hxx"
+#if DBG
+#include "gen3_smoke.hxx"
+#define GEN3_BACKING_SIZE (GEN3_RING_SIZE + PAGE_SIZE + sizeof(IGFX_SMOKE::Pixels))
+#else
+#define GEN3_BACKING_SIZE GEN3_RING_SIZE
+#endif
 
 #pragma code_seg("PAGE")
 
@@ -236,7 +242,7 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->RingMdl = MmAllocatePagesForMdlEx(LowAddr,
                                            HighAddr,
                                            SkipBytes,
-                                           GEN3_RING_SIZE,
+                                           GEN3_BACKING_SIZE,
                                            MmWriteCombined,
                                            MM_ALLOCATE_FULLY_REQUIRED);
     if (Dev->RingMdl == NULL)
@@ -249,7 +255,7 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->RingSize = GEN3_RING_SIZE;
 
     ULONG RingStartPage = Dev->RingGttOffset >> PAGE_SHIFT;
-    ULONG RingNumPages  = Dev->RingSize >> PAGE_SHIFT;
+    ULONG RingNumPages  = GEN3_BACKING_SIZE >> PAGE_SHIFT;
     PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Dev->RingMdl);
     for (ULONG i = 0; i < RingNumPages; ++i)
     {
@@ -261,13 +267,21 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     // 3. Map ringbuffer through GMADR aperture as WriteCombined
     PHYSICAL_ADDRESS RingAperturePhys;
     RingAperturePhys.QuadPart = Dev->AperturePhys.QuadPart + Dev->RingGttOffset;
-    Dev->RingCpuBase = (volatile ULONG*)MmMapIoSpace(RingAperturePhys, Dev->RingSize, MmWriteCombined);
+    Dev->RingCpuBase = (volatile ULONG*)MmMapIoSpace(RingAperturePhys, GEN3_BACKING_SIZE, MmWriteCombined);
     if (Dev->RingCpuBase == NULL)
     {
         IGFX_LOG_ERR("Gen3InitRingBuffer: MmMapIoSpace failed for ringbuffer");
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    RtlZeroMemory((PVOID)Dev->RingCpuBase, Dev->RingSize);
+    RtlZeroMemory((PVOID)Dev->RingCpuBase, GEN3_BACKING_SIZE);
+#if DBG
+    Dev->SmokeBusy = 0;
+    Dev->SmokeSequence = 0;
+    volatile ULONG* batches = Dev->RingCpuBase + GEN3_RING_SIZE / sizeof(ULONG);
+    Gen3BuildSmoke(batches, false);
+    Gen3BuildSmoke(batches + GEN3_SMOKE_STRIDE / sizeof(ULONG), true);
+    KeMemoryBarrier();
+#endif
 
     Gen3ProgramRing(Dev);
     Dev->RingInitialized = TRUE;
@@ -440,7 +454,7 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 
     if (Dev->RingCpuBase != NULL)
     {
-        MmUnmapIoSpace((PVOID)Dev->RingCpuBase, Dev->RingSize);
+        MmUnmapIoSpace((PVOID)Dev->RingCpuBase, GEN3_BACKING_SIZE);
         Dev->RingCpuBase = NULL;
     }
 
@@ -449,7 +463,7 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
         if (Dev->GttBase != NULL)
         {
             ULONG RingStartPage = Dev->RingGttOffset >> PAGE_SHIFT;
-            ULONG RingNumPages  = Dev->RingSize >> PAGE_SHIFT;
+            ULONG RingNumPages  = GEN3_BACKING_SIZE >> PAGE_SHIFT;
             for (ULONG i = 0; i < RingNumPages; ++i)
             {
                 WRITE_REGISTER_ULONG(&Dev->GttBase[RingStartPage + i], Dev->ScratchPagePte);
@@ -751,7 +765,8 @@ static __inline VOID Gen3RingEmit(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Dword
     Dev->RingTail = (Dev->RingTail + 4u) & GEN3_RING_MASK;
 }
 
-static NTSTATUS Gen3SubmitBlt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt)
+static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTEL_BLT* Blt,
+                                  ULONG smokeBatch)
 {
     if (!Dev->RingInitialized || (Dev->RingCpuBase == NULL) || (Dev->MmioBase == NULL))
     {
@@ -767,7 +782,7 @@ static NTSTATUS Gen3SubmitBlt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, 
     }
 
     // Pad before wrapping so no instruction straddles the end of PRB0.
-    const ULONG bytes = Gen3SubmissionBytes(Blt);
+    const ULONG bytes = smokeBatch ? 32u : Gen3SubmissionBytes(Blt);
     const ULONG pad = Gen3WrapBytes(Dev->RingTail, bytes);
     ULONG head = 0;
     for (ULONG spin = 0; ; ++spin)
@@ -788,26 +803,43 @@ static NTSTATUS Gen3SubmitBlt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, 
 
     for (ULONG i = 0; i < pad; i += 4)
         Gen3RingEmit(Dev, GEN3_MI_NOOP);
-    if (Blt && Blt->Count)
+#if DBG
+    if (smokeBatch)
     {
-        for (ULONG i = 0; i < Blt->Count; ++i)
-        {
-            ULONG packet[8];
-            ULONG n = Gen3EncodeBlt(*Blt, i, Dev->VidMmApertureOffset, packet);
-            for (ULONG j = 0; j < n; ++j)
-                Gen3RingEmit(Dev, packet[j]);
-        }
+        // Four QWORDs, private status slot. Never signal a VidSch completion.
+        Gen3RingEmit(Dev, GEN3_SMOKE_START);
+        Gen3RingEmit(Dev, smokeBatch | 1u); // Gen3 non-secure batch
         Gen3RingEmit(Dev, GEN3_MI_FLUSH);
         Gen3RingEmit(Dev, GEN3_MI_NOOP);
+        Gen3RingEmit(Dev, GEN3_MI_STORE_DWORD_INDEX);
+        Gen3RingEmit(Dev, GEN3_SMOKE_HWS << GEN3_MI_STORE_DWORD_INDEX_SHIFT);
+        Gen3RingEmit(Dev, FenceId);
+        Gen3RingEmit(Dev, GEN3_MI_NOOP);
     }
+    else
+#endif
+    {
+        if (Blt && Blt->Count)
+        {
+            for (ULONG i = 0; i < Blt->Count; ++i)
+            {
+                ULONG packet[8];
+                ULONG n = Gen3EncodeBlt(*Blt, i, Dev->VidMmApertureOffset, packet);
+                for (ULONG j = 0; j < n; ++j)
+                    Gen3RingEmit(Dev, packet[j]);
+            }
+            Gen3RingEmit(Dev, GEN3_MI_FLUSH);
+            Gen3RingEmit(Dev, GEN3_MI_NOOP);
+        }
 
-    // Emit QWORD-aligned fence write to HWS_PGA + MI_USER_INTERRUPT
-    Gen3RingEmit(Dev, GEN3_MI_STORE_DWORD_INDEX);
-    Gen3RingEmit(Dev, GEN3_HWS_FENCE_INDEX << GEN3_MI_STORE_DWORD_INDEX_SHIFT);
-    Gen3RingEmit(Dev, FenceId);
-    Gen3RingEmit(Dev, GEN3_MI_NOOP);
-    Gen3RingEmit(Dev, GEN3_MI_USER_INTERRUPT);
-    Gen3RingEmit(Dev, GEN3_MI_NOOP);
+        // Emit QWORD-aligned fence write to HWS_PGA + MI_USER_INTERRUPT
+        Gen3RingEmit(Dev, GEN3_MI_STORE_DWORD_INDEX);
+        Gen3RingEmit(Dev, GEN3_HWS_FENCE_INDEX << GEN3_MI_STORE_DWORD_INDEX_SHIFT);
+        Gen3RingEmit(Dev, FenceId);
+        Gen3RingEmit(Dev, GEN3_MI_NOOP);
+        Gen3RingEmit(Dev, GEN3_MI_USER_INTERRUPT);
+        Gen3RingEmit(Dev, GEN3_MI_NOOP);
+    }
 
     // Flush WriteCombined ringbuffer writes before advancing PRB0_TAIL
     KeMemoryBarrier();
@@ -817,6 +849,49 @@ static NTSTATUS Gen3SubmitBlt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, 
 
     return STATUS_SUCCESS;
 }
+
+static NTSTATUS Gen3SubmitBlt(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTEL_BLT* Blt)
+{
+    return Gen3SubmitPacket(Dev, FenceId, Blt, 0);
+}
+
+#if DBG
+static NTSTATUS Gen3Smoke(INTEL_HW_DEVICE* Dev, ULONG op, UINT32* pixels, UINT32* completed)
+{
+    if (!Dev->RingInitialized || !Dev->HwsCpuBase || Dev->DeviceId != PCI_DEVICE_ID_INTEL_915G)
+        return STATUS_NOT_SUPPORTED;
+    if (InterlockedCompareExchange(&Dev->SmokeBusy, 1, 0)) return STATUS_DEVICE_BUSY;
+
+    const ULONG batch = GEN3_SMOKE_BATCH + (op == IGFX_SMOKE_TRIANGLE ? GEN3_SMOKE_STRIDE : 0);
+    ULONG token = ++Dev->SmokeSequence;
+    if (!token) token = ++Dev->SmokeSequence;
+    IGFX_LOG_INFO("Smoke op=%lu batch=%x target=%x token=%lu", op, batch, GEN3_SMOKE_TARGET, token);
+    NTSTATUS status = Gen3SubmitPacket(Dev, token, NULL, batch);
+    if (NT_SUCCESS(status))
+    {
+        status = STATUS_IO_TIMEOUT;
+        // The escape runs at PASSIVE_LEVEL. Never hold RingLock while waiting.
+        for (ULONG retry = 0; retry < 100; ++retry)
+        {
+            if (Dev->HwsCpuBase[GEN3_SMOKE_HWS] == token)
+            {
+                KeMemoryBarrier();
+                volatile ULONG* target = Dev->RingCpuBase + (GEN3_RING_SIZE + PAGE_SIZE) / sizeof(ULONG);
+                for (ULONG i = 0; i < IGFX_SMOKE_SIDE * IGFX_SMOKE_SIDE; ++i)
+                    pixels[i] = target[i];
+                *completed = token;
+                status = STATUS_SUCCESS;
+                break;
+            }
+            Gen3SleepMs(1);
+        }
+    }
+    IGFX_LOG_INFO("Smoke token=%lu status=%x head=%x tail=%x", token, status,
+                  IntelRead32(Dev, INTEL_REG_PRB0_HEAD), IntelRead32(Dev, INTEL_REG_PRB0_TAIL));
+    InterlockedExchange(&Dev->SmokeBusy, 0);
+    return status;
+}
+#endif
 
 static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence)
 {
@@ -874,6 +949,9 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3SubmitBlt,
     Gen3HandleInterrupt,
     Gen3ReadCompletedFence,
+#if DBG
+    Gen3Smoke,
+#endif
     Gen3ResetRing
 };
 

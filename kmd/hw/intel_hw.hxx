@@ -86,6 +86,9 @@ typedef struct _INTEL_HW_OPS
     NTSTATUS (*SubmitBlt)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt);
     BOOLEAN  (*HandleInterrupt)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence);
     ULONG    (*ReadCompletedFence)(_In_ const INTEL_HW_DEVICE* Dev);
+#if DBG
+    NTSTATUS (*Smoke)(INTEL_HW_DEVICE* Dev, ULONG Operation, UINT32* Pixels, UINT32* Completed);
+#endif
     NTSTATUS (*ResetRing)(_Inout_ INTEL_HW_DEVICE* Dev);
 } INTEL_HW_OPS;
 
@@ -128,6 +131,10 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  RingGttOffset;
     ULONG                  RingSize;
     ULONG                  RingTail;
+#if DBG
+    volatile LONG          SmokeBusy;
+    ULONG                  SmokeSequence;
+#endif
     volatile ULONG*        RingCpuBase;
     PHYSICAL_ADDRESS       HwsPhys;
     volatile ULONG*        HwsCpuBase;

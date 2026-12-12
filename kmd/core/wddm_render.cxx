@@ -497,8 +497,23 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
 NTSTATUS BASIC_DISPLAY_DRIVER::Escape(_In_ CONST DXGKARG_ESCAPE* pEscape)
 {
     PAGED_CODE();
+#if DBG
+    if (!pEscape || !pEscape->Flags.HardwareAccess || !pEscape->pPrivateDriverData ||
+        pEscape->PrivateDriverDataSize != sizeof(IGFX_SMOKE) ||
+        KeGetCurrentIrql() != PASSIVE_LEVEL || !m_HwDevice.Initialized ||
+        !m_HwDevice.Ops || !m_HwDevice.Ops->Smoke)
+        return STATUS_NOT_SUPPORTED;
+    IGFX_SMOKE* request = (IGFX_SMOKE*)pEscape->pPrivateDriverData;
+    const ULONG op = request->Operation;
+    if (request->Magic != IGFX_SMOKE_MAGIC ||
+        (op != IGFX_SMOKE_FILL && op != IGFX_SMOKE_TRIANGLE))
+        return STATUS_INVALID_PARAMETER;
+    request->Completed = 0;
+    return m_HwDevice.Ops->Smoke(&m_HwDevice, op, request->Pixels, &request->Completed);
+#else
     UNREFERENCED_PARAMETER(pEscape);
     return STATUS_NOT_SUPPORTED;
+#endif
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer)
