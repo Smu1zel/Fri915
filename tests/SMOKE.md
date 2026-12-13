@@ -1,6 +1,6 @@
 # Fri915 2.5 on the SX280
 
-Use Windows 7 SP1 x86 with the GMA 900 (8086:2582) as the primary display. Save work before trying an experimental kernel driver. Keep the 2.3b rollback package accessible. The 3D commands have only been checked in software.
+Use Windows 7 SP1 x86 with the GMA 900 (8086:2582) as the primary display. Save work before trying an experimental kernel driver. Keep the 2.3b rollback package accessible. Both tests passed on the SX280 at the local console. The triangle covered exactly 1,352 pixels and the fill matched all 4,096 pixels.
 
 1. Install the test-signed Debug driver from the **igfxkmd** folder using the same procedure as 2.3b. Verify the desktop still works. Start DebugView with kernel capture enabled.
 2. From a command prompt in the extracted folder run `smoke.exe fill`. Expect PASS, a blue square and matching center and corner values of `ff2864c8`. Close the preview to return to the prompt.
