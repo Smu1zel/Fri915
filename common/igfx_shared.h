@@ -42,6 +42,18 @@ typedef struct _IGFX_RENDER_COMMAND
     UINT32 TargetIndex;
 } IGFX_RENDER_COMMAND;
 
+// V2 carries one complete linear fill or one inline triangle. No batch chaining.
+#define IGFX_BATCH_VERSION 2u
+#define IGFX_BATCH_MAX_WORDS 65u
+#define IGFX_BATCH_RENDER 1u
+#define IGFX_BATCH_FILL 4u
+typedef struct _IGFX_BATCH_COMMAND
+{
+    UINT32 Magic, Version, TargetIndex, Usage;
+    UINT32 Count, RelocWord;
+    UINT32 Words[IGFX_BATCH_MAX_WORDS];
+} IGFX_BATCH_COMMAND;
+
 typedef struct _IGFX_SMOKE
 {
     UINT32 Magic;

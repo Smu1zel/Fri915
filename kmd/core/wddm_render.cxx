@@ -512,22 +512,24 @@ static bool PrepareRenderTarget(INTEL_BLT* b, const DXGK_ALLOCATIONLIST& entry, 
 NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_RENDER* p)
 {
     PAGED_CODE();
-    if (!hContext || !p || !p->pCommand || p->CommandLength != sizeof(IGFX_RENDER_COMMAND) ||
+    if (!hContext || !p || !p->pCommand ||
+        (p->CommandLength != sizeof(IGFX_RENDER_COMMAND) && p->CommandLength != sizeof(IGFX_BATCH_COMMAND)) ||
         p->MultipassOffset || !p->pAllocationList || p->AllocationListSize != 2 ||
         p->PatchLocationListInSize || m_HwDevice.DeviceId != PCI_DEVICE_ID_INTEL_915G)
         return STATUS_INVALID_PARAMETER;
-    // Snapshot the user command once. No user-supplied address or GPU opcode
-    // is ever retained, and the output relocation is generated here.
-    IGFX_RENDER_COMMAND cmd;
+    // Validate a single kernel copy, then retain only that copy in private data.
+    union { IGFX_RENDER_COMMAND v1; IGFX_BATCH_COMMAND v2; } cmd;
+    const bool batch = p->CommandLength == sizeof(cmd.v2);
     __try
     {
-        RtlCopyMemory(&cmd, p->pCommand, sizeof(cmd));
+        RtlCopyMemory(&cmd, p->pCommand, p->CommandLength);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         return STATUS_INVALID_PARAMETER;
     }
-    if (!IntelRenderCommandValid(cmd) || p->pAllocationList[0].hDeviceSpecificAllocation)
+    if (p->pAllocationList[0].hDeviceSpecificAllocation ||
+        !(batch ? IntelBatchValid(cmd.v2) : IntelRenderCommandValid(cmd.v1)))
         return STATUS_INVALID_PARAMETER;
     if (!p->pDmaBuffer || p->DmaSize < sizeof(IGFX_DMA_OFFSETS) ||
         !p->pDmaBufferPrivateData || p->DmaBufferPrivateDataSize < sizeof(INTEL_BLT) ||
@@ -537,7 +539,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
     INTEL_BLT* b = (INTEL_BLT*)p->pDmaBufferPrivateData;
     RtlZeroMemory(b, sizeof(*b));
     b->Magic = INTEL_BLT_MAGIC;
-    b->RenderOp = cmd.Operation;
+    b->RenderOp = batch ? INTEL_RENDER_BATCH : cmd.v1.Operation;
+    if (batch) b->Batch = cmd.v2;
     if (!PrepareRenderTarget(b, p->pAllocationList[IGFX_RENDER_SLOT], m_HwDevice.VidMmApertureSize))
         return STATUS_INVALID_PARAMETER;
     IGFX_DMA_OFFSETS* dma = (IGFX_DMA_OFFSETS*)p->pDmaBuffer;
@@ -551,7 +554,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
     p->pPatchLocationListOut = patch + 1;
     p->pDmaBuffer = dma + 1;
     p->pDmaBufferPrivateData = b + 1;
-    IGFX_LOG_INFO("Render op=%lu initial segment offset=%x", b->RenderOp, b->Dst.Offset);
+    if (batch)
+        IGFX_LOG_INFO("Render v2 words=%u reloc=%u initial offset=%x",
+                      b->Batch.Count, b->Batch.RelocWord, b->Dst.Offset);
+    else
+        IGFX_LOG_INFO("Render op=%lu initial segment offset=%x", b->RenderOp, b->Dst.Offset);
     return STATUS_SUCCESS;
 }
 

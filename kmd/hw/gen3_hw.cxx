@@ -22,6 +22,7 @@ Environment:
 #include "gen3_hw.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_blt.hxx"
+#include "intel_render.hxx"
 #include "gen3_smoke.hxx"
 #if DBG
 #define GEN3_BACKING_SIZE (GEN3_RING_SIZE + PAGE_SIZE + sizeof(IGFX_SMOKE::Pixels))
@@ -786,8 +787,16 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
     ULONG count = 0;
     if (Blt && Blt->RenderOp)
     {
-        count = Gen3BuildDraw(draw, Blt->RenderOp == IGFX_SMOKE_TRIANGLE,
-                              Dev->VidMmApertureOffset + Blt->Dst.Offset);
+        const ULONG target = Dev->VidMmApertureOffset + Blt->Dst.Offset;
+        if (Blt->RenderOp == INTEL_RENDER_BATCH)
+        {
+            static_assert(sizeof(draw) >= (IGFX_BATCH_MAX_WORDS + 1) * sizeof(ULONG), "Draw storage");
+            count = Blt->Batch.Count;
+            RtlCopyMemory(draw, Blt->Batch.Words, count * sizeof(ULONG));
+            draw[Blt->Batch.RelocWord] = target;
+        }
+        else
+            count = Gen3BuildDraw(draw, Blt->RenderOp == IGFX_SMOKE_TRIANGLE, target);
         if (count & 1) draw[count++] = GEN3_MI_NOOP;
     }
     // For a scheduled draw reserve the exact stream, MI_FLUSH pair and six fence words.

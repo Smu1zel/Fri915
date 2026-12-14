@@ -1,5 +1,6 @@
 // MS-PL. Driver-private submission record. All offsets are Segment 1 relative.
 #pragma once
+#include "../../common/igfx_shared.h"
 
 #define INTEL_BLT_MAGIC 0x314C5442u
 #define INTEL_BLT_MAX_RECTS 128u
@@ -19,7 +20,10 @@ struct INTEL_BLT
     ULONG Magic, Copy, Color, Count;
     ULONG RenderOp; // Zero for Present. Otherwise a validated scheduled probe.
     INTEL_BLT_SURFACE Dst, Src;
-    INTEL_BLT_RECT Rects[INTEL_BLT_MAX_RECTS];
+    union {
+        INTEL_BLT_RECT Rects[INTEL_BLT_MAX_RECTS];
+        IGFX_BATCH_COMMAND Batch;
+    };
 };
 
 inline bool IntelBltSurfaceValid(const INTEL_BLT_SURFACE& s, ULONG limit)

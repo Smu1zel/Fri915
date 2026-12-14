@@ -7,8 +7,65 @@ typedef unsigned int UINT32;
 #include "../kmd/hw/intel_render.hxx"
 #include "../kmd/hw/gen3_smoke.hxx"
 
-int main()
+// Consume the text output of mesa-fri915's offline Gallium capture.
+static void checkCapture(const char* path)
 {
+    FILE* input = NULL;
+    assert(fopen_s(&input, path, "r") == 0 && input);
+    char line[256];
+    unsigned packets = 0;
+    while (fgets(line, sizeof(line), input))
+    {
+        IGFX_BATCH_COMMAND cmd = {};
+        unsigned bo;
+        if (sscanf_s(line, "capture bo=%u words=%u reloc=%u usage=%u",
+                     &bo, &cmd.Count, &cmd.RelocWord, &cmd.Usage) != 4) continue;
+        cmd.Magic = IGFX_RENDER_MAGIC;
+        cmd.Version = IGFX_BATCH_VERSION;
+        cmd.TargetIndex = IGFX_RENDER_SLOT;
+        assert(bo && cmd.Count <= IGFX_BATCH_MAX_WORDS);
+        for (UINT32 i = 0; i < cmd.Count; ++i)
+            assert(fscanf_s(input, "%x", &cmd.Words[i]) == 1);
+        assert(IntelBatchValid(cmd));
+        assert(cmd.Usage == (packets ? IGFX_BATCH_RENDER : IGFX_BATCH_FILL));
+        INTEL_BLT b = {};
+        b.Magic = INTEL_BLT_MAGIC;
+        b.RenderOp = INTEL_RENDER_BATCH;
+        b.Batch = cmd;
+        b.Dst = {0, IGFX_RENDER_BYTES, 256, 64, 64};
+        assert(IntelRenderRelocate(b, 1, 0, 0x4000000, 247u << 20));
+        assert(IntelSubmissionValid(b, 247u << 20));
+        b.Batch.Words[cmd.RelocWord] = 0x800000;
+        assert(!IntelSubmissionValid(b, 247u << 20));
+        for (unsigned i = 0; i < cmd.Count; ++i)
+        {
+            // Only packed colors may accept arbitrary DWORDs.
+            if (cmd.Count == 6 ? i == 5 : (i >= 56 && i % 4 == 0)) continue;
+            IGFX_BATCH_COMMAND bad = cmd;
+            bad.Words[i] ^= 0x80000000u;
+            assert(!IntelBatchValid(bad));
+        }
+        if (cmd.Count == 65)
+        {
+            cmd.Words[53] = 0x7fc00000;
+            assert(!IntelBatchValid(cmd));
+            cmd.Words[53] = 0x42800001;
+            assert(!IntelBatchValid(cmd));
+        }
+        b.Batch = cmd;
+        b.Batch.RelocWord = IGFX_BATCH_MAX_WORDS;
+        assert(!IntelBatchValid(b.Batch));
+        ++packets;
+    }
+    fclose(input);
+    assert(packets == 2);
+    puts("PASS Mesa capture, relocation and invalid packet rejection");
+}
+
+int main(int argc, char** argv)
+{
+    static_assert(sizeof(IGFX_BATCH_COMMAND) == 284, "Batch ABI mismatch");
+    if (argc == 2) checkCapture(argv[1]);
     static_assert(sizeof(IGFX_RENDER_COMMAND) == 16, "Command ABI mismatch");
     const ULONG limit = 247u << 20;
     IGFX_RENDER_COMMAND cmd = {IGFX_RENDER_MAGIC, 1, IGFX_SMOKE_FILL, 1};

@@ -3,6 +3,7 @@
 #include <cstring>
 #include <cstdio>
 typedef unsigned long ULONG;
+typedef unsigned int UINT32;
 #include "../kmd/hw/gen3_blt.hxx"
 
 int main()
