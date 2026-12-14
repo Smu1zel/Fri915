@@ -25,6 +25,23 @@ Abstract:
 #define IGFX_SMOKE_SIDE 64u
 #define IGFX_SMOKE_BLUE 0xFF2864C8u
 #define IGFX_SMOKE_BACKGROUND 0xFF102030u
+
+// Scheduled probe v1. Slot zero is null, slot one is the sole writable allocation.
+// The kernel generates all GPU instructions and resolves the target at patch time.
+#define IGFX_RENDER_MAGIC 0x52473931u
+#define IGFX_RENDER_VERSION 1u
+#define IGFX_RENDER_SLOT 1u
+#define IGFX_RENDER_GUARD 4096u
+#define IGFX_RENDER_BYTES (IGFX_SMOKE_SIDE * IGFX_SMOKE_SIDE * 4u)
+#define IGFX_RENDER_ALLOCATION (IGFX_RENDER_BYTES + 2u * IGFX_RENDER_GUARD)
+typedef struct _IGFX_RENDER_COMMAND
+{
+    UINT32 Magic;
+    UINT32 Version;
+    UINT32 Operation;
+    UINT32 TargetIndex;
+} IGFX_RENDER_COMMAND;
+
 typedef struct _IGFX_SMOKE
 {
     UINT32 Magic;

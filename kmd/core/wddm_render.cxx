@@ -20,6 +20,7 @@ Environment:
 
 #include "bdd.hxx"
 #include "igfx_shared.h"
+#include "intel_render.hxx"
 
 // VidSch tracks relocations in DMA memory. The full command stays in
 // driver-resident private data so SubmitCommand needs no CPU aperture VA.
@@ -486,11 +487,71 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
     return STATUS_SUCCESS;
 }
 
-NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_RENDER* pRender)
+// Validate the entire backing allocation, including both guard pages. Resolve
+// relative to the allocation each time, never relative to an earlier patch.
+static bool PrepareRenderTarget(INTEL_BLT* b, const DXGK_ALLOCATIONLIST& entry, ULONG limit)
+{
+    const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)entry.hDeviceSpecificAllocation;
+    if (!entry.WriteOperation || !a || a->IsPrimary || a->Size != IGFX_RENDER_ALLOCATION ||
+        a->Width != IGFX_SMOKE_SIDE || a->Pitch != IGFX_SMOKE_SIDE * 4 ||
+        a->Height != IGFX_RENDER_ALLOCATION / (IGFX_SMOKE_SIDE * 4) ||
+        a->BitsPerPixel != 32 || a->Format != D3DDDIFMT_A8R8G8B8)
+        return false;
+    b->Dst.Width = b->Dst.Height = IGFX_SMOKE_SIDE;
+    b->Dst.Pitch = a->Pitch;
+    b->Dst.Size = IGFX_RENDER_BYTES;
+    if (!entry.SegmentId)
+    {
+        b->Dst.Offset = MAXULONG;
+        return true;
+    }
+    return IntelRenderRelocate(*b, entry.SegmentId, entry.PhysicalAddress.HighPart,
+                               entry.PhysicalAddress.LowPart, limit) && IntelSubmissionValid(*b, limit);
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_RENDER* p)
 {
     PAGED_CODE();
-    UNREFERENCED_PARAMETER(hContext);
-    UNREFERENCED_PARAMETER(pRender);
+    if (!hContext || !p || !p->pCommand || p->CommandLength != sizeof(IGFX_RENDER_COMMAND) ||
+        p->MultipassOffset || !p->pAllocationList || p->AllocationListSize != 2 ||
+        p->PatchLocationListInSize || m_HwDevice.DeviceId != PCI_DEVICE_ID_INTEL_915G)
+        return STATUS_INVALID_PARAMETER;
+    // Snapshot the user command once. No user-supplied address or GPU opcode
+    // is ever retained, and the output relocation is generated here.
+    IGFX_RENDER_COMMAND cmd;
+    __try
+    {
+        RtlCopyMemory(&cmd, p->pCommand, sizeof(cmd));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (!IntelRenderCommandValid(cmd) || p->pAllocationList[0].hDeviceSpecificAllocation)
+        return STATUS_INVALID_PARAMETER;
+    if (!p->pDmaBuffer || p->DmaSize < sizeof(IGFX_DMA_OFFSETS) ||
+        !p->pDmaBufferPrivateData || p->DmaBufferPrivateDataSize < sizeof(INTEL_BLT) ||
+        !p->pPatchLocationListOut || !p->PatchLocationListOutSize)
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+
+    INTEL_BLT* b = (INTEL_BLT*)p->pDmaBufferPrivateData;
+    RtlZeroMemory(b, sizeof(*b));
+    b->Magic = INTEL_BLT_MAGIC;
+    b->RenderOp = cmd.Operation;
+    if (!PrepareRenderTarget(b, p->pAllocationList[IGFX_RENDER_SLOT], m_HwDevice.VidMmApertureSize))
+        return STATUS_INVALID_PARAMETER;
+    IGFX_DMA_OFFSETS* dma = (IGFX_DMA_OFFSETS*)p->pDmaBuffer;
+    dma->Dst = b->Dst.Offset;
+    dma->Src = 0;
+    D3DDDI_PATCHLOCATIONLIST* patch = p->pPatchLocationListOut;
+    RtlZeroMemory(patch, sizeof(*patch));
+    patch->AllocationIndex = IGFX_RENDER_SLOT;
+    patch->AllocationOffset = IGFX_RENDER_GUARD;
+    patch->PatchOffset = FIELD_OFFSET(IGFX_DMA_OFFSETS, Dst);
+    p->pPatchLocationListOut = patch + 1;
+    p->pDmaBuffer = dma + 1;
+    p->pDmaBufferPrivateData = b + 1;
+    IGFX_LOG_INFO("Render op=%lu initial segment offset=%x", b->RenderOp, b->Dst.Offset);
     return STATUS_SUCCESS;
 }
 
@@ -580,7 +641,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFF
 // Non-paged VidSch / Display / Interrupt routines (may execute at DISPATCH_LEVEL or DIRQL)
 
 template<class T>
-static INTEL_BLT* PresentRecord(const T* p)
+static INTEL_BLT* SubmissionRecord(const T* p)
 {
     UINT start = p->DmaBufferPrivateDataSubmissionStartOffset;
     UINT end = p->DmaBufferPrivateDataSubmissionEndOffset;
@@ -597,14 +658,43 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* p)
         p->DmaBufferSubmissionStartOffset == p->DmaBufferSubmissionEndOffset)
         return STATUS_SUCCESS;
 
-    INTEL_BLT* b = PresentRecord(p);
+    INTEL_BLT* b = SubmissionRecord(p);
     UINT start = p->DmaBufferSubmissionStartOffset;
     UINT end = p->DmaBufferSubmissionEndOffset;
-    if (!b || b->Magic != INTEL_BLT_MAGIC || !p->pDmaBuffer || start > end ||
-        end > p->DmaBufferSize || end - start != sizeof(IGFX_DMA_OFFSETS) ||
-        !p->pAllocationList || p->AllocationListSize <= DXGK_PRESENT_DESTINATION_INDEX)
-        return STATUS_INVALID_PARAMETER;
-
+    bool validRange = p->pDmaBuffer && start <= end && end <= p->DmaBufferSize &&
+                      end - start == sizeof(IGFX_DMA_OFFSETS) && p->pAllocationList;
+    if (b && b->RenderOp)
+    {
+        // Render already validated the allocation. Only the placement can change.
+        // Invalidate stale prepatch data first. On a scheduler inconsistency the
+        // submit guard stops the queue without issuing an unsafe GPU write.
+        b->Dst.Offset = MAXULONG;
+        const UINT first = p->PatchLocationListSubmissionStart;
+        const D3DDDI_PATCHLOCATIONLIST* loc =
+            p->pPatchLocationList && p->PatchLocationListSubmissionLength == 1 &&
+            first < p->PatchLocationListSize ? &p->pPatchLocationList[first] : NULL;
+        if (!validRange || !loc || loc->AllocationIndex != IGFX_RENDER_SLOT ||
+            loc->AllocationIndex >= p->AllocationListSize || loc->AllocationOffset != IGFX_RENDER_GUARD ||
+            loc->PatchOffset != FIELD_OFFSET(IGFX_DMA_OFFSETS, Dst))
+        {
+            IGFX_LOG_ERR("Invalid Render relocation list for fence %u", p->SubmissionFenceId);
+            return STATUS_SUCCESS;
+        }
+        const DXGK_ALLOCATIONLIST& target = p->pAllocationList[loc->AllocationIndex];
+        if (!IntelRenderRelocate(*b, target.SegmentId, target.PhysicalAddress.HighPart,
+                                 target.PhysicalAddress.LowPart, m_HwDevice.VidMmApertureSize))
+        {
+            IGFX_LOG_ERR("Invalid Render placement for fence %u", p->SubmissionFenceId);
+            return STATUS_SUCCESS;
+        }
+        IGFX_DMA_OFFSETS* offsets = (IGFX_DMA_OFFSETS*)((UCHAR*)p->pDmaBuffer + start);
+        offsets->Dst = b->Dst.Offset;
+        offsets->Src = 0;
+        IGFX_LOG_INFO("Patch Render op=%lu segment offset=%x", b->RenderOp, b->Dst.Offset);
+        return STATUS_SUCCESS;
+    }
+    if (!b || b->Magic != INTEL_BLT_MAGIC || !validRange ||
+        p->AllocationListSize <= DXGK_PRESENT_DESTINATION_INDEX) return STATUS_INVALID_PARAMETER;
     const DXGK_ALLOCATIONLIST& dst = p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX];
     if (dst.SegmentId != 1 || dst.PhysicalAddress.HighPart) return STATUS_INVALID_PARAMETER;
     b->Dst.Offset = dst.PhysicalAddress.LowPart;
@@ -628,13 +718,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
     if (!p->Flags.Paging && !p->Flags.NullRendering && !p->Flags.Flip &&
         p->DmaBufferSubmissionEndOffset != p->DmaBufferSubmissionStartOffset)
     {
-        b = PresentRecord(p);
-        if (!b || !IntelBltValid(*b, m_HwDevice.VidMmApertureSize) ||
+        b = SubmissionRecord(p);
+        if (!b || !IntelSubmissionValid(*b, m_HwDevice.VidMmApertureSize) ||
             p->DmaBufferSubmissionEndOffset < p->DmaBufferSubmissionStartOffset ||
             p->DmaBufferSubmissionEndOffset > p->DmaBufferSize ||
             p->DmaBufferSubmissionEndOffset - p->DmaBufferSubmissionStartOffset != sizeof(IGFX_DMA_OFFSETS))
         {
-            IGFX_LOG_ERR("Invalid Present submission fence=%u private=%u..%u",
+            IGFX_LOG_ERR("Invalid submission fence=%u private=%u..%u",
                          p->SubmissionFenceId, p->DmaBufferPrivateDataSubmissionStartOffset,
                          p->DmaBufferPrivateDataSubmissionEndOffset);
             KIRQL irql;
@@ -644,7 +734,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
             return STATUS_SUCCESS;
         }
         static ULONG logged = 0;
-        if (logged++ < 8)
+        if (b->RenderOp)
+            IGFX_LOG_INFO("PRB0 Render op=%lu GTT=%x fence=%u", b->RenderOp,
+                          m_HwDevice.VidMmApertureOffset + b->Dst.Offset, p->SubmissionFenceId);
+        else if (logged++ < 8)
             IGFX_LOG_INFO("PRB0 BLT copy=%lu rects=%lu dma=%x dst=%x src=%x fence=%u",
                           b->Copy, b->Count, p->DmaBufferPhysicalAddress.LowPart,
                           b->Dst.Offset, b->Src.Offset, p->SubmissionFenceId);

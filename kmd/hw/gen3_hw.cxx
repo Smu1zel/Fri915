@@ -22,8 +22,8 @@ Environment:
 #include "gen3_hw.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_blt.hxx"
-#if DBG
 #include "gen3_smoke.hxx"
+#if DBG
 #define GEN3_BACKING_SIZE (GEN3_RING_SIZE + PAGE_SIZE + sizeof(IGFX_SMOKE::Pixels))
 #else
 #define GEN3_BACKING_SIZE GEN3_RING_SIZE
@@ -782,7 +782,16 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
     }
 
     // Pad before wrapping so no instruction straddles the end of PRB0.
-    const ULONG bytes = smokeBatch ? 32u : Gen3SubmissionBytes(Blt);
+    ULONG draw[GEN3_SMOKE_STRIDE / sizeof(ULONG)];
+    ULONG count = 0;
+    if (Blt && Blt->RenderOp)
+    {
+        count = Gen3BuildDraw(draw, Blt->RenderOp == IGFX_SMOKE_TRIANGLE,
+                              Dev->VidMmApertureOffset + Blt->Dst.Offset);
+        if (count & 1) draw[count++] = GEN3_MI_NOOP;
+    }
+    // For a scheduled draw reserve the exact stream, MI_FLUSH pair and six fence words.
+    const ULONG bytes = smokeBatch ? 32u : count ? count * 4u + 32u : Gen3SubmissionBytes(Blt);
     const ULONG pad = Gen3WrapBytes(Dev->RingTail, bytes);
     ULONG head = 0;
     for (ULONG spin = 0; ; ++spin)
@@ -819,7 +828,12 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
     else
 #endif
     {
-        if (Blt && Blt->Count)
+        if (count)
+        {
+            for (ULONG i = 0; i < count; ++i)
+                Gen3RingEmit(Dev, draw[i]);
+        }
+        else if (Blt && Blt->Count)
         {
             for (ULONG i = 0; i < Blt->Count; ++i)
             {
@@ -828,6 +842,9 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
                 for (ULONG j = 0; j < n; ++j)
                     Gen3RingEmit(Dev, packet[j]);
             }
+        }
+        if (count || (Blt && Blt->Count))
+        {
             Gen3RingEmit(Dev, GEN3_MI_FLUSH);
             Gen3RingEmit(Dev, GEN3_MI_NOOP);
         }

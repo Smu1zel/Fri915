@@ -14,24 +14,31 @@ static_assert(IGFX_SMOKE_SIDE == 64, "Update pitch, bounds and vertices together
 static_assert(GEN3_SMOKE_TARGET + sizeof(IGFX_SMOKE::Pixels) <= GEN3_GTT_VIDMM_BASE,
               "Smoke target overlaps VidMm");
 
-inline ULONG Gen3BuildSmoke(volatile ULONG* out, bool triangle)
+// The same fixed commands can run inline on PRB0 or inside the debug batch.
+// Inline commands must never include MI_BATCH_BUFFER_END.
+inline ULONG Gen3BuildDraw(volatile ULONG* out, bool triangle, ULONG target)
 {
-    // Both tests overwrite the entire private linear BGRA surface.
+    // Both tests overwrite the entire linear BGRA surface.
     ULONG n = 0;
     out[n++] = GEN3_XY_COLOR_BLT32;
     out[n++] = GEN3_BR13_COLOR32 | 256u;
     out[n++] = 0;
     out[n++] = 0x00400040;
-    out[n++] = GEN3_SMOKE_TARGET;
+    out[n++] = target;
     out[n++] = triangle ? IGFX_SMOKE_BACKGROUND : IGFX_SMOKE_BLUE;
     if (triangle)
     {
+        out[n++] = GEN3_MI_FLUSH | 1u;
+        out[n++] = GEN3_MI_NOOP;
+        out[n++] = 0x7d070000;                    // disable indirect state
+        out[n++] = 0;
+        out[n++] = 0x7c880002;                    // depth subrect off
+        out[n++] = 0x7c800002;                    // scissor off
+        out[n++] = 0x6b800000;                    // independent alpha blending off
+        out[n++] = 0x7d8e0001;
+        out[n++] = 0x03000100;                    // color back, pitch 256
+        out[n++] = target;
         static const ULONG state[] = {
-            GEN3_MI_FLUSH | 1u, GEN3_MI_NOOP,
-            0x7d070000, 0,                         // disable indirect state
-            0x7c880002, 0x7c800002,                // depth subrect and scissor off
-            0x6b800000,                            // independent alpha blending off
-            0x7d8e0001, 0x03000100, GEN3_SMOKE_TARGET, // color back, pitch 256
             0x7d850000, 0x10880308,                // ARGB8888, half-pixel bias
             0x7d800003, 0x40000000, 0, 0x003f003f, 0, // inclusive drawing rectangle
             0x7d0407e5,                            // load immediate S1..S6
@@ -45,10 +52,16 @@ inline ULONG Gen3BuildSmoke(volatile ULONG* out, bool triangle)
             0x42680000, 0x42680000, 0xff00ff00,   // (58,58) green
             0x40c00000, 0x42680000, 0xff0000ff    // ( 6,58) blue
         };
-        static_assert(sizeof(state) + 8 * sizeof(ULONG) <= GEN3_SMOKE_STRIDE, "Batch too long");
+        static_assert(sizeof(state) + 18 * sizeof(ULONG) <= GEN3_SMOKE_STRIDE, "Batch too long");
         for (ULONG i = 0; i < sizeof(state) / sizeof(state[0]); ++i)
             out[n++] = state[i];
     }
+    return n;
+}
+
+inline ULONG Gen3BuildSmoke(volatile ULONG* out, bool triangle)
+{
+    ULONG n = Gen3BuildDraw(out, triangle, GEN3_SMOKE_TARGET);
     if (!(n & 1)) out[n++] = GEN3_MI_NOOP;
     out[n++] = GEN3_SMOKE_END;
     return n;
