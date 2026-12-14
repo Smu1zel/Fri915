@@ -8,9 +8,23 @@ The softpipe test covers WGL context creation and OpenGL readback. It never swap
 
 Mesa paths below are relative to the 25.1.9 checkout. Start with `src/gallium/drivers/i915/i915_winsys.h`. The Gallium driver already recognizes 915G. Its DRM backend is a reference for buffer lifetime, relocation and submission semantics.
 
+## Reproduce the Windows build
+
+Mesa 25.1.9 at commit 6a4892c340a built with MSYS2 MinGW32 GCC 15.2, Windows 7 minimum and LLVM disabled. From the parent of sibling checkouts `mesa` and `src`, apply the patch **only on a clean, unpatched Mesa checkout**.
+
+```powershell
+git -C mesa apply --check ../src/mesa_winsys/mesa-25.1.9-i915-win32.patch
+git -C mesa apply ../src/mesa_winsys/mesa-25.1.9-i915-win32.patch
+powershell.exe -NoProfile -File src/mesa_winsys/build-i915.ps1
+```
+
+Use the [softpipe prerequisites](../tests/SOFTPIPE.md). The patch keeps the DRM backend on non-Windows hosts. The optional test links the actual i915 driver and Gallium dependencies, supplies PCI ID 0x2582 and a 247 MiB aperture, then checks screen identity and destruction. It passed on the build host. It does not open a physical adapter or submit graphics work.
+
+The script creates a normal archive at `build-i915/libi915.a` from Meson's thin archive. This library still needs Mesa's dependencies and a winsys at link time. Keep the patch and script in Fri915 Git. The working Mesa checkout already has the patch applied.
+
 ## Bring-up order
 
-1. **Finish 3.1 with a Windows build.** Condition the Intel libdrm dependency in top-level `meson.build`, the DRM subdirectory in `src/gallium/meson.build` and the unconditional `libi915drm` link in `drivers/i915/meson.build`. Preserve Linux builds. Build the i915 static library first, then wire the new dependency into `targets/wgl/meson.build`. Keep reproducible Mesa patches with Fri915 if the repositories stay separate.
+1. **Windows static build passed.** Wire the driver into `targets/wgl/meson.build` with the real winsys in step 6.
 2. **Probe the adapter outside Mesa.** Reuse the HDC and adapter query from `tests/smoke.c`. Create a D3DKMT device and context, then one CPU-visible allocation. Write a pattern, unlock, relock and verify. Exercise cleanup after each failure. Check the KMD allocation metadata for byte buffers as well as surfaces. Use the reported aperture size.
 3. **Prove scheduled relocation before accepting Mesa draws.** Define a versioned private command format in `common/igfx_shared.h`. Start with a fixed fill into a referenced allocation, then the known triangle. Submit via D3DKMTRender. Implement the currently empty KMD Render callback and distinguish Render, Present and paging in Patch and SubmitCommand. Resolve allocation indices and checked byte offsets at the current placement. Handle prepatched and moved resources. Use the existing PRB0 submission fence and IRQ. Test two targets, verify the untouched target, wait and read back. Keep the debug escape as a control.
 4. **Implement the Gallium callbacks.** Begin with linear buffers, returning actual stride and I915_TILE_NONE from buffer_create_tiled. Handle map, write, unmap, busy queries and destruction. Record batch offsets, access and allocation references at relocation time. Keep references alive until completion. Start with one outstanding submission and a bounded wait. In this checkout i915_screen.c expects 1 for successful fence_signalled and fence_finish. Exercise poll, wait, timeout and destruction under load.
