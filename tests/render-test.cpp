@@ -7,6 +7,61 @@ typedef unsigned int UINT32;
 #include "../kmd/hw/intel_render.hxx"
 #include "../kmd/hw/gen3_smoke.hxx"
 
+// Check both paths on every capture, including legal payload variability.
+static void checkBatch(const IGFX_BATCH_COMMAND& cmd)
+{
+    const bool triangle = cmd.Usage == IGFX_BATCH_RENDER;
+    IGFX_BATCH_COMMAND test = cmd;
+    for (unsigned n = 0; n <= IGFX_BATCH_MAX_WORDS + 1; ++n)
+    {
+        test = cmd;
+        test.Count = n;
+        // Clear the tail so a truncated packet must fail on its own bounds.
+        for (unsigned j = n; j < IGFX_BATCH_MAX_WORDS; ++j) test.Words[j] = 0;
+        assert(IntelBatchValid(test) == (n == cmd.Count));
+        test = cmd;
+        test.RelocWord = n;
+        assert(IntelBatchValid(test) == (n == cmd.RelocWord));
+    }
+    test = cmd;
+    test.Count = 0xffffffff;
+    assert(!IntelBatchValid(test));
+    test = cmd;
+    test.Usage = triangle ? IGFX_BATCH_FILL : IGFX_BATCH_RENDER;
+    assert(!IntelBatchValid(test));
+    for (unsigned i = 0; i < IGFX_BATCH_MAX_WORDS; ++i)
+    {
+        const bool color = triangle ? (i >= 56 && i % 4 == 0) : i == 5;
+        const bool xy = triangle && i >= 53 && (i % 4 == 1 || i % 4 == 2);
+        for (unsigned bit = 0; bit < 32; ++bit)
+        {
+            test = cmd;
+            test.Words[i] ^= 1u << bit;
+            assert(IntelBatchValid(test) == (color || (xy && test.Words[i] <= 0x42800000)));
+        }
+    }
+    if (!triangle) return;
+    for (unsigned width = 0; width < 16; ++width)
+    {
+        test = cmd;
+        test.Words[18] = 0x00802440 | (width << 19);
+        assert(IntelBatchValid(test) == (width == 1 || width == 2));
+    }
+    test = cmd;
+    test.Words[53] = 0x7fc00000;
+    assert(!IntelBatchValid(test));
+    test.Words[53] = 0x42800001;
+    assert(!IntelBatchValid(test));
+    test.Words[53] = 0x42800000;
+    test.Words[54] = 0;
+    test.Words[56] = 0x12345678;
+    assert(IntelBatchValid(test));
+    // Same packet sizes, wrong state order.
+    test.Words[2] = cmd.Words[4];
+    test.Words[4] = cmd.Words[2];
+    assert(!IntelBatchValid(test));
+}
+
 // Consume the text output of mesa-fri915's offline Gallium capture.
 static void checkCapture(const char* path)
 {
@@ -37,24 +92,7 @@ static void checkCapture(const char* path)
         assert(IntelSubmissionValid(b, 247u << 20));
         b.Batch.Words[cmd.RelocWord] = 0x800000;
         assert(!IntelSubmissionValid(b, 247u << 20));
-        for (unsigned i = 0; i < cmd.Count; ++i)
-        {
-            // Only packed colors may accept arbitrary DWORDs.
-            if (cmd.Count == 6 ? i == 5 : (i >= 56 && i % 4 == 0)) continue;
-            IGFX_BATCH_COMMAND bad = cmd;
-            bad.Words[i] ^= 0x80000000u;
-            assert(!IntelBatchValid(bad));
-        }
-        if (cmd.Count == 65)
-        {
-            cmd.Words[53] = 0x7fc00000;
-            assert(!IntelBatchValid(cmd));
-            cmd.Words[53] = 0x42800001;
-            assert(!IntelBatchValid(cmd));
-        }
-        b.Batch = cmd;
-        b.Batch.RelocWord = IGFX_BATCH_MAX_WORDS;
-        assert(!IntelBatchValid(b.Batch));
+        checkBatch(cmd);
         ++packets;
     }
     fclose(input);

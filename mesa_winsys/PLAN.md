@@ -19,7 +19,8 @@ Fri915 owns the KMD, the versioned command definition in `common/igfx_shared.h` 
 3. **3.2b passed on the SX280.** Both fills used Patch. The triangles reused resident addresses and returned 1,352 pixels with center FF7D433F. Guards, peer allocation and the 2.5 regression passed.
 4. **3.2c passed on the SX280.** Linear mapping, writes, relocation rollback, fence references and cleanup passed with synchronous submissions. Stress and timeout testing remain open.
 5. **3.2d passed on the SX280.** The [Gallium probe](../tests/BATCH.md) submitted validated Mesa batches through D3DKMTRender. The 6-word fill and 65-word triangle passed hardware readback with guard checks. The triangle covered 1,352 pixels with center FF7D433F.
-6. **3.2e and 3.3 await SX280 verification.** The mesa-fri915 WGL target selects i915 explicitly and presents a synchronized linear BGRA surface through GDI. Run the application-local triangle probe and correlate readback with Render v2 and PRB0 op=3. The KMD and v2 ABI are unchanged.
+6. **3.2e and 3.3 passed on the SX280.** Mesa i915 WGL returned 1,352 pixels with matching readback and presented RGB (125, 67, 63) across repeated runs. The original Windows winsys adjusted the unused line width before submission.
+7. **3.3a awaits SX280 verification.** [Packet validation tests](../tests/PACKETS.md) cover both native line widths. The KMD keeps the v2 ABI and validates the full packet sequence. Mesa now submits the original GL state unchanged.
 
 ## Current handoff
 
