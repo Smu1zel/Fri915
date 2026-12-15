@@ -12,13 +12,21 @@ static void checkBatch(const IGFX_BATCH_COMMAND& cmd)
 {
     const bool triangle = cmd.Usage == IGFX_BATCH_RENDER;
     IGFX_BATCH_COMMAND test = cmd;
+    INTEL_BLT_SURFACE layout;
+    assert(IntelBatchValid(cmd, &layout));
+    test.Version = 2;
+    assert(IntelBatchValid(test) == (layout.Width == 64 && layout.Height == 64 && cmd.Count <= 65));
+    test.Version = 4;
+    assert(!IntelBatchValid(test));
     for (unsigned n = 0; n <= IGFX_BATCH_MAX_WORDS + 1; ++n)
     {
         test = cmd;
         test.Count = n;
         // Clear the tail so a truncated packet must fail on its own bounds.
         for (unsigned j = n; j < IGFX_BATCH_MAX_WORDS; ++j) test.Words[j] = 0;
-        assert(IntelBatchValid(test) == (n == cmd.Count));
+        // A prefix ending on a complete triangle is itself a valid draw.
+        assert(IntelBatchValid(test) == (n == cmd.Count ||
+               (triangle && n >= 65 && n < cmd.Count && (n - 65) % 13 == 0)));
         test = cmd;
         test.RelocWord = n;
         assert(IntelBatchValid(test) == (n == cmd.RelocWord));
@@ -31,16 +39,34 @@ static void checkBatch(const IGFX_BATCH_COMMAND& cmd)
     assert(!IntelBatchValid(test));
     for (unsigned i = 0; i < IGFX_BATCH_MAX_WORDS; ++i)
     {
-        const bool color = triangle ? (i >= 56 && i % 4 == 0) : i == 5;
-        const bool xy = triangle && i >= 53 && (i % 4 == 1 || i % 4 == 2);
+        // Extent changes can be legal. Exercise those explicitly below.
+        if (i == (triangle ? 50u : 3u)) continue;
+        const unsigned lane = triangle && i >= 52 && i < cmd.Count ? (i-52)%13 : 0;
+        const bool color = triangle ? lane && lane%4 == 0 : i == 5;
+        const bool xy = lane%4 == 1 || lane%4 == 2;
+        const unsigned maxBits = IntelCoordLimit(lane%4 == 1 ? layout.Width : layout.Height);
         for (unsigned bit = 0; bit < 32; ++bit)
         {
             test = cmd;
             test.Words[i] ^= 1u << bit;
-            assert(IntelBatchValid(test) == (color || (xy && test.Words[i] <= 0x42800000)));
+            assert(IntelBatchValid(test) == (color || (xy && test.Words[i] <= maxBits)));
         }
     }
+    test = cmd;
+    test.Words[triangle ? 50 : 3] = 0xffffffff;
+    assert(!IntelBatchValid(test));
+    test.Words[triangle ? 50 : 3] = 0;
+    assert(!IntelBatchValid(test));
     if (!triangle) return;
+    test = cmd;
+    while (test.Count < IGFX_BATCH_MAX_WORDS)
+    {
+        memcpy(test.Words + test.Count, cmd.Words + 52, 13 * sizeof(UINT32));
+        test.Count += 13;
+        assert(IntelBatchValid(test));
+    }
+    test.Words[test.Count - 13] = 0x7f00000a;
+    assert(!IntelBatchValid(test));
     for (unsigned width = 0; width < 16; ++width)
     {
         test = cmd;
@@ -50,9 +76,9 @@ static void checkBatch(const IGFX_BATCH_COMMAND& cmd)
     test = cmd;
     test.Words[53] = 0x7fc00000;
     assert(!IntelBatchValid(test));
-    test.Words[53] = 0x42800001;
+    test.Words[53] = IntelCoordLimit(layout.Width) + 1;
     assert(!IntelBatchValid(test));
-    test.Words[53] = 0x42800000;
+    test.Words[53] = IntelCoordLimit(layout.Width);
     test.Words[54] = 0;
     test.Words[56] = 0x12345678;
     assert(IntelBatchValid(test));
@@ -68,42 +94,69 @@ static void checkCapture(const char* path)
     FILE* input = NULL;
     assert(fopen_s(&input, path, "r") == 0 && input);
     char line[256];
-    unsigned packets = 0;
+    unsigned packets = 0, sizes[16] = {}, target = 0;
+    INTEL_BLT_SURFACE clear = {};
     while (fgets(line, sizeof(line), input))
     {
         IGFX_BATCH_COMMAND cmd = {};
-        unsigned bo;
+        unsigned bo, bytes;
+        if (sscanf_s(line, "alloc bo=%u bytes=%u", &bo, &bytes) == 2) {
+            assert(bo && bo < 16 && bytes && bytes <= IGFX_TARGET_MAX_BYTES);
+            sizes[bo] = bytes;
+        }
         if (sscanf_s(line, "capture bo=%u words=%u reloc=%u usage=%u",
                      &bo, &cmd.Count, &cmd.RelocWord, &cmd.Usage) != 4) continue;
         cmd.Magic = IGFX_RENDER_MAGIC;
         cmd.Version = IGFX_BATCH_VERSION;
         cmd.TargetIndex = IGFX_RENDER_SLOT;
-        assert(bo && cmd.Count <= IGFX_BATCH_MAX_WORDS);
+        assert(bo && bo < 16 && cmd.Count <= IGFX_BATCH_MAX_WORDS);
         for (UINT32 i = 0; i < cmd.Count; ++i)
             assert(fscanf_s(input, "%x", &cmd.Words[i]) == 1);
         assert(IntelBatchValid(cmd));
-        assert(cmd.Usage == (packets ? IGFX_BATCH_RENDER : IGFX_BATCH_FILL));
+        assert(cmd.Usage == (packets%2 ? IGFX_BATCH_RENDER : IGFX_BATCH_FILL));
         INTEL_BLT b = {};
         b.Magic = INTEL_BLT_MAGIC;
         b.RenderOp = INTEL_RENDER_BATCH;
         b.Batch = cmd;
-        b.Dst = {0, IGFX_RENDER_BYTES, 256, 64, 64};
+        assert(IntelBatchValid(cmd, &b.Dst));
+        if (packets%2 == 0) {
+            target = bo;
+            clear = b.Dst;
+        } else {
+            assert(bo == target && clear.Width == b.Dst.Width && clear.Height == b.Dst.Height &&
+                   clear.Pitch == b.Dst.Pitch);
+        }
+        assert(b.Dst.Size <= (sizes[bo] ? sizes[bo] : IGFX_RENDER_BYTES));
+        b.Dst.Size = ((sizes[bo] ? sizes[bo] : IGFX_RENDER_BYTES) + 4095u) & ~4095u;
+        const ULONG last = (247u << 20) - b.Dst.Size - 2*IGFX_RENDER_GUARD;
+        assert(IntelRenderRelocate(b, 1, 0, last, 247u << 20));
+        assert(IntelSubmissionValid(b, 247u << 20));
+        assert(!IntelRenderRelocate(b, 1, 0, last+4096, 247u << 20));
         assert(IntelRenderRelocate(b, 1, 0, 0x4000000, 247u << 20));
         assert(IntelSubmissionValid(b, 247u << 20));
+        const ULONG capacity = b.Dst.Size;
+        b.Dst.Size = (clear.Size-1) & ~4095u;
+        assert(!IntelSubmissionValid(b, 247u << 20));
+        b.Dst.Size = capacity;
+        b.Dst.Pitch += 64;
+        assert(!IntelSubmissionValid(b, 247u << 20));
+        b.Dst.Pitch -= 64;
         b.Batch.Words[cmd.RelocWord] = 0x800000;
         assert(!IntelSubmissionValid(b, 247u << 20));
         checkBatch(cmd);
         ++packets;
     }
     fclose(input);
-    assert(packets == 2);
+    assert(packets && !(packets%2));
     puts("PASS Mesa capture, relocation and invalid packet rejection");
 }
 
 int main(int argc, char** argv)
 {
-    static_assert(sizeof(IGFX_BATCH_COMMAND) == 284, "Batch ABI mismatch");
-    if (argc == 2) checkCapture(argv[1]);
+    static_assert(sizeof(IGFX_BATCH_COMMAND) == 492, "Batch ABI mismatch");
+    assert(IntelCoordLimit(1) == 0x3f800000 && IntelCoordLimit(321) == 0x43a08000 &&
+           IntelCoordLimit(1024) == 0x44800000);
+    for (int i = 1; i < argc; ++i) checkCapture(argv[i]);
     static_assert(sizeof(IGFX_RENDER_COMMAND) == 16, "Command ABI mismatch");
     const ULONG limit = 247u << 20;
     IGFX_RENDER_COMMAND cmd = {IGFX_RENDER_MAGIC, 1, IGFX_SMOKE_FILL, 1};

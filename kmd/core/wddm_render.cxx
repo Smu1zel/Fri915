@@ -492,14 +492,29 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
 static bool PrepareRenderTarget(INTEL_BLT* b, const DXGK_ALLOCATIONLIST& entry, ULONG limit)
 {
     const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)entry.hDeviceSpecificAllocation;
-    if (!entry.WriteOperation || !a || a->IsPrimary || a->Size != IGFX_RENDER_ALLOCATION ||
-        a->Width != IGFX_SMOKE_SIDE || a->Pitch != IGFX_SMOKE_SIDE * 4 ||
-        a->Height != IGFX_RENDER_ALLOCATION / (IGFX_SMOKE_SIDE * 4) ||
-        a->BitsPerPixel != 32 || a->Format != D3DDDIFMT_A8R8G8B8)
-        return false;
-    b->Dst.Width = b->Dst.Height = IGFX_SMOKE_SIDE;
-    b->Dst.Pitch = a->Pitch;
-    b->Dst.Size = IGFX_RENDER_BYTES;
+    if (!entry.WriteOperation || !a || a->IsPrimary || a->BitsPerPixel != 32 ||
+        a->Format != D3DDDIFMT_A8R8G8B8) return false;
+    if (b->RenderOp == INTEL_RENDER_BATCH && b->Batch.Version == IGFX_BATCH_VERSION)
+    {
+        // V3 describes storage as 4 KiB rows. The packet supplies the actual
+        // surface pitch. Check the snapshot against the real VidMm allocation
+        // even when no placement has been assigned yet.
+        if (a->Width != 1024 || a->Pitch != PAGE_SIZE || a->Height != a->Size / PAGE_SIZE ||
+            a->Size <= 2 * IGFX_RENDER_GUARD ||
+            !IntelRenderPlacementValid(0, limit, a->Size - 2 * IGFX_RENDER_GUARD) ||
+            b->Dst.Size > a->Size - 2 * IGFX_RENDER_GUARD)
+            return false;
+        b->Dst.Size = a->Size - 2 * IGFX_RENDER_GUARD;
+    }
+    else
+    {
+        if (a->Size != IGFX_RENDER_ALLOCATION || a->Width != IGFX_SMOKE_SIDE ||
+            a->Pitch != IGFX_SMOKE_SIDE * 4 || a->Height != IGFX_RENDER_ALLOCATION / (IGFX_SMOKE_SIDE * 4))
+            return false;
+        b->Dst.Width = b->Dst.Height = IGFX_SMOKE_SIDE;
+        b->Dst.Pitch = a->Pitch;
+        b->Dst.Size = IGFX_RENDER_BYTES;
+    }
     if (!entry.SegmentId)
     {
         b->Dst.Offset = MAXULONG;
@@ -513,23 +528,27 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
 {
     PAGED_CODE();
     if (!hContext || !p || !p->pCommand ||
-        (p->CommandLength != sizeof(IGFX_RENDER_COMMAND) && p->CommandLength != sizeof(IGFX_BATCH_COMMAND)) ||
+        (p->CommandLength != sizeof(IGFX_RENDER_COMMAND) && p->CommandLength != IGFX_BATCH_V2_BYTES &&
+         p->CommandLength != sizeof(IGFX_BATCH_COMMAND)) ||
         p->MultipassOffset || !p->pAllocationList || p->AllocationListSize != 2 ||
         p->PatchLocationListInSize || m_HwDevice.DeviceId != PCI_DEVICE_ID_INTEL_915G)
         return STATUS_INVALID_PARAMETER;
     // Validate a single kernel copy, then retain only that copy in private data.
-    union { IGFX_RENDER_COMMAND v1; IGFX_BATCH_COMMAND v2; } cmd;
-    const bool batch = p->CommandLength == sizeof(cmd.v2);
+    IGFX_BATCH_COMMAND cmd = {};
+    IGFX_RENDER_COMMAND fixed = {};
+    INTEL_BLT_SURFACE layout = {};
+    const bool batch = p->CommandLength != sizeof(fixed);
     __try
     {
-        RtlCopyMemory(&cmd, p->pCommand, p->CommandLength);
+        RtlCopyMemory(batch ? (void*)&cmd : (void*)&fixed, p->pCommand, p->CommandLength);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         return STATUS_INVALID_PARAMETER;
     }
     if (p->pAllocationList[0].hDeviceSpecificAllocation ||
-        !(batch ? IntelBatchValid(cmd.v2) : IntelRenderCommandValid(cmd.v1)))
+        !(batch ? (cmd.Version == (p->CommandLength == IGFX_BATCH_V2_BYTES ? 2u : IGFX_BATCH_VERSION) &&
+                   IntelBatchValid(cmd, &layout)) : IntelRenderCommandValid(fixed)))
         return STATUS_INVALID_PARAMETER;
     if (!p->pDmaBuffer || p->DmaSize < sizeof(IGFX_DMA_OFFSETS) ||
         !p->pDmaBufferPrivateData || p->DmaBufferPrivateDataSize < sizeof(INTEL_BLT) ||
@@ -539,8 +558,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
     INTEL_BLT* b = (INTEL_BLT*)p->pDmaBufferPrivateData;
     RtlZeroMemory(b, sizeof(*b));
     b->Magic = INTEL_BLT_MAGIC;
-    b->RenderOp = batch ? INTEL_RENDER_BATCH : cmd.v1.Operation;
-    if (batch) b->Batch = cmd.v2;
+    b->RenderOp = batch ? INTEL_RENDER_BATCH : fixed.Operation;
+    if (batch)
+    {
+        b->Batch = cmd;
+        b->Dst = layout;
+    }
     if (!PrepareRenderTarget(b, p->pAllocationList[IGFX_RENDER_SLOT], m_HwDevice.VidMmApertureSize))
         return STATUS_INVALID_PARAMETER;
     IGFX_DMA_OFFSETS* dma = (IGFX_DMA_OFFSETS*)p->pDmaBuffer;
@@ -555,8 +578,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
     p->pDmaBuffer = dma + 1;
     p->pDmaBufferPrivateData = b + 1;
     if (batch)
-        IGFX_LOG_INFO("Render v2 words=%u reloc=%u initial offset=%x",
-                      b->Batch.Count, b->Batch.RelocWord, b->Dst.Offset);
+    {
+        static ULONG samples = 0;
+        if (samples++ < 24)
+            IGFX_LOG_INFO("Render v%u %lux%lu pitch=%lu words=%u reloc=%u initial offset=%x",
+                          cmd.Version, b->Dst.Width, b->Dst.Height, b->Dst.Pitch,
+                          cmd.Count, cmd.RelocWord, b->Dst.Offset);
+    }
     else
         IGFX_LOG_INFO("Render op=%lu initial segment offset=%x", b->RenderOp, b->Dst.Offset);
     return STATUS_SUCCESS;
@@ -697,7 +725,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* p)
         IGFX_DMA_OFFSETS* offsets = (IGFX_DMA_OFFSETS*)((UCHAR*)p->pDmaBuffer + start);
         offsets->Dst = b->Dst.Offset;
         offsets->Src = 0;
-        IGFX_LOG_INFO("Patch Render op=%lu segment offset=%x", b->RenderOp, b->Dst.Offset);
+        static ULONG patchSamples = 0;
+        if (patchSamples++ < 24) IGFX_LOG_INFO("Patch Render op=%lu segment offset=%x", b->RenderOp, b->Dst.Offset);
         return STATUS_SUCCESS;
     }
     if (!b || b->Magic != INTEL_BLT_MAGIC || !validRange ||
@@ -741,10 +770,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
             return STATUS_SUCCESS;
         }
         static ULONG logged = 0;
-        if (b->RenderOp)
+        static ULONG renderSamples = 0;
+        if (b->RenderOp && renderSamples++ < 24)
             IGFX_LOG_INFO("PRB0 Render op=%lu GTT=%x fence=%u", b->RenderOp,
                           m_HwDevice.VidMmApertureOffset + b->Dst.Offset, p->SubmissionFenceId);
-        else if (logged++ < 8)
+        else if (!b->RenderOp && logged++ < 8)
             IGFX_LOG_INFO("PRB0 BLT copy=%lu rects=%lu dma=%x dst=%x src=%x fence=%u",
                           b->Copy, b->Count, p->DmaBufferPhysicalAddress.LowPart,
                           b->Dst.Offset, b->Src.Offset, p->SubmissionFenceId);

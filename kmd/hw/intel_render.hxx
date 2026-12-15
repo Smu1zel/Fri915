@@ -5,10 +5,20 @@
 
 #define INTEL_RENDER_BATCH 3u
 
-// V2 requires a complete draw. Walk the ordered packets so no draw can
+// Construct positive IEEE-754 bits exactly for dimensions 1..1024 without
+// using floating point in the kernel.
+inline UINT32 IntelCoordLimit(UINT32 n)
+{
+    UINT32 exponent = 127;
+    if (!n) return 0;
+    while (n < (1u << 23)) { n <<= 1; --exponent; }
+    return ((exponent + 23) << 23) | (n & 0x7fffff);
+}
+
+// Each batch requires a complete draw. Walk the ordered packets so no draw can
 // inherit omitted state, inject extra commands or relocate an operand other
 // than the sole color base. Header equality includes all flags and lengths.
-inline bool IntelTriangleValid(const IGFX_BATCH_COMMAND& cmd)
+inline bool IntelTriangleValid(const IGFX_BATCH_COMMAND& cmd, const INTEL_BLT_SURFACE& dst)
 {
     struct Packet
     {
@@ -39,8 +49,7 @@ inline bool IntelTriangleValid(const IGFX_BATCH_COMMAND& cmd)
         {0x7d850000, {0x10880300}}, // destination format
         // Only the diffuse declaration and MOV to output color.
         {0x7d050005, {0x190a3c00, 0, 0, 0x02203ca0, 0x01230000, 0}},
-        {0x7d800003, {0x40000000, 0, 0x003f003f, 0}}, // drawing rectangle
-        {0x7f00000b, {}} // inline triangle list
+        {0x7d800003, {}} // drawing rectangle
     };
 
     UINT32 pos = 0;
@@ -50,11 +59,10 @@ inline bool IntelTriangleValid(const IGFX_BATCH_COMMAND& cmd)
         const UINT32 header = cmd.Words[pos++];
         // Number of operands after the header. LOAD_STATE_IMMEDIATE_1
         // shares the low byte with its register mask. Other supported
-        // 0x7d packets use the low byte, inline primitives use 18 bits.
+        // 0x7d packets use the low byte.
         UINT32 n = 0;
         if (header == 0x7d0407f6) n = (header & 0xf) + 1;
         else if ((header >> 24) == 0x7d) n = (header & 0xff) + 1;
-        else if ((header >> 24) == 0x7f) n = (header & 0x3ffff) + 1;
         if (n > cmd.Count - pos) return false;
         const UINT32* data = cmd.Words + pos;
         switch (header)
@@ -72,15 +80,14 @@ inline bool IntelTriangleValid(const IGFX_BATCH_COMMAND& cmd)
             break;
         }
         case 0x7d8e0001:
-            // Linear color target, pitch 256. Only the kernel supplies the address.
-            if (data[0] != 0x03000100 || data[1] || cmd.RelocWord != pos + 1)
+            // Linear color target, byte pitch. Only the kernel supplies the address.
+            if (data[0] != (0x03000000u | dst.Pitch) || data[1] || cmd.RelocWord != pos + 1)
                 return false;
             break;
-        case 0x7f00000b:
-            // Exactly three inline vertices. Positive IEEE bits avoid kernel FP.
-            for (UINT32 i = 0; i < n; i += 4)
-                if (data[i] > 0x42800000 || data[i+1] > 0x42800000 || data[i+2])
-                    return false;
+        case 0x7d800003:
+            if (data[0] != 0x40000000 || data[1] || data[3] ||
+                data[2] != (((dst.Height - 1) << 16) | (dst.Width - 1)))
+                return false;
             break;
         default:
             if (n > sizeof(packet.Data) / sizeof(packet.Data[0])) return false;
@@ -89,23 +96,51 @@ inline bool IntelTriangleValid(const IGFX_BATCH_COMMAND& cmd)
         }
         pos += n;
     }
-    return pos == cmd.Count;
+    // i915g emits a separate 13-word inline TRILIST per triangle.
+    const UINT32 xmax = IntelCoordLimit(dst.Width), ymax = IntelCoordLimit(dst.Height);
+    if (pos == cmd.Count) return false;
+    while (pos < cmd.Count)
+    {
+        if (cmd.Count - pos < 13 || cmd.Words[pos++] != 0x7f00000b) return false;
+        for (UINT32 v = 0; v < 3; ++v, pos += 4)
+            if (cmd.Words[pos] > xmax || cmd.Words[pos+1] > ymax || cmd.Words[pos+2])
+                return false;
+    }
+    return true;
 }
 
-inline bool IntelBatchValid(const IGFX_BATCH_COMMAND& cmd)
+// The only legal dimensions come from the full clear or drawing rectangle.
+// The ordered decoder above also requires that operand at the expected slot.
+inline bool IntelBatchValid(const IGFX_BATCH_COMMAND& cmd, INTEL_BLT_SURFACE* layout = nullptr)
 {
-    if (cmd.Magic != IGFX_RENDER_MAGIC || cmd.Version != IGFX_BATCH_VERSION ||
-        cmd.TargetIndex != IGFX_RENDER_SLOT || cmd.Count > IGFX_BATCH_MAX_WORDS ||
+    const bool legacy = cmd.Version == 2;
+    if (cmd.Magic != IGFX_RENDER_MAGIC || (!legacy && cmd.Version != IGFX_BATCH_VERSION) ||
+        cmd.TargetIndex != IGFX_RENDER_SLOT || cmd.Count > (legacy ? 65u : IGFX_BATCH_MAX_WORDS) ||
         cmd.RelocWord >= cmd.Count) return false;
     for (UINT32 i = cmd.Count; i < IGFX_BATCH_MAX_WORDS; ++i)
         if (cmd.Words[i]) return false;
-    if (cmd.Usage == IGFX_BATCH_RENDER) return IntelTriangleValid(cmd);
-
-    // One full 64x64 XY_COLOR_BLT, ARGB8888, pitch 256. Only color varies.
     const UINT32* w = cmd.Words;
-    return cmd.Usage == IGFX_BATCH_FILL && cmd.Count == 6 && cmd.RelocWord == 4 &&
-           w[0] == 0x54300004 && w[1] == 0x03f00100 && !w[2] &&
-           w[3] == 0x00400040 && !w[4];
+    const bool draw = cmd.Usage == IGFX_BATCH_RENDER;
+    if (draw ? cmd.Count < 65 : (cmd.Usage != IGFX_BATCH_FILL || cmd.Count != 6))
+        return false;
+    const UINT32 extent = draw ? w[50] : w[3];
+    INTEL_BLT_SURFACE dst = {};
+    dst.Width = (extent & 0xffff) + (draw ? 1u : 0u);
+    dst.Height = (extent >> 16) + (draw ? 1u : 0u);
+    if (!dst.Width || !dst.Height || dst.Width > IGFX_TARGET_MAX_SIDE ||
+        dst.Height > IGFX_TARGET_MAX_SIDE ||
+        (legacy && (dst.Width != IGFX_SMOKE_SIDE || dst.Height != IGFX_SMOKE_SIDE)))
+        return false;
+    dst.Pitch = (dst.Width * 4 + 63) & ~63u;
+    dst.Size = dst.Pitch * dst.Height;
+    if (draw)
+    {
+        if (!IntelTriangleValid(cmd, dst)) return false;
+    }
+    else if (cmd.RelocWord != 4 || w[0] != 0x54300004 ||
+             w[1] != (0x03f00000u | dst.Pitch) || w[2] || w[4]) return false;
+    if (layout) *layout = dst;
+    return true;
 }
 
 inline bool IntelRenderOpValid(ULONG op)
@@ -119,16 +154,18 @@ inline bool IntelRenderCommandValid(const IGFX_RENDER_COMMAND& cmd)
            cmd.TargetIndex == IGFX_RENDER_SLOT && IntelRenderOpValid(cmd.Operation);
 }
 
-inline bool IntelRenderPlacementValid(ULONG base, ULONG limit)
+// Dst.Size holds page-rounded usable capacity, excluding both guard pages.
+inline bool IntelRenderPlacementValid(ULONG base, ULONG limit, ULONG capacity)
 {
-    return !(base & 4095u) && base <= limit && IGFX_RENDER_ALLOCATION <= limit - base;
+    return capacity && capacity <= IGFX_TARGET_MAX_BYTES && !(capacity & 4095u) &&
+           !(base & 4095u) && base <= limit && capacity + 2 * IGFX_RENDER_GUARD <= limit - base;
 }
 
 // Never reuse a prior placement if the new one is unresolved or invalid.
 inline bool IntelRenderRelocate(INTEL_BLT& b, ULONG segment, ULONG high, ULONG low, ULONG limit)
 {
     b.Dst.Offset = 0xffffffffu;
-    if (segment != 1 || high || !IntelRenderPlacementValid(low, limit)) return false;
+    if (segment != 1 || high || !IntelRenderPlacementValid(low, limit, b.Dst.Size)) return false;
     b.Dst.Offset = low + IGFX_RENDER_GUARD;
     return true;
 }
@@ -137,11 +174,18 @@ inline bool IntelSubmissionValid(const INTEL_BLT& b, ULONG limit)
 {
     if (!IntelBltValid(b, limit)) return false;
     if (!b.RenderOp) return true;
-    const bool valid = b.RenderOp == INTEL_RENDER_BATCH ? IntelBatchValid(b.Batch)
-                                                        : IntelRenderOpValid(b.RenderOp);
-    return valid && !b.Copy && !b.Count &&
-           b.Dst.Width == IGFX_SMOKE_SIDE && b.Dst.Height == IGFX_SMOKE_SIDE &&
-           b.Dst.Pitch == IGFX_SMOKE_SIDE * 4 && b.Dst.Size == IGFX_RENDER_BYTES &&
-           b.Dst.Offset >= IGFX_RENDER_GUARD &&
-           IntelRenderPlacementValid(b.Dst.Offset - IGFX_RENDER_GUARD, limit);
+    if (b.Copy || b.Count || b.Dst.Offset < IGFX_RENDER_GUARD ||
+        !IntelRenderPlacementValid(b.Dst.Offset - IGFX_RENDER_GUARD, limit, b.Dst.Size))
+        return false;
+    if (b.RenderOp == INTEL_RENDER_BATCH)
+    {
+        INTEL_BLT_SURFACE expected;
+        return IntelBatchValid(b.Batch, &expected) && expected.Width == b.Dst.Width &&
+               expected.Height == b.Dst.Height && expected.Pitch == b.Dst.Pitch &&
+               expected.Size <= b.Dst.Size &&
+               (b.Batch.Version != 2 || b.Dst.Size == IGFX_RENDER_BYTES);
+    }
+    return IntelRenderOpValid(b.RenderOp) && b.Dst.Width == IGFX_SMOKE_SIDE &&
+           b.Dst.Height == IGFX_SMOKE_SIDE && b.Dst.Pitch == IGFX_SMOKE_SIDE * 4 &&
+           b.Dst.Size == IGFX_RENDER_BYTES;
 }

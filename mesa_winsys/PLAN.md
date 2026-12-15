@@ -20,8 +20,9 @@ Fri915 owns the KMD, the versioned command definition in `common/igfx_shared.h` 
 4. **3.2c passed on the SX280.** Linear mapping, writes, relocation rollback, fence references and cleanup passed with synchronous submissions. Stress and timeout testing remain open.
 5. **3.2d passed on the SX280.** The [Gallium probe](../tests/BATCH.md) submitted validated Mesa batches through D3DKMTRender. The 6-word fill and 65-word triangle passed hardware readback with guard checks. The triangle covered 1,352 pixels with center FF7D433F.
 6. **3.2e and 3.3 passed on the SX280.** Mesa i915 WGL returned 1,352 pixels with matching readback and presented RGB (125, 67, 63) across repeated runs. The original Windows winsys adjusted the unused line width before submission.
-7. **3.3a awaits SX280 verification.** [Packet validation tests](../tests/PACKETS.md) cover both native line widths. The KMD keeps the v2 ABI and validates the full packet sequence. Mesa now submits the original GL state unchanged.
+7. **3.3a passed on the SX280.** The old diagnostic, Gallium and WGL returned the original pixels with both native line widths.
+8. **3.3b and 3.3c passed on the SX280.** All [staged tests](../tests/FRAMES.md) passed, including padded 321x241, the two-triangle quad and repeated 640x480 swaps. Spin averaged 15.28 FPS and the 60.11-second stress run averaged 15.62 FPS.
 
 ## Current handoff
 
-See `src/gallium/winsys/i915/wddm/WGL.md` in mesa-fri915. Only the 64x64 depthless test is targeted. Repeated swaps, resize, direct presentation, textures and asynchronous work remain separate follow-ups.
+Next is 3.3d, depth buffers and multiple relocations. The 3.3bc timings include synchronous submission and GDI presentation. Their individual costs remain unmeasured. See `src/gallium/winsys/i915/wddm/WGL.md` in mesa-fri915 for the test procedure.

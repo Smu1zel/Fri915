@@ -42,9 +42,13 @@ typedef struct _IGFX_RENDER_COMMAND
     UINT32 TargetIndex;
 } IGFX_RENDER_COMMAND;
 
-// V2 carries one complete linear fill or one inline triangle. No batch chaining.
-#define IGFX_BATCH_VERSION 2u
-#define IGFX_BATCH_MAX_WORDS 65u
+// V2 is the 284-byte prefix (64x64, one primitive). V3 allows a full
+// linear fill or 52 state words and up to five inline triangle packets.
+#define IGFX_BATCH_V2_BYTES 284u
+#define IGFX_BATCH_VERSION 3u
+#define IGFX_BATCH_MAX_WORDS 117u
+#define IGFX_TARGET_MAX_SIDE 1024u
+#define IGFX_TARGET_MAX_BYTES (IGFX_TARGET_MAX_SIDE * IGFX_TARGET_MAX_SIDE * 4u)
 #define IGFX_BATCH_RENDER 1u
 #define IGFX_BATCH_FILL 4u
 typedef struct _IGFX_BATCH_COMMAND
