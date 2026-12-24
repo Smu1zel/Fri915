@@ -155,7 +155,17 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - "Non-zero reference count" is a message of apitrace's `d3dretrace.exe`, not of the driver.
   - `FRI915_UMD_LOG=file` logs refused calls. `FRI915_UMD_STATS=1` adds frame times, and `FRI915_ICD_STATS` does so for OpenGL.
   - The screen is black for about a quarter of a second when Aero is switched on again.
-  - [ ] White textures that flash in some games: not reproduced. The refused draws above may have been the cause.
+  - [x] **Flashes in fullscreen games without VSync** (Half-Life 2, 8.14.1.6). Gen 3 changes the picture only at the next vertical blank, but the driver tells Windows that it can do so at once. The game then drew its next frame into the picture that was still visible. Such work, with all that follows it, now stays in the ring until the vertical blank interrupt starts it (`RingHeld` in `kmd/hw/gen3_hw.cxx`).
+    - [x] `flip-check` starts each frame red and presents it green. PiKVM showed red in 10 of 10 pictures before the fix and in none of 12 after it.
+    - [x] The driver starts held work itself when the pipe stops or the ring is full, so that nothing can wait forever.
+    - [ ] With one back buffer, the frame rate now moves in steps of the refresh rate (60, 30, 20) even without VSync. Half-Life 2 runs at 20 to 30. Drawing into a hidden buffer and copying it at the end would avoid that.
+  - [x] **Wrong colors on fogged surfaces** (Half-Life 2, 8.14.1.6): neon green and yellow panels on the dam. Gen 3 has eight texture coordinates. Nine sent fog as a ninth, and i915g then read the first one instead. Fog now uses the separate fog register (`TGSI_SEMANTIC_FOG`), which also makes fogged vertices 12 bytes smaller.
+    - [x] `ps-check` draws eight coordinates together with fog. Before the fix 3,456 of 4,096 pixels were wrong, now none.
+    - [ ] Table fog (`FOGTABLEMODE`) with all eight coordinates still needs a ninth for the position and gets the first one ("Exceeded max generics").
+  - [x] **All 16 samplers.** Direct3D 9 programs may use 16 textures. i915g had room for 8 and crashed with more, and the kernel driver refused the commands. The hardware has 16. `ps-check` and `exec-test` cover this.
+  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.6, as do `sleep-check monitor` and the host tests. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
+  - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. That is the capture and not the driver: reset its stream. A screen capture on the PC itself shows the real picture.
+  - [ ] White textures that flash in other games: check them again with this fix.
   - [ ] Give `igfxumd32.dll` a version resource. Programs see driver version 0 (`GetAdapterIdentifier`).
   - [ ] More games and programs.
   - [ ] Enable hardware-accelerated Windows 8.1 DWM (`d3d10level9` FL 9_1) and Direct2D/DirectWrite.
