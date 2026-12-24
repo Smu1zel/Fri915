@@ -336,6 +336,34 @@ VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelPostingRead32(Dev, INTEL_REG_IER);
 }
 
+static VOID Gen3ReadState(_In_ const INTEL_HW_DEVICE* Dev, _Out_ INTEL_GPU_STATE* State)
+{
+    PAGED_CODE();
+    RtlZeroMemory(State, sizeof(*State));
+    if (!Dev->RingInitialized || !Dev->Powered) return;
+    State->Acthd = IntelRead32(Dev, INTEL_REG_ACTHD);
+    State->Ipehr = IntelRead32(Dev, INTEL_REG_IPEHR);
+    State->Ipeir = IntelRead32(Dev, INTEL_REG_IPEIR);
+    State->InstDone = IntelRead32(Dev, INTEL_REG_INSTDONE);
+    State->Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD);
+    State->Tail = IntelRead32(Dev, INTEL_REG_PRB0_TAIL);
+    State->Isr = IntelRead32(Dev, INTEL_REG_ISR);
+    State->PageErrors = IntelRead32(Dev, INTEL_REG_PGTBL_ER);
+    const ULONG Head = (State->Head & GEN3_RING_HEAD_ADDR_MASK) / sizeof(ULONG);
+    for (ULONG i = 0; i < RTL_NUMBER_OF(State->Ring); ++i)
+        State->Ring[i] = Dev->RingCpuBase[(Head + 4 - RTL_NUMBER_OF(State->Ring) + i) &
+                                          (GEN3_RING_MASK / sizeof(ULONG))];
+    for (ULONG i = 0; i + 4 < RTL_NUMBER_OF(State->Ring); ++i)
+        if (State->Ring[i] == GEN3_MI_BATCH_BUFFER_START) State->BatchAddress = State->Ring[i + 1] & ~3u;
+    if (!State->BatchAddress || State->BatchAddress > Dev->ApertureSize - sizeof(State->Batch)) return;
+    PHYSICAL_ADDRESS Phys = Dev->AperturePhys;
+    Phys.QuadPart += State->BatchAddress;
+    volatile ULONG* Batch = (volatile ULONG*)MmMapIoSpace(Phys, sizeof(State->Batch), MmWriteCombined);
+    if (!Batch) return;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(State->Batch); ++i) State->Batch[i] = Batch[i];
+    MmUnmapIoSpace((PVOID)Batch, sizeof(State->Batch));
+}
+
 static NTSTATUS Gen3ResetRing(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -1330,6 +1358,7 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3Smoke,
 #endif
     Gen3ResetRing,
+    Gen3ReadState,
     Gen3SetPointerShape,
     Gen3SetPointerPosition,
     Gen3KillPointer,

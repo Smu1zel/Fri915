@@ -39,6 +39,7 @@ Environment:
 #define INTEL_REG_PGTBL_CTL         0x02020
 
 // Common Primary Render Ringbuffer (PRB0) & Hardware Status Page
+#define INTEL_REG_PGTBL_ER          0x02024
 #define INTEL_REG_PRB0_TAIL         0x02030
 #define INTEL_REG_PRB0_HEAD         0x02034
 #define INTEL_REG_PRB0_START        0x02038

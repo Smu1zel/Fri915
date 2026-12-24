@@ -1193,9 +1193,21 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RestartFromTimeout(VOID)
     return STATUS_SUCCESS;
 }
 
+extern "C" INTEL_GPU_STATE g_GpuState;
+INTEL_GPU_STATE g_GpuState;
+
 NTSTATUS BASIC_DISPLAY_DRIVER::CollectDbgInfo(_In_ CONST DXGKARG_COLLECTDBGINFO* pCollectDbgInfo)
 {
-    UNREFERENCED_PARAMETER(pCollectDbgInfo);
+    // Called before the reset. The state goes into the crash or watchdog dump, and stays
+    // here for the debugger: dd igfxkmd!g_GpuState.
+    if (!m_HwDevice.Ops || !m_HwDevice.Ops->ReadState || KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_SUCCESS;
+    m_HwDevice.Ops->ReadState(&m_HwDevice, &g_GpuState);
+    IGFX_LOG_ERR("GPU stopped: ACTHD=%08X IPEHR=%08X IPEIR=%08X INSTDONE=%08X", g_GpuState.Acthd,
+                 g_GpuState.Ipehr, g_GpuState.Ipeir, g_GpuState.InstDone);
+    if (pCollectDbgInfo && pCollectDbgInfo->pBuffer)
+        RtlCopyMemory(pCollectDbgInfo->pBuffer, &g_GpuState,
+                      min(pCollectDbgInfo->BufferSize, sizeof(g_GpuState)));
     return STATUS_SUCCESS;
 }
 

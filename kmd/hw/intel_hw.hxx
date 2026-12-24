@@ -102,12 +102,23 @@ typedef struct _INTEL_HW_OPS
     NTSTATUS (*Smoke)(INTEL_HW_DEVICE* Dev, ULONG Operation, UINT32* Pixels, UINT32* Completed);
 #endif
     NTSTATUS (*ResetRing)(_Inout_ INTEL_HW_DEVICE* Dev);
+    VOID     (*ReadState)(_In_ const INTEL_HW_DEVICE* Dev, _Out_ struct INTEL_GPU_STATE* State);
     NTSTATUS (*SetPointerShape)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
     NTSTATUS (*SetPointerPosition)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
     VOID     (*KillPointer)(_In_ INTEL_HW_DEVICE* Dev);
     VOID     (*SetPower)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);
     VOID     (*SetOutput)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
 } INTEL_HW_OPS;
+
+// What the GPU was doing when it stopped
+struct INTEL_GPU_STATE
+{
+    ULONG Acthd, Ipehr, Ipeir, InstDone;
+    ULONG Head, Tail, Isr, PageErrors;
+    ULONG Ring[32];     // Up to four words after the head
+    ULONG BatchAddress; // Of the last batch that the ring started before the head
+    ULONG Batch[2048];
+};
 
 typedef struct _INTEL_HW_DEVICE
 {
