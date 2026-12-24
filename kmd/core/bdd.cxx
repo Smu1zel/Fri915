@@ -159,12 +159,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetPowerState(_In_  ULONG              HardwareUi
 {
     PAGED_CODE();
 
-    UNREFERENCED_PARAMETER(ActionType);
-
     BDD_ASSERT((HardwareUid < MAX_CHILDREN) || (HardwareUid == DISPLAY_ADAPTER_HW_ID));
 
     if (HardwareUid == DISPLAY_ADAPTER_HW_ID)
     {
+        IGFX_LOG_INFO("SetPowerState(adapter, D%u, action %u)", DevicePowerState - PowerDeviceD0, ActionType);
+        // Windows shows the progress of hibernation on a screen that is still on.
+        IntelHwSetPower(&m_HwDevice, DevicePowerState == PowerDeviceD0, ActionType != PowerActionSleep);
         if (DevicePowerState == PowerDeviceD0)
         {
 
@@ -180,14 +181,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetPowerState(_In_  ULONG              HardwareUi
 
         // Store new adapter power state
         m_AdapterPowerState = DevicePowerState;
-
-        // There is nothing to do to specifically power up/down the display adapter
         return STATUS_SUCCESS;
     }
     else
     {
-        // TODO: This is where the specified monitor should be powered up/down
-        NOTHING;
+        IGFX_LOG_INFO("SetPowerState(monitor, D%u, action %u)", DevicePowerState - PowerDeviceD0, ActionType);
+        IntelHwSetOutput(&m_HwDevice, DevicePowerState == PowerDeviceD0);
         return STATUS_SUCCESS;
     }
 }

@@ -76,6 +76,9 @@ typedef struct _INTEL_DISPLAY_TIMING
 // Largest hardware mouse pointer, in both directions
 #define INTEL_POINTER_SIDE 64u
 
+// Room for the registers that are kept during sleep
+#define INTEL_SAVED_REGS 48u
+
 typedef struct _INTEL_HW_DEVICE INTEL_HW_DEVICE;
 
 typedef struct _INTEL_HW_OPS
@@ -102,6 +105,8 @@ typedef struct _INTEL_HW_OPS
     NTSTATUS (*SetPointerShape)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
     NTSTATUS (*SetPointerPosition)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
     VOID     (*KillPointer)(_In_ INTEL_HW_DEVICE* Dev);
+    VOID     (*SetPower)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);
+    VOID     (*SetOutput)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
 } INTEL_HW_OPS;
 
 typedef struct _INTEL_HW_DEVICE
@@ -185,6 +190,14 @@ typedef struct _INTEL_HW_DEVICE
     BOOLEAN                CursorWanted;    // By Windows
     BOOLEAN                CursorAllowed;   // The pipe is running and not blanked
     BOOLEAN                CursorShown;
+
+    // Power. While Powered is FALSE the registers read as all ones.
+    volatile BOOLEAN       Powered;
+    BOOLEAN                OutputOn;        // Signal to the monitor
+    ULONG*                 SavedGtt;        // Stands in for the page table during sleep
+    ULONG                  SavedPgtblCtl;
+    ULONG                  SavedChipsetFlush[2];
+    ULONG                  SavedRegs[INTEL_SAVED_REGS];
 } INTEL_HW_DEVICE;
 
 // Generation-agnostic lifecycle & dispatch entry points
@@ -242,6 +255,12 @@ NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* 
 NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
 NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
 VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev); // Before a bug check, at any IRQL
+
+// Going down keeps what is needed to come back up. KeepDisplay leaves the screen on, for hibernation.
+VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);
+
+// Signal to the monitor. Setting a mode turns it on.
+VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
 
 // Adopt the first detailed timing of a validated EDID as the preferred mode.
 VOID IntelHwAdoptEdidMode(_In_reads_(128) const UCHAR* Edid);

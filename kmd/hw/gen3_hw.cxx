@@ -24,6 +24,7 @@ Environment:
 #include "gen3_blt.hxx"
 #include "gen3_sdvo.hxx"
 #include "gen3_cursor.hxx"
+#include "gen3_power.hxx"
 #include "intel_render.hxx"
 #include "gen3_smoke.hxx"
 #if DBG
@@ -203,8 +204,6 @@ static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     return STATUS_SUCCESS;
 }
 
-static void Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev);
-
 static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -307,8 +306,8 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     return STATUS_SUCCESS;
 }
 
-// Called during startup and at PASSIVE_LEVEL while VidSch has suspended submission.
-static void Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
+// Called during startup, after sleep and at PASSIVE_LEVEL while VidSch has suspended submission.
+VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     IntelWrite32(Dev, INTEL_REG_IER, 0);
     IntelWrite32(Dev, INTEL_REG_IMR, 0xFFFFFFFFu);
@@ -364,17 +363,46 @@ static NTSTATUS Gen3ResetRing(_Inout_ INTEL_HW_DEVICE* Dev)
 // CPU writes to system memory can linger in the host bridge, where the GPU does
 // not see them. The bridge exposes a page whose writes drain them. Its address
 // sits in bridge config space and is normally assigned by the BIOS.
+VOID Gen3GetChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev, _Out_writes_(2) ULONG* Value)
+{
+    PAGED_CODE();
+
+    Value[0] = Value[1] = 0;
+    // Dxgkrnl only reads the display device's own config space.
+#pragma warning(suppress : 4996)
+    HalGetBusDataByOffset(PCIConfiguration, 0, 0, Value, Dev->ChipInfo->NeedsGfxHws ? 0x70 : 0x60,
+                          Dev->ChipInfo->NeedsGfxHws ? 8 : 4);
+}
+
+// The BIOS should set the address again after sleep. Do it here if it has not.
+VOID Gen3RestoreChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    ULONG Now[2];
+    Gen3GetChipsetFlush(Dev, Now);
+    if (Dev->ChipsetFlushPage == NULL ||
+        (Now[0] == Dev->SavedChipsetFlush[0] && Now[1] == Dev->SavedChipsetFlush[1])) return;
+    IGFX_LOG_INFO("Chipset flush page %08X%08X after sleep, was %08X%08X", Now[1], Now[0],
+                  Dev->SavedChipsetFlush[1], Dev->SavedChipsetFlush[0]);
+    // The enable bit is in the low half, so that goes last.
+    ULONG Value[2] = { Dev->SavedChipsetFlush[0], Dev->SavedChipsetFlush[1] };
+    if (Dev->ChipInfo->NeedsGfxHws)
+    {
+#pragma warning(suppress : 4996)
+        HalSetBusDataByOffset(PCIConfiguration, 0, 0, &Value[1], 0x74, 4);
+    }
+#pragma warning(suppress : 4996)
+    HalSetBusDataByOffset(PCIConfiguration, 0, 0, &Value[0], Dev->ChipInfo->NeedsGfxHws ? 0x70 : 0x60, 4);
+}
+
 static VOID Gen3InitChipsetFlush(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    const ULONG Offset = Dev->ChipInfo->NeedsGfxHws ? 0x70 : 0x60;
-    ULONG Value[2] = {};
-    const ULONG Bytes = Dev->ChipInfo->NeedsGfxHws ? 8 : 4;
+    ULONG Value[2];
     Dev->ChipsetFlushPage = NULL;
-    // Dxgkrnl only reads the display device's own config space.
-#pragma warning(suppress : 4996)
-    if (HalGetBusDataByOffset(PCIConfiguration, 0, 0, Value, Offset, Bytes) != Bytes) return;
+    Gen3GetChipsetFlush(Dev, Value);
     if ((Value[0] & 1) && (Value[0] & ~(PAGE_SIZE - 1)))
     {
         PHYSICAL_ADDRESS Phys;
@@ -466,6 +494,12 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
         return Status;
     }
 
+    Status = Gen3PowerInit(Dev);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
     Gen3InitChipsetFlush(Dev);
     Gen3DetectOutput(Dev);
     Gen3CursorInit(Dev);
@@ -477,6 +511,7 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
     PAGED_CODE();
 
     Gen3CursorCleanup(Dev);
+    Gen3PowerCleanup(Dev);
 
     // Disable GPU interrupts and stop PRB0
     if (Dev->MmioBase != NULL)
@@ -788,6 +823,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
 
     if (Dev->SdvoPort) Gen3SdvoEnable(Dev);
+    Dev->OutputOn = TRUE;
     Gen3CursorAllow(Dev, TRUE);
     Gen3DumpState(Dev);
     return STATUS_SUCCESS;
@@ -848,6 +884,12 @@ static VOID Gen3ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible)
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
 }
 
+// Windows may still change the page table while the chip sleeps. Then the copy counts.
+static volatile ULONG* Gen3Gtt(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->Powered ? Dev->GttBase : Dev->SavedGtt;
+}
+
 static NTSTATUS Gen3GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
                                 _In_    ULONG            ApertureByteOffset,
                                 _In_    PMDL             Mdl,
@@ -861,22 +903,23 @@ static NTSTATUS Gen3GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
     }
 
     ULONG StartPage = ApertureByteOffset >> PAGE_SHIFT;
-    ULONG MaxPages  = (ULONG)(Dev->GttSize / sizeof(ULONG));
+    ULONG MaxPages  = (ULONG)min(Dev->GttSize / sizeof(ULONG), Dev->ApertureSize >> PAGE_SHIFT);
     if ((StartPage >= MaxPages) || (PageCount > (MaxPages - StartPage)))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
+    volatile ULONG* Gtt = Gen3Gtt(Dev);
     PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Mdl);
     for (ULONG i = 0; i < PageCount; ++i)
     {
         ULONG Pte = ((ULONG)(PfnArray[MdlPageOffset + i] << PAGE_SHIFT)) | GEN3_GTT_PTE_VALID |
                     (Snooped ? GEN3_GTT_PTE_SNOOPED : 0);
-        WRITE_REGISTER_ULONG(&Dev->GttBase[StartPage + i], Pte);
+        WRITE_REGISTER_ULONG(&Gtt[StartPage + i], Pte);
     }
 
     // Posting read to flush GTT writes
-    (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + PageCount - 1]);
+    (VOID)READ_REGISTER_ULONG(&Gtt[StartPage + PageCount - 1]);
     return STATUS_SUCCESS;
 }
 
@@ -890,19 +933,20 @@ static NTSTATUS Gen3GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
     }
 
     ULONG StartPage = ApertureByteOffset >> PAGE_SHIFT;
-    ULONG MaxPages  = (ULONG)(Dev->GttSize / sizeof(ULONG));
+    ULONG MaxPages  = (ULONG)min(Dev->GttSize / sizeof(ULONG), Dev->ApertureSize >> PAGE_SHIFT);
     if ((StartPage >= MaxPages) || (PageCount > (MaxPages - StartPage)))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
+    volatile ULONG* Gtt = Gen3Gtt(Dev);
     for (ULONG i = 0; i < PageCount; ++i)
     {
-        WRITE_REGISTER_ULONG(&Dev->GttBase[StartPage + i], Dev->ScratchPagePte);
+        WRITE_REGISTER_ULONG(&Gtt[StartPage + i], Dev->ScratchPagePte);
     }
 
     // Posting read to flush GTT writes
-    (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + PageCount - 1]);
+    (VOID)READ_REGISTER_ULONG(&Gtt[StartPage + PageCount - 1]);
     return STATUS_SUCCESS;
 }
 
@@ -1105,10 +1149,11 @@ static NTSTATUS Gen3Smoke(INTEL_HW_DEVICE* Dev, ULONG op, UINT32* pixels, UINT32
 }
 #endif
 
-static VOID Gen3EnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable)
+VOID Gen3EnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable)
 {
     if (Dev->MmioBase == NULL) return;
     Dev->VSyncEnabled = Enable;
+    if (!Dev->Powered) return; // Set on the way up
     // Also clears any status latched while the source was off.
     IntelWrite32(Dev, INTEL_REG_PIPEASTAT,
                  (Enable ? GEN3_PIPESTAT_VBLANK_ENABLE : 0) | GEN3_PIPESTAT_VBLANK_STATUS);
@@ -1121,7 +1166,8 @@ static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
     *OutEvents = 0;
     *OutCompletedFence = 0;
 
-    if (!Dev->RingInitialized || (Dev->MmioBase == NULL) || (Dev->HwsCpuBase == NULL))
+    // Other devices on the same line may interrupt while the chip sleeps.
+    if (!Dev->RingInitialized || !Dev->Powered || (Dev->MmioBase == NULL) || (Dev->HwsCpuBase == NULL))
     {
         return FALSE;
     }
@@ -1213,7 +1259,9 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3ResetRing,
     Gen3SetPointerShape,
     Gen3SetPointerPosition,
-    Gen3KillPointer
+    Gen3KillPointer,
+    Gen3SetPower,
+    Gen3SetOutput
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

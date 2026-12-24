@@ -23,4 +23,10 @@ Environment:
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID);
 
+// Shared with gen3_power.cxx. The ring starts empty, while nothing is submitted.
+VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev);
+VOID Gen3EnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable);
+VOID Gen3GetChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev, _Out_writes_(2) ULONG* Value);
+VOID Gen3RestoreChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev);
+
 #endif // _GEN3_HW_HXX_

@@ -303,6 +303,26 @@ NTSTATUS IntelHwSetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     return Dev->Ops->SetMode(Dev, Pipe, Timing);
 }
 
+VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay)
+{
+    PAGED_CODE();
+
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->SetPower != NULL))
+    {
+        Dev->Ops->SetPower(Dev, On, KeepDisplay);
+    }
+}
+
+VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
+{
+    PAGED_CODE();
+
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->SetOutput != NULL))
+    {
+        Dev->Ops->SetOutput(Dev, On);
+    }
+}
+
 #pragma code_seg(push)
 #pragma code_seg()
 // Non-paged hardware ops (may be called at DISPATCH_LEVEL or DIRQL, e.g., SetVidPnSourceAddress / GetScanLine / BuildPagingBuffer)

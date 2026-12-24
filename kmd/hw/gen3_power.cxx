@@ -1,0 +1,259 @@
+/*++
+
+Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
+
+Module Name:
+
+    gen3_power.cxx
+
+Abstract:
+
+    Sleep, resume and monitor power of Gen 3. In S3 the chip loses its registers.
+    System memory survives, and with it the ring, the status page, the pointer
+    images and on a Q35 also the page table. Nothing promises that for the page
+    table on every board, so it is compared with a copy.
+
+Environment:
+
+    Kernel mode only
+
+--*/
+
+#include "bdd.hxx"
+#include "gen3_hw.hxx"
+#include "gen3_regs.hxx"
+#include "gen3_sdvo.hxx"
+#include "gen3_cursor.hxx"
+#include "gen3_power.hxx"
+
+#pragma code_seg("PAGE")
+
+// Set up by the BIOS and never touched by this driver. The upper half of a masked
+// register selects the bits that a write changes.
+static const struct { ULONG Reg; BOOLEAN Masked; } g_BiosRegs[] =
+{
+    { INTEL_REG_INSTPM,        TRUE  },
+    { INTEL_REG_MI_ARB_STATE,  TRUE  },
+    { INTEL_REG_CACHE_MODE_0,  TRUE  },
+    { INTEL_REG_FW_BLC,        FALSE },
+    { INTEL_REG_FW_BLC2,       FALSE },
+    { INTEL_REG_DSPARB,        FALSE },
+    { INTEL_REG_D_STATE,       FALSE },
+    { INTEL_REG_DSPCLK_GATE_D, FALSE },
+    { INTEL_REG_RENCLK_GATE_D1, FALSE },
+    { INTEL_REG_RENCLK_GATE_D2, FALSE },
+};
+// Scratch registers that the video BIOS keeps its own state in
+static const struct { ULONG Reg; ULONG Count; } g_BiosScratch[] =
+{
+    { INTEL_REG_SWF0, 16 },
+    { INTEL_REG_SWF1, 16 },
+    { INTEL_REG_SWF3, 3 },
+};
+static_assert(RTL_NUMBER_OF(g_BiosRegs) + 16 + 16 + 3 <= INTEL_SAVED_REGS, "Room for the BIOS registers");
+
+static VOID PowerSleepMs(_In_ ULONG Milliseconds)
+{
+    LARGE_INTEGER Interval;
+    Interval.QuadPart = -10000LL * (LONGLONG)Milliseconds;
+    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+}
+
+// The BAR is larger than the table: one entry for every page of the aperture
+static ULONG GttEntries(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return (ULONG)min(Dev->GttSize / sizeof(ULONG), Dev->ApertureSize >> PAGE_SHIFT);
+}
+
+NTSTATUS Gen3PowerInit(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    // Up front, because going to sleep must not fail
+    Dev->SavedGtt = (ULONG*)ExAllocatePoolWithTag(NonPagedPool, GttEntries(Dev) * sizeof(ULONG), 'ttGI');
+    if (Dev->SavedGtt == NULL)
+    {
+        IGFX_LOG_ERR("No memory to keep the page table during sleep");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Dev->Powered = TRUE;
+    return STATUS_SUCCESS;
+}
+
+VOID Gen3PowerCleanup(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (Dev->SavedGtt != NULL)
+    {
+        ExFreePoolWithTag(Dev->SavedGtt, 'ttGI');
+        Dev->SavedGtt = NULL;
+    }
+}
+
+static VOID SaveBiosRegs(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    ULONG n = 0;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_BiosRegs); ++i)
+    {
+        Dev->SavedRegs[n++] = IntelRead32(Dev, g_BiosRegs[i].Reg);
+    }
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_BiosScratch); ++i)
+    {
+        for (ULONG j = 0; j < g_BiosScratch[i].Count; ++j)
+        {
+            Dev->SavedRegs[n++] = IntelRead32(Dev, g_BiosScratch[i].Reg + j * 4);
+        }
+    }
+}
+
+static VOID RestoreBiosRegs(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    ULONG n = 0;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_BiosRegs); ++i, ++n)
+    {
+        const ULONG Now = IntelRead32(Dev, g_BiosRegs[i].Reg);
+        if (Now == Dev->SavedRegs[n]) continue;
+        IGFX_LOG_INFO("  %05X: %08X after sleep, was %08X", g_BiosRegs[i].Reg, Now, Dev->SavedRegs[n]);
+        IntelWrite32(Dev, g_BiosRegs[i].Reg,
+                     g_BiosRegs[i].Masked ? 0xFFFF0000u | Dev->SavedRegs[n] : Dev->SavedRegs[n]);
+    }
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_BiosScratch); ++i)
+    {
+        for (ULONG j = 0; j < g_BiosScratch[i].Count; ++j)
+        {
+            IntelWrite32(Dev, g_BiosScratch[i].Reg + j * 4, Dev->SavedRegs[n++]);
+        }
+    }
+}
+
+static VOID DisplayOff(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    ULONG Value = IntelRead32(Dev, INTEL_REG_DSPACNTR);
+    if (Value & GEN3_DISPPLANE_ENABLE)
+    {
+        IntelWrite32(Dev, INTEL_REG_DSPACNTR, Value & ~GEN3_DISPPLANE_ENABLE);
+        IntelWrite32(Dev, INTEL_REG_DSPABASE, IntelRead32(Dev, INTEL_REG_DSPABASE));
+        IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
+        PowerSleepMs(20);
+    }
+    Value = IntelRead32(Dev, INTEL_REG_PIPEACONF);
+    if (Value & GEN3_PIPECONF_ENABLE)
+    {
+        IntelWrite32(Dev, INTEL_REG_PIPEACONF, Value & ~GEN3_PIPECONF_ENABLE);
+        IntelPostingRead32(Dev, INTEL_REG_PIPEACONF);
+        PowerSleepMs(20);
+    }
+    IntelWrite32(Dev, INTEL_REG_DPLL_A, IntelRead32(Dev, INTEL_REG_DPLL_A) & ~GEN3_DPLL_VCO_ENABLE);
+    IntelPostingRead32(Dev, INTEL_REG_DPLL_A);
+}
+
+static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
+{
+    // Windows has stopped sending work. Let the chip finish what it has.
+    ULONG Head = 0, Waited = 0;
+    for (; Waited < 100; ++Waited)
+    {
+        Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
+        if (Head == Dev->RingTail) break;
+        PowerSleepMs(1);
+    }
+    if (Head != Dev->RingTail) IGFX_LOG_WARN("PRB0 still busy before sleep: head=%x tail=%x", Head, Dev->RingTail);
+    Dev->SubmissionStopped = TRUE;
+
+    Gen3CursorAllow(Dev, FALSE);
+    if (!KeepDisplay)
+    {
+        Gen3SetOutput(Dev, FALSE);
+        DisplayOff(Dev);
+    }
+
+    IntelWrite32(Dev, INTEL_REG_IER, 0);
+    IntelWrite32(Dev, INTEL_REG_IMR, 0xFFFFFFFFu);
+    IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
+    IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
+
+    SaveBiosRegs(Dev);
+    Dev->SavedPgtblCtl = IntelRead32(Dev, INTEL_REG_PGTBL_CTL);
+    Gen3GetChipsetFlush(Dev, Dev->SavedChipsetFlush);
+    // From here on page table changes go to the copy, and interrupts are not ours.
+    READ_REGISTER_BUFFER_ULONG((PULONG)Dev->GttBase, Dev->SavedGtt, GttEntries(Dev));
+    Dev->Powered = FALSE;
+}
+
+static VOID PowerUp(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    const ULONG Entries = GttEntries(Dev);
+    const ULONG Control = IntelRead32(Dev, INTEL_REG_PGTBL_CTL);
+    IGFX_LOG_INFO("After sleep: PGTBL_CTL=%08X was %08X, DPLL_A=%08X PIPEA=%08X SDVOB=%08X VGACNTRL=%08X",
+                  Control, Dev->SavedPgtblCtl, IntelRead32(Dev, INTEL_REG_DPLL_A),
+                  IntelRead32(Dev, INTEL_REG_PIPEACONF), IntelRead32(Dev, INTEL_REG_SDVOB),
+                  IntelRead32(Dev, INTEL_REG_VGACNTRL));
+
+    IntelWrite32(Dev, INTEL_REG_IER, 0);
+    IntelWrite32(Dev, INTEL_REG_IMR, 0xFFFFFFFFu);
+    RestoreBiosRegs(Dev);
+    Gen3RestoreChipsetFlush(Dev);
+
+    if (Control != Dev->SavedPgtblCtl)
+    {
+        IntelWrite32(Dev, INTEL_REG_PGTBL_CTL, Dev->SavedPgtblCtl);
+        IntelPostingRead32(Dev, INTEL_REG_PGTBL_CTL);
+    }
+    ULONG Changed = 0, Wrong = 0;
+    for (ULONG i = 0; i < Entries; ++i)
+    {
+        if (READ_REGISTER_ULONG(&Dev->GttBase[i]) == Dev->SavedGtt[i]) continue;
+        WRITE_REGISTER_ULONG(&Dev->GttBase[i], Dev->SavedGtt[i]);
+        if (READ_REGISTER_ULONG(&Dev->GttBase[i]) != Dev->SavedGtt[i]) ++Wrong;
+        ++Changed;
+    }
+    if (Wrong) IGFX_LOG_ERR("%lu page table entries did not take", Wrong);
+    IGFX_LOG_INFO("Restored %lu of %lu page table entries", Changed, Entries);
+
+    IntelWrite32(Dev, INTEL_REG_GMBUS0, 0); // The pins are ours again, see Gen3DetectOutput
+    Gen3KillPointer(Dev);
+    Dev->CursorShown = FALSE;
+    Dev->OutputOn = FALSE;
+    Dev->Powered = TRUE;
+    Gen3ProgramRing(Dev);
+    Gen3EnableVSync(Dev, Dev->VSyncEnabled);
+    Dev->SubmissionStopped = FALSE;
+}
+
+VOID Gen3SetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay)
+{
+    PAGED_CODE();
+
+    if (!Dev->RingInitialized || Dev->Powered == On) return;
+    const LONGLONG Start = KeQueryPerformanceCounter(NULL).QuadPart;
+    if (On) PowerUp(Dev);
+    else PowerDown(Dev, KeepDisplay);
+    LARGE_INTEGER Frequency;
+    const LONGLONG End = KeQueryPerformanceCounter(&Frequency).QuadPart;
+    IGFX_LOG_INFO("Power %s in %lu ms", On ? "up" : "down", (ULONG)((End - Start) * 1000 / Frequency.QuadPart));
+}
+
+VOID Gen3SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
+{
+    PAGED_CODE();
+
+    if (!Dev->Powered || Dev->OutputOn == On) return;
+    // Without a running pipe there is nothing to send. Setting a mode turns the output on.
+    if (On && !(IntelRead32(Dev, INTEL_REG_PIPEACONF) & GEN3_PIPECONF_ENABLE)) return;
+    if (Dev->SdvoPort)
+    {
+        if (On) Gen3SdvoEnable(Dev);
+        else Gen3SdvoDisable(Dev);
+    }
+    else
+    {
+        // Monitors go to standby when both sync signals stop.
+        const ULONG Off = GEN3_ADPA_HSYNC_CNTL_DIS | GEN3_ADPA_VSYNC_CNTL_DIS;
+        const ULONG Adpa = IntelRead32(Dev, INTEL_REG_ADPA) & ~(GEN3_ADPA_DAC_ENABLE | Off);
+        IntelWrite32(Dev, INTEL_REG_ADPA, Adpa | (On ? GEN3_ADPA_DAC_ENABLE : Off));
+        IntelPostingRead32(Dev, INTEL_REG_ADPA);
+    }
+    Dev->OutputOn = On;
+    IGFX_LOG_INFO("Monitor %s", On ? "on" : "off");
+}

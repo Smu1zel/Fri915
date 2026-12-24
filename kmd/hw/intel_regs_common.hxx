@@ -54,7 +54,12 @@ Environment:
 #define INTEL_REG_IIR               0x020A4
 #define INTEL_REG_IMR               0x020A8
 #define INTEL_REG_ISR               0x020AC
+#define INTEL_REG_INSTPM            0x020C0
 #define INTEL_REG_ACTHD             0x020C8
+#define INTEL_REG_FW_BLC            0x020D8
+#define INTEL_REG_FW_BLC2           0x020DC
+#define INTEL_REG_MI_ARB_STATE      0x020E4
+#define INTEL_REG_CACHE_MODE_0      0x02120
 
 // Common Display Clocks (Pipe A / Pipe B)
 #define INTEL_REG_DPLL_A            0x06014
@@ -65,6 +70,10 @@ Environment:
 #define INTEL_REG_FPB1              0x0604C
 
 // Common Pipe A Timing Registers
+#define INTEL_REG_D_STATE           0x06104
+#define INTEL_REG_DSPCLK_GATE_D     0x06200
+#define INTEL_REG_RENCLK_GATE_D1    0x06204
+#define INTEL_REG_RENCLK_GATE_D2    0x06208
 #define INTEL_REG_HTOTAL_A          0x60000
 #define INTEL_REG_HBLANK_A          0x60004
 #define INTEL_REG_HSYNC_A           0x60008
@@ -101,6 +110,7 @@ Environment:
 #define INTEL_REG_PIPEBCONF         0x71008
 
 // Common Primary Plane A / B Registers
+#define INTEL_REG_DSPARB            0x70030
 #define INTEL_REG_CURACNTR          0x70080
 #define INTEL_REG_CURABASE          0x70084
 #define INTEL_REG_CURAPOS           0x70088
@@ -111,11 +121,14 @@ Environment:
 #define INTEL_REG_DSPASTRIDE        0x70188
 #define INTEL_REG_DSPAPOS           0x7018C
 #define INTEL_REG_DSPASIZE          0x70190
+#define INTEL_REG_SWF1              0x70410
 #define INTEL_REG_DSPBCNTR          0x71180
 #define INTEL_REG_DSPBBASE          0x71184
 #define INTEL_REG_DSPBSTRIDE        0x71188
 
 // Legacy VGA Control
 #define INTEL_REG_VGACNTRL          0x71400
+#define INTEL_REG_SWF0              0x71410
+#define INTEL_REG_SWF3              0x72414
 
 #endif // _INTEL_REGS_COMMON_HXX_

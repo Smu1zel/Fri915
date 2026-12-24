@@ -518,9 +518,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
     BDD_ASSERT(pCommitVidPn != NULL);
     BDD_ASSERT(pCommitVidPn->AffectedVidPnSourceId < MAX_VIEWS);
 
-    IGFX_LOG_INFO("CommitVidPn(SourceId=%u, hFunctionalVidPn=%p, PathPoweredOff=%u)",
+    IGFX_LOG_INFO("CommitVidPn(SourceId=%u, hFunctionalVidPn=%p, PathPowerTransition=%u, PathPoweredOff=%u)",
                   pCommitVidPn->AffectedVidPnSourceId,
                   pCommitVidPn->hFunctionalVidPn,
+                  pCommitVidPn->Flags.PathPowerTransition,
                   pCommitVidPn->Flags.PathPoweredOff);
 
     NTSTATUS                                 Status;
@@ -608,7 +609,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
 
     if (pPinnedVidPnSourceModeInfo == NULL)
     {
-        // There is no mode to pin on this source, any old paths here have already been cleared
+        // Nothing to show on this source. This is how Windows turns the monitor off.
+        IntelHwSetOutput(&m_HwDevice, FALSE);
         Status = STATUS_SUCCESS;
         goto CommitVidPnExit;
     }
