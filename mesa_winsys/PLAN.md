@@ -1,5 +1,7 @@
 # Milestone 3.2 Ã‚Â· Windows backend for Mesa i915g
 
+> `build-icd.ps1` builds the current OpenGL driver. The steps below describe the earlier bring-up.
+
 Target the SX280 (8086:2582) on Windows 7 SP1 x86. Keep the tested softpipe ZIP as a control. Use a separate Mesa build directory and application-local DLLs. Defer LLVM, Vista compatibility, ICD registration and shared resources.
 
 ## What already works
