@@ -102,7 +102,12 @@ typedef struct _IGFX_ADAPTER_INFO
     UINT32 RevisionId;
     UINT32 Generation;
     UINT32 ApertureSize;
+    UINT32 Features;     // IGFX_FEATURE_*. Older kernel drivers leave it untouched, so clear it
 } IGFX_ADAPTER_INFO;
+// Size as programs built before Features was added send it
+#define IGFX_ADAPTER_INFO_MIN_SIZE 20u
+// Command streams may name tiled render targets, depth buffers and textures
+#define IGFX_FEATURE_TILES 1u
 
 typedef struct _IGFX_ALLOCATION_PRIVDATA
 {

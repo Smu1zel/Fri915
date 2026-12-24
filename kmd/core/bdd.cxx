@@ -405,7 +405,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
 
         case DXGKQAITYPE_UMDRIVERPRIVATE:
         {
-            if (pQueryAdapterInfo->OutputDataSize < sizeof(IGFX_ADAPTER_INFO))
+            if (pQueryAdapterInfo->OutputDataSize < IGFX_ADAPTER_INFO_MIN_SIZE)
             {
                 return STATUS_BUFFER_TOO_SMALL;
             }
@@ -416,6 +416,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             Info->RevisionId = m_HwDevice.RevisionId;
             Info->Generation = (m_HwDevice.ChipInfo != NULL) ? (UINT32)m_HwDevice.ChipInfo->Generation : 0;
             Info->ApertureSize = m_HwDevice.VidMmApertureSize;
+            if (pQueryAdapterInfo->OutputDataSize >= sizeof(IGFX_ADAPTER_INFO))
+                Info->Features = IntelHasUnfencedTiles(&m_HwDevice) ? IGFX_FEATURE_TILES : 0;
             return STATUS_SUCCESS;
         }
 

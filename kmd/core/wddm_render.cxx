@@ -645,6 +645,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
         }
         UINT32 bad = 0;
         GEN3_EXEC_VALIDATOR validator;
+        validator.Tiles = IntelHasUnfencedTiles(&m_HwDevice);
         if (!validator.Run(words, head.WordCount, relocs, head.RelocCount, buffers, p->AllocationListSize, &bad))
         {
             static LONG samples = 0;

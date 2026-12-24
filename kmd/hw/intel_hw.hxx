@@ -211,6 +211,13 @@ typedef struct _INTEL_HW_DEVICE
 // Generation-agnostic lifecycle & dispatch entry points
 const INTEL_CHIP_INFO* IntelHwLookupChip(_In_ USHORT DeviceId);
 
+// The G33 family and Pineview reach tiled surfaces with page alignment and no fence.
+// The 915 and 945 want them aligned to their size, which VidMm cannot promise.
+static __inline bool IntelHasUnfencedTiles(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->ChipInfo != NULL && Dev->ChipInfo->NeedsGfxHws;
+}
+
 NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
                            _In_    const DXGKRNL_INTERFACE* DxgkInterface,
                            _In_    const DXGK_DEVICE_INFO*  DeviceInfo);

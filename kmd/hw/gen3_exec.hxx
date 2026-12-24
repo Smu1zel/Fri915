@@ -10,6 +10,8 @@
 //    and write enables to be set earlier in the same stream.
 //  * Every pixel and vertex access stays inside the allocation it names.
 //    Texture reads are checked for the base level only. They can never write.
+//  * Tiled surfaces need no fence on the G33 class, only on older chips. There they
+//    are refused. They cover whole tiles, so the last row of tiles has to fit.
 #pragma once
 #include "../../common/igfx_shared.h"
 
@@ -22,6 +24,7 @@ struct GEN3_EXEC_BUFFER
 struct GEN3_EXEC_SURFACE
 {
     UINT32 Set, Size, Offset, Pitch;
+    UINT32 TileRows; // Zero for a linear surface
 };
 
 inline UINT32 Gen3BitCount(UINT32 v)
@@ -35,6 +38,7 @@ class GEN3_EXEC_VALIDATOR
 {
 public:
     bool AnyRop = false; // Host tests of GDI streams
+    bool Tiles = false;  // The chip reads and writes tiled surfaces without a fence
     // Returns true when the whole stream is safe to run. BadWord names the
     // packet that failed.
     bool Run(const UINT32* words, UINT32 count, const IGFX_EXEC_RELOC* relocs, UINT32 relocCount,
@@ -47,7 +51,7 @@ public:
         nb = bufferCount;
         next = 0;
         color.Set = depth.Set = vertex.Set = 0;
-        color.Size = color.Offset = color.Pitch = 0;
+        color.Size = color.Offset = color.Pitch = color.TileRows = 0;
         depth = vertex = color;
         s1 = s5 = s6 = dstVars = xmax = ymax = clearFlags = 0;
         immediates = 0;
@@ -148,7 +152,18 @@ private:
         s->Set = 1;
         s->Size = buffer.Size;
         s->Offset = reloc.Offset;
+        s->TileRows = 0;
         return true;
+    }
+
+    // X tiles are 512 bytes by 8 rows, Y tiles 128 bytes by 32 rows. Both fill a page.
+    // A tiled surface with a pitch that is not a power of two hangs the 3D engine.
+    bool Tiled(GEN3_EXEC_SURFACE* s, bool tiled, bool walkY) const
+    {
+        if (!tiled) return !walkY;
+        s->TileRows = walkY ? 32 : 8;
+        return Tiles && !(s->Offset & 4095) && s->Pitch >= (walkY ? 128u : 512u) &&
+               s->Pitch <= 8192 && !(s->Pitch & (s->Pitch - 1));
     }
 
     // Rows of rowBytes at the surface pitch, counted from its first row.
@@ -157,6 +172,9 @@ private:
         // At most 65536 rows of 65536 bytes, checked without overflowing.
         const UINT32 space = s.Size - s.Offset;
         if (!rows || !rowBytes || rowBytes > space) return false;
+        if (s.TileRows)
+            return s.Pitch && rowBytes <= s.Pitch &&
+                   (rows + s.TileRows - 1) / s.TileRows <= space / (s.Pitch * s.TileRows);
         return rows == 1 || (s.Pitch && rowBytes <= s.Pitch && rows - 1 <= (space - rowBytes) / s.Pitch);
     }
 
@@ -171,7 +189,7 @@ private:
         if ((br13 & 0x8003u) || left >= right || top >= bottom || right > 0x7fff || bottom > 0x7fff)
             return false;
         GEN3_EXEC_SURFACE dst, src;
-        dst.Pitch = br13 & 0xffff;
+        dst.Pitch = br13 & 0xffff; // The blitter stays linear, it would need fences
         if (!Address(d + 3, true, &dst) || !Fits(dst, bottom, right * cpp)) return false;
         if (!copy) return true;
         const UINT32 srcLeft = w[d + 4] & 0xffff, srcTop = w[d + 4] >> 16;
@@ -189,12 +207,13 @@ private:
         {
             const UINT32 at = d + 1 + i * 3;
             const UINT32 ms3 = w[at + 1], ms4 = w[at + 2];
-            // Linear only, no fences. Base level bounds.
+            // No fences. Base level bounds.
             GEN3_EXEC_SURFACE map;
-            if ((ms3 & 7) || !Address(at, false, &map)) return false;
+            if ((ms3 & 4) || !Address(at, false, &map)) return false;
             const UINT32 height = (ms3 >> 21) + 1;
             const bool compressed = ((ms3 >> 7) & 7) == 6;
             map.Pitch = ((ms4 >> 21) + 1) * 4;
+            if (!Tiled(&map, (ms3 & 2) != 0, (ms3 & 1) != 0)) return false;
             if (!Fits(map, compressed ? (height + 3) / 4 : height, 4)) return false;
         }
         return true;
@@ -305,12 +324,13 @@ private:
             return true;
         case 0x8e:
         {
-            // Linear color or depth buffer without a fence.
+            // Color or depth buffer without a fence.
             const UINT32 id = w[d] >> 24;
-            if ((w[d] & 0x00ffc003u) || (id != 3 && id != 7)) return false;
+            if ((w[d] & 0x009fc003u) || (id != 3 && id != 7)) return false;
             GEN3_EXEC_SURFACE& s = id == 3 ? color : depth;
             s.Pitch = w[d] & 0x3ffcu;
-            return s.Pitch && Address(d + 1, true, &s);
+            return s.Pitch && Address(d + 1, true, &s) &&
+                   Tiled(&s, (w[d] & (1u << 22)) != 0, (w[d] & (1u << 21)) != 0);
         }
         case 0x9c:
             clearFlags = w[d];
