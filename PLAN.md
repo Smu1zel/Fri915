@@ -171,13 +171,20 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - [x] A file ends at the first damaged shader and grows again from there. Its driver file and processor must match. The files hold machine code, so programs with administrator rights, services and sandboxed programs neither read nor write them. A file has at most 8 MB and the folder 64 MB. `FRI915_SHADER_CACHE=0` turns the store off. `shader-check` tests this, except for services, sandboxed programs, another processor and the 8 MB limit.
     - [ ] The first use of a shader on a PC still takes that long. A worker thread could compile it while the interpreter draws. Lower LLVM levels are no way out: level 0 still needs 32 ms.
     - [ ] In some long frames a texture lock waits 23 to 65 ms. The cause is not confirmed.
-    - [ ] All render targets, depth buffers and textures are linear. Gen 3 is made for tiled ones, so this is the first thing to try for the rest of that time. It has not been measured.
+  - [x] **Low frame rate** (8.14.1.10): the GPU limited Half-Life 2, because all render targets and depth buffers were linear and Gen 3 is made for tiled ones. Both are X-tiled now on chips that need no fence for it (G33, Q33, Q35, Pineview). The 915 and 945 stay linear.
+    - [x] Half-Life 2 at the canals dam, 1024x768: 32.9 frames per second before, 59.8 after, which is the limit of the screen. With only the depth buffer tiled it was 35.4. A picture taken on the PC shows the same scene as before.
+    - [x] `flip-check 0 1 3 1024 768 N` at 8, 12 and 16 layers: 60, 59 and 52 frames per second, instead of 51, 35 and 27.
+    - [x] Filling 1280x720 pixels takes 0.68 ms instead of 1.77, blending them 1.29 instead of 2.48. The tiled depth buffer also turns on the early depth test. It is off while clearing, which it slowed from 0.9 to 1.6 ms.
+    - [x] **The pitch of a tiled surface must be a power of two.** Any other pitch hangs the 3D engine, and Windows stops with bug check 0x116. The kernel driver refuses such commands (`Tiled` in `kmd/hw/gen3_exec.hxx`), and `exec-test` covers it.
+    - The CPU and the blitter cannot use tiled surfaces without a fence, so copies go through the 3D engine. Surfaces that Windows presents or shares stay linear. The kernel driver reports the feature in `IGFX_ADAPTER_INFO.Features`.
+    - [x] `d3d9-check` compares uploads, copies, partial clears, depth, stencil and alpha test on tiled surfaces with an array. It found an old bug in Nine: partial depth and stencil clears always began at the corner of the viewport.
+    - [ ] Tiled textures, and tiled back buffers of programs in a window. Not measured.
   - [x] **Wrong colors on fogged surfaces** (Half-Life 2, 8.14.1.6): neon green and yellow panels on the dam. Gen 3 has eight texture coordinates. Nine sent fog as a ninth, and i915g then read the first one instead. Fog now uses the separate fog register (`TGSI_SEMANTIC_FOG`), which also makes fogged vertices 12 bytes smaller.
     - [x] `ps-check` draws eight coordinates together with fog. Before the fix 3,456 of 4,096 pixels were wrong, now none.
     - [ ] Table fog (`FOGTABLEMODE`) with all eight coordinates still needs a ninth for the position and gets the first one ("Exceeded max generics").
   - [x] **All 16 samplers.** Direct3D 9 programs may use 16 textures. i915g had room for 8 and crashed with more, and the kernel driver refused the commands. The hardware has 16. `ps-check` and `exec-test` cover this.
-  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.9, with an empty and a filled shader store, as do the host tests. `sleep-check` was last run with 8.14.1.8. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
-  - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. That is the capture and not the driver: reset its stream. A screen capture on the PC itself shows the real picture.
+  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.10, as do the host tests. `sleep-check` was last run with 8.14.1.8, an empty shader store with 8.14.1.9. Half-Life 2 (one place on the canals map) draws correctly. The first screens of Chess Titans, Angry Birds and Tinker did so with 8.14.1.9.
+  - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. On 2026-12-24 it also scrambled whole pictures after changes of the mode. Two pictures of the same still desktop differed. That is the capture and not the driver: reset its stream. A screen capture on the PC itself shows the real picture.
   - [ ] White textures that flash in other games: check them again with this fix.
   - [ ] Give `igfxumd32.dll` a version resource. Programs see driver version 0 (`GetAdapterIdentifier`).
   - [ ] More games and programs.
@@ -189,6 +196,8 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Q35 DVI through its SDVO encoder, with the mode taken from the monitor EDID (1280x720 at 60 Hz).
   - [x] The SDVO pixel multiplier only latches while the DPLL runs, so the DPLL is written twice. Before that, the BIOS value of 4x stayed and modes that need 2x ran at 30 Hz.
 - [ ] **5.3 Stability & Power Management**: Handle display hotplug, TDR recovery, and zero checked-build asserts. Sleep and resume are done, see 2.8.
+  - [x] When the GPU stops, the driver records its registers, the ring and the last batch (`CollectDbgInfo`). In a crash dump: `dd igfxkmd!g_GpuState`.
+  - [ ] `Gen3ResetRing` cannot restart a hung 3D engine, so a hang still ends in bug check 0x116. The G33 class has a reset register in PCI configuration space (0xC0).
 
 ---
 
