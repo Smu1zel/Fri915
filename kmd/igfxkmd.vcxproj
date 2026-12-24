@@ -135,6 +135,7 @@
   </ItemGroup>
   <ItemGroup>
     <Inf Include="igfxkmd.inf" />
+    <Inf Include="igfxfn1.inf" />
     <FilesToPackage Include="$(TargetPath)" Condition="'$(ConfigurationType)'=='Driver' or '$(ConfigurationType)'=='DynamicLibrary'" />
     <!-- Direct3D and OpenGL drivers from mesa_winsys\build-icd.ps1. umd\igfxumd32 is the old stub. -->
     <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\igfxumd32.dll" />
