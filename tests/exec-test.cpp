@@ -139,6 +139,31 @@ int main()
     s = draw; s.r[1].Flags = 0; assert(!s.ok());
     s = draw; s.r[1].Buffer = 4; assert(!s.ok());
 
+    // Up to 16 textures and samplers, one mask bit each.
+    for (UINT32 units : {8u, 9u, 16u, 17u})
+    {
+        s = base;
+        s.emit({0x7d000000u | 3 * units, (1u << units) - 1});
+        for (UINT32 i = 0; i < units; ++i)
+        {
+            s.reloc(4, 0, 0);
+            s.emit({(63u << 21) | (63u << 10) | (3u << 7), 63u << 21});
+        }
+        const size_t sampler = s.w.size() + 1;
+        s.emit({0x7d010000u | 3 * units, (1u << units) - 1});
+        for (UINT32 i = 0; i < 3 * units; ++i) s.emit({0});
+        s.emit({0x7f800003, 0});
+        assert(s.ok() == (units <= 16));
+        reject(s, sampler, 0x7f);
+        if (units == 9) reject(s, sampler, 0x100ff);
+        const size_t mask = base.w.size() + 1;
+        reject(s, mask, 0x7f);                         // Fewer bits than maps
+        reject(s, mask, ((1u << units) - 1) << 1 | 1); // More bits than maps
+        if (units == 9) reject(s, mask, 0x100ff);   // No unit 16
+        s.r.back().Offset = 0xfffffffc;
+        assert(!s.ok());
+    }
+
     // Clear rectangles, and the unbounded zone initialisation form.
     s = base;
     s.emit({0x7d9c0005, 0x00010007, 0, 0, 0, 0, 0, 0x7f280005, 0, 0, 0, 0, 0, 0});

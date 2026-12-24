@@ -116,8 +116,8 @@ private:
         }
         switch ((h >> 16) & 0xff)
         {
-        case 0x00: case 0x01: // Maps, samplers: mask plus three words per unit
-            return low && low <= 24 && !(low % 3) ? low + 1 : Invalid;
+        case 0x00: case 0x01: // Maps, samplers: mask plus three words for each of 16 units
+            return low && low <= 48 && !(low % 3) ? low + 1 : Invalid;
         case 0x04: // Immediate state S0..S7
             return !(low & 0xf000u) && (low >> 4) && Gen3BitCount(low >> 4) == (low & 0xfu) + 1
                        ? (low & 0xfu) + 1 : Invalid;
@@ -184,7 +184,7 @@ private:
     bool Maps(UINT32 h, UINT32 d)
     {
         const UINT32 mask = w[d];
-        if (mask > 0xff || Gen3BitCount(mask) * 3 != (h & 0xffff)) return false;
+        if (mask > 0xffff || Gen3BitCount(mask) * 3 != (h & 0xffff)) return false;
         for (UINT32 i = 0; i < Gen3BitCount(mask); ++i)
         {
             const UINT32 at = d + 1 + i * 3;
@@ -288,7 +288,7 @@ private:
         switch ((h >> 16) & 0xff)
         {
         case 0x00: return Maps(h, d);
-        case 0x01: return w[d] <= 0xff && Gen3BitCount(w[d]) * 3 == (h & 0xffff);
+        case 0x01: return w[d] <= 0xffff && Gen3BitCount(w[d]) * 3 == (h & 0xffff);
         case 0x04: return Immediates(h, d);
         case 0x06: return Gen3BitCount(w[d]) * 4 == (h & 0xffff);
         case 0x07: return !w[d];
