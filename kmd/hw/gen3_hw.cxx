@@ -23,6 +23,7 @@ Environment:
 #include "gen3_regs.hxx"
 #include "gen3_blt.hxx"
 #include "gen3_sdvo.hxx"
+#include "gen3_cursor.hxx"
 #include "intel_render.hxx"
 #include "gen3_smoke.hxx"
 #if DBG
@@ -30,6 +31,9 @@ Environment:
 #else
 #define GEN3_BACKING_SIZE GEN3_RING_SIZE
 #endif
+
+static_assert(GEN3_GTT_RING_OFFSET + GEN3_BACKING_SIZE <= GEN3_GTT_CURSOR_OFFSET &&
+              GEN3_GTT_CURSOR_OFFSET + GEN3_CURSOR_SIZE <= GEN3_GTT_HWS_OFFSET, "GTT layout below the VidMm segment");
 
 #pragma code_seg("PAGE")
 
@@ -464,6 +468,7 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
 
     Gen3InitChipsetFlush(Dev);
     Gen3DetectOutput(Dev);
+    Gen3CursorInit(Dev);
     return Gen3InitRingBuffer(Dev);
 }
 
@@ -471,7 +476,9 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    // Disable GPU interrupts and stop PRB0 first
+    Gen3CursorCleanup(Dev);
+
+    // Disable GPU interrupts and stop PRB0
     if (Dev->MmioBase != NULL)
     {
         IntelWrite32(Dev, INTEL_REG_IER, 0);
@@ -602,6 +609,10 @@ static VOID Gen3DumpState(_In_ INTEL_HW_DEVICE* Dev)
                   IntelRead32(Dev, INTEL_REG_DSPACNTR),
                   IntelRead32(Dev, INTEL_REG_DSPASTRIDE),
                   IntelRead32(Dev, INTEL_REG_DSPABASE));
+    IGFX_LOG_INFO("  CURACNTR   = 0x%08X   CURABASE   = 0x%08X   CURAPOS  = 0x%08X",
+                  IntelRead32(Dev, INTEL_REG_CURACNTR),
+                  IntelRead32(Dev, INTEL_REG_CURABASE),
+                  IntelRead32(Dev, INTEL_REG_CURAPOS));
 }
 
 static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
@@ -634,6 +645,8 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                   Timing->PixelClockKHz, Pll.DotKHz,
                   Pll.N, Pll.M1, Pll.M2, Pll.P1, Pll.P2,
                   Timing->Pitch, Timing->FbOffset);
+
+    Gen3CursorAllow(Dev, FALSE);
 
     // The BIOS may have lit either port from either pipe. Blank both ports first.
     Gen3SdvoDisable(Dev);
@@ -765,6 +778,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                  GEN3_DISPPLANE_ENABLE | GEN3_DISPPLANE_BGRX888 | GEN3_DISPPLANE_SEL_PIPE_A);
     LARGE_INTEGER Frequency;
     KeQueryPerformanceCounter(&Frequency);
+    Dev->HActive = Timing->HActive;
     Dev->VActive = Timing->VActive;
     Dev->VBlankTicks = Frequency.QuadPart * (Timing->VTotal - Timing->VActive) * Timing->HTotal /
                        ((LONGLONG)Timing->PixelClockKHz * 1000);
@@ -774,6 +788,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
 
     if (Dev->SdvoPort) Gen3SdvoEnable(Dev);
+    Gen3CursorAllow(Dev, TRUE);
     Gen3DumpState(Dev);
     return STATUS_SUCCESS;
 }
@@ -823,6 +838,7 @@ static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
 static VOID Gen3ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible)
 {
     if (Dev->MmioBase == NULL) return;
+    Gen3CursorAllow(Dev, Visible);
     ULONG Control = IntelRead32(Dev, INTEL_REG_DSPACNTR);
     const ULONG Wanted = Visible ? (Control | GEN3_DISPPLANE_ENABLE) : (Control & ~GEN3_DISPPLANE_ENABLE);
     if (Wanted == Control) return;
@@ -1194,7 +1210,10 @@ static const INTEL_HW_OPS g_Gen3HwOps =
 #if DBG
     Gen3Smoke,
 #endif
-    Gen3ResetRing
+    Gen3ResetRing,
+    Gen3SetPointerShape,
+    Gen3SetPointerPosition,
+    Gen3KillPointer
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

@@ -31,6 +31,8 @@ Environment:
 #define GEN3_RING_MASK                  (GEN3_RING_SIZE - 1u)
 #define GEN3_GTT_VIDMM_BASE             (9u * 1024u * 1024u)   // VidMm aperture segment starts at +9 MB
 #define GEN3_GTT_HWS_OFFSET             (GEN3_GTT_VIDMM_BASE - 4096u) // Status page on G33-class parts
+#define GEN3_CURSOR_SIZE                (64u * 1024u)          // Mouse pointer images
+#define GEN3_GTT_CURSOR_OFFSET          (GEN3_GTT_VIDMM_BASE - 128u * 1024u) // G33-class parts
 #define GEN3_PIPEDSL_LINE_MASK          0x00000FFFu
 
 // PRB0 Ringbuffer Control / Head / Tail masks
@@ -130,6 +132,14 @@ Environment:
 #define GEN3_DISPPLANE_BGRX888          (6u << 26)
 #define GEN3_DISPPLANE_SEL_PIPE_A       (0u << 24)
 #define GEN3_DISPPLANE_SEL_PIPE_B       (1u << 24)
+
+// CURACNTR modes, 64x64 with 32 bits per pixel. In the masked mode a top byte of 0 is
+// transparent, 0xFF shows the color and all others invert the screen (tried on a Q35).
+#define GEN3_CURSOR_MODE_MASKED         0x07u
+#define GEN3_CURSOR_MODE_ARGB           0x27u
+#define GEN3_CURSOR_POS_SIGN            0x8000u
+#define GEN3_CURSOR_OPAQUE              0xFF000000u
+#define GEN3_CURSOR_INVERT              0x80000000u
 
 // ADPA (Analog CRT port) bits
 #define GEN3_ADPA_DAC_ENABLE            (1u << 31)

@@ -73,6 +73,9 @@ typedef struct _INTEL_DISPLAY_TIMING
     ULONG   FbOffset;
 } INTEL_DISPLAY_TIMING;
 
+// Largest hardware mouse pointer, in both directions
+#define INTEL_POINTER_SIDE 64u
+
 typedef struct _INTEL_HW_DEVICE INTEL_HW_DEVICE;
 
 typedef struct _INTEL_HW_OPS
@@ -96,6 +99,9 @@ typedef struct _INTEL_HW_OPS
     NTSTATUS (*Smoke)(INTEL_HW_DEVICE* Dev, ULONG Operation, UINT32* Pixels, UINT32* Completed);
 #endif
     NTSTATUS (*ResetRing)(_Inout_ INTEL_HW_DEVICE* Dev);
+    NTSTATUS (*SetPointerShape)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
+    NTSTATUS (*SetPointerPosition)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
+    VOID     (*KillPointer)(_In_ INTEL_HW_DEVICE* Dev);
 } INTEL_HW_OPS;
 
 typedef struct _INTEL_HW_DEVICE
@@ -161,9 +167,24 @@ typedef struct _INTEL_HW_DEVICE
     volatile ULONG         ShownOffset;     // The one on screen as of the last interrupt
     BOOLEAN                FlipLate;
     ULONG                  LateFlips;
+    ULONG                  HActive;
     ULONG                  VActive;
     LONGLONG               VBlankTicks;     // Length of vertical blank, performance counter
     LONGLONG               VSyncTime;       // Of the last interrupt
+
+    // Hardware mouse pointer. Positions are of the image's top left corner.
+    KSPIN_LOCK             CursorLock;
+    ULONG*                 CursorCpuBase;   // Images. NULL if there is no hardware pointer.
+    ULONG                  CursorHwAddress; // Physical, or a GTT offset on G33
+    ULONG                  CursorSlot;      // Image in use
+    ULONG                  CursorMode;      // 0 until Windows sets a shape
+    ULONG                  CursorWidth;
+    ULONG                  CursorHeight;
+    LONG                   CursorX;
+    LONG                   CursorY;
+    BOOLEAN                CursorWanted;    // By Windows
+    BOOLEAN                CursorAllowed;   // The pipe is running and not blanked
+    BOOLEAN                CursorShown;
 } INTEL_HW_DEVICE;
 
 // Generation-agnostic lifecycle & dispatch entry points
@@ -217,6 +238,10 @@ BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEve
 VOID IntelHwEnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable);
 
 NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
+
+NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
+NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
+VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev); // Before a bug check, at any IRQL
 
 // Adopt the first detailed timing of a validated EDID as the preferred mode.
 VOID IntelHwAdoptEdidMode(_In_reads_(128) const UCHAR* Edid);

@@ -101,6 +101,11 @@ Environment:
 #define INTEL_REG_PIPEBCONF         0x71008
 
 // Common Primary Plane A / B Registers
+#define INTEL_REG_CURACNTR          0x70080
+#define INTEL_REG_CURABASE          0x70084
+#define INTEL_REG_CURAPOS           0x70088
+#define INTEL_REG_CURBCNTR          0x700C0
+#define INTEL_REG_CURBBASE          0x700C4
 #define INTEL_REG_DSPACNTR          0x70180
 #define INTEL_REG_DSPABASE          0x70184
 #define INTEL_REG_DSPASTRIDE        0x70188

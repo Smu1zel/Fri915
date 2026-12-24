@@ -394,6 +394,34 @@ VOID IntelHwEnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable)
     }
 }
 
+NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape)
+{
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetPointerShape == NULL))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    return Dev->Ops->SetPointerShape(Dev, Shape);
+}
+
+NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible)
+{
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetPointerPosition == NULL))
+    {
+        return Visible ? STATUS_NOT_SUPPORTED : STATUS_SUCCESS;
+    }
+
+    return Dev->Ops->SetPointerPosition(Dev, X, Y, Visible);
+}
+
+VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev)
+{
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->KillPointer != NULL))
+    {
+        Dev->Ops->KillPointer(Dev);
+    }
+}
+
 BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEvents, _Out_ ULONG* OutCompletedFence)
 {
     if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->HandleInterrupt == NULL))

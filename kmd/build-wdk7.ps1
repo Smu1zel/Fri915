@@ -27,7 +27,7 @@ $flags = @('/nologo','/c','/Zi',"/Fd$obj\igfxkmd.pdb",'/W3','/WX-','/Gz','/GR-',
 if ($Configuration -eq 'Debug') { $flags += '/Od','/Oi','/DDBG=1' } else { $flags += '/O2','/DDBG=0','/DNDEBUG' }
 
 $sources = 'core\bdd.cxx','core\bdd_ddi.cxx','core\bdd_dmm.cxx','core\bdd_util.cxx','core\bltfuncs.cxx',
-    'core\memory.cxx','core\wddm_render.cxx','hw\intel_hw.cxx','hw\gen3_hw.cxx','hw\gen3_sdvo.cxx'
+    'core\memory.cxx','core\wddm_render.cxx','hw\intel_hw.cxx','hw\gen3_hw.cxx','hw\gen3_sdvo.cxx','hw\gen3_cursor.cxx'
 $objects = foreach ($source in $sources) {
     $object = "$obj\$([IO.Path]::GetFileNameWithoutExtension($source)).obj"
     & "$bin\cl.exe" @flags "/Fo$object" "$kmd\$source" | Out-Host

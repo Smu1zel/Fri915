@@ -313,9 +313,15 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->HighestAcceptableAddress.QuadPart = 0xFFFFFFFFULL;
             pDriverCaps->MaxAllocationListSlotId = IGFX_EXEC_MAX_RELOCS;
             pDriverCaps->ApertureSegmentCommitLimit = m_HwDevice.VidMmApertureSize;
-            pDriverCaps->MaxPointerWidth = 0;
-            pDriverCaps->MaxPointerHeight = 0;
-            pDriverCaps->PointerCaps.Value = 0;
+            // Windows draws larger pointers itself.
+            if (m_HwDevice.CursorCpuBase != NULL)
+            {
+                pDriverCaps->MaxPointerWidth = INTEL_POINTER_SIDE;
+                pDriverCaps->MaxPointerHeight = INTEL_POINTER_SIDE;
+                pDriverCaps->PointerCaps.Monochrome = 1;
+                pDriverCaps->PointerCaps.Color = 1;
+                pDriverCaps->PointerCaps.MaskedColor = 1;
+            }
             pDriverCaps->InterruptMessageNumber = 0;
             pDriverCaps->NumberOfSwizzlingRanges = 0;
             pDriverCaps->MaxOverlays = 0;
@@ -526,8 +532,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CheckHardware()
     return STATUS_GRAPHICS_DRIVER_MISMATCH;
 }
 
-// Even though Sample Basic Display Driver does not support hardware cursors, and reports such
-// in QueryAdapterInfo. This function can still be called to set the pointer to not visible
+// Windows calls this at any time, also while another call changes the mode.
 NTSTATUS BASIC_DISPLAY_DRIVER::SetPointerPosition(_In_ CONST DXGKARG_SETPOINTERPOSITION* pSetPointerPosition)
 {
     PAGED_CODE();
@@ -535,27 +540,18 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetPointerPosition(_In_ CONST DXGKARG_SETPOINTERP
     BDD_ASSERT(pSetPointerPosition != NULL);
     BDD_ASSERT(pSetPointerPosition->VidPnSourceId < MAX_VIEWS);
 
-    if (!(pSetPointerPosition->Flags.Visible))
-    {
-        return STATUS_SUCCESS;
-    }
-    else
-    {
-        BDD_LOG_ASSERTION0("SetPointerPosition should never be called to set the pointer to visible since BDD doesn't support hardware cursors.");
-        return STATUS_UNSUCCESSFUL;
-    }
+    return IntelHwSetPointerPosition(&m_HwDevice, pSetPointerPosition->X, pSetPointerPosition->Y,
+                                     pSetPointerPosition->Flags.Visible != 0);
 }
 
-// Basic Sample Display Driver does not support hardware cursors, and reports such
-// in QueryAdapterInfo. Therefore this function should never be called.
 NTSTATUS BASIC_DISPLAY_DRIVER::SetPointerShape(_In_ CONST DXGKARG_SETPOINTERSHAPE* pSetPointerShape)
 {
     PAGED_CODE();
 
     BDD_ASSERT(pSetPointerShape != NULL);
-    BDD_LOG_ASSERTION0("SetPointerShape should never be called since BDD doesn't support hardware cursors.");
+    BDD_ASSERT(pSetPointerShape->VidPnSourceId < MAX_VIEWS);
 
-    return STATUS_NOT_IMPLEMENTED;
+    return IntelHwSetPointerShape(&m_HwDevice, pSetPointerShape);
 }
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 NTSTATUS BASIC_DISPLAY_DRIVER::PresentDisplayOnly(_In_ CONST DXGKARG_PRESENT_DISPLAYONLY* pPresentDisplayOnly)
@@ -944,8 +940,10 @@ BOOLEAN BASIC_DISPLAY_DRIVER::InterruptRoutine(_In_  ULONG MessageNumber)
     return TRUE;
 }
 
+// Windows is about to take the screen, for example to show a bug check.
 VOID BASIC_DISPLAY_DRIVER::ResetDevice(VOID)
 {
+    IntelHwKillPointer(&m_HwDevice);
 }
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
