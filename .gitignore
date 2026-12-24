@@ -1,0 +1,72 @@
+# Build output. Everything here is recreated by the projects and scripts.
+/kmd/build/
+/umd/igfxumd32/build/
+/mesa_winsys/build/
+/mesa_winsys/out/
+
+# LLVM libraries unpacked by mesa_winsys/prepare-llvm.ps1
+/mesa_winsys/llvm/
+
+# Working folders of build-i915.ps1 and build-softpipe.ps1
+.build-tools/
+build-i915/
+build-sp/
+softpipe-x86/
+*-native.ini
+
+# Compiler and linker output
+*.obj
+*.o
+*.a
+*.lib
+*.exp
+*.res
+*.pch
+*.pdb
+*.ilk
+*.idb
+*.map
+*.tlog
+*.exe
+*.dll
+*.sys
+*.cat
+
+# Signing keys and certificates, never to be committed
+*.pfx
+*.pvk
+*.snk
+*.cer
+
+# Visual Studio
+.vs/
+.vscode/
+*.user
+*.suo
+*.aps
+*.sdf
+*.opensdf
+*.VC.db
+*.VC.opendb
+ipch/
+*.binlog
+
+# Debugging and test captures
+*.dmp
+*.etl
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# Backups, archives and system files
+*.bak
+*.orig
+*.rej
+*.swp
+*~
+*.7z
+*.zip
+Thumbs.db
+Desktop.ini
