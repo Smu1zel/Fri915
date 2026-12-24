@@ -46,13 +46,13 @@ enum GEN3_GDI_RESULT { GEN3_GDI_DONE, GEN3_GDI_FULL, GEN3_GDI_BAD };
 #define G3_DCL_T0 0x19080c00u, 0u, 0u
 #define G3_DCL_S(n) (0x19180000u | (ULONG)(n) << 14), 0u, 0u
 
-#define GEN3_GDI_MAP_XRGB8888 0x190u
 #define GEN3_GDI_MAP_I8 0x80u
 #define GEN3_GDI_STATE_WORDS 240u // Upper bound of Begin3d plus End3d
 #define GEN3_GDI_STATE_RELOCS 4u
 #define GEN3_GDI_QUAD_WORDS 13u
 #define GEN3_GDI_S6_COPY 0x00000214u
 #define GEN3_GDI_S6_OVER 0x00008264u // ONE, INV_SRC_ALPHA
+#define GEN3_GDI_S6_FADE 0x000082f4u // ONE, INV_CONST_ALPHA
 
 struct GEN3_GDI_MAP
 {
@@ -69,6 +69,7 @@ struct GEN3_GDI_DRAW
     ULONG Const[4][4];
     ULONG Consts;
     ULONG S5, S6;
+    ULONG BlendColor;
 };
 
 // SINK supplies Words() and Relocs() (space left), Word(), Address() and Surface().
@@ -284,7 +285,7 @@ private:
         // The state of Gen3StretchState, with the maps, shader and blending of d.
         static const ULONG fixed[] = {
             GEN3_MI_FLUSH | 1u, 0x66014140, 0x7d990000, 0, 0x7d9a0000, 0, 0x7d980000, 0, 0x76fac688,
-            0x6700a770, 0x7c880002, 0x7d070000, 0, 0x6d830000, 0x7d970000, 0, 0x6b800000, 0x7d880000, 0,
+            0x6700a770, 0x7c880002, 0x7d070000, 0, 0x6d830000, 0x7d970000, 0, 0x6b800000,
             0x68000002, 0x7d830000, 0, 0x7c800002
         };
         Words(fixed, sizeof(fixed) / sizeof(fixed[0]));
@@ -294,6 +295,7 @@ private:
         const ULONG target[] = {
             0x7d850000, 0x10880300,
             0x7d800003, 0x40000000, 0, (dst.Height - 1) << 16 | (dst.Width - 1), 0,
+            0x7d880000, d.BlendColor,
             0x7d0407e5, 0x04040000, 0xfffffff0, 0, 0x009020c0, d.S5, d.S6
         };
         Words(target, sizeof(target) / sizeof(target[0]));
@@ -429,11 +431,13 @@ private:
         d.ShaderWords = sizeof(shader) / sizeof(shader[0]);
         d.Consts = 1;
         d.Const[0][0] = Gen3Ratio(a.SourceConstantAlpha, 255);
-        d.S6 = GEN3_GDI_S6_OVER;
-        // Without alpha of its own the source reads as opaque. Colors are premultiplied.
+        // Colors are premultiplied. Without per-pixel alpha the constant fades all four
+        // channels, so clear glass stays clear. An opaque source would turn it black.
+        d.S6 = a.SourceHasAlpha ? GEN3_GDI_S6_OVER : GEN3_GDI_S6_FADE;
+        d.BlendColor = (ULONG)a.SourceConstantAlpha << 24;
         return Textured(a.SrcRect, a.DstRect, a.SrcAllocationIndex, a.SrcPitch,
-                        a.SourceHasAlpha ? INTEL_MAP_ARGB8888 : GEN3_GDI_MAP_XRGB8888,
-                        a.DstAllocationIndex, a.NumSubRects, a.pSubRects, d, progress);
+                        INTEL_MAP_ARGB8888, a.DstAllocationIndex, a.NumSubRects, a.pSubRects, d,
+                        progress);
     }
 
     GEN3_GDI_RESULT TransparentBlt(const DXGK_GDIARG_TRANSPARENTBLT& a, ULONG& progress)
