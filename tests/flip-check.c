@@ -5,6 +5,7 @@
 // Layers are blended over the whole screen in every frame, so more of them make the GPU slower.
 // Without VSync the frame rate should then fall evenly and not in steps of the refresh rate.
 // flip-check contents: do programs find the right frame in the back buffer and the front buffer?
+// flip-check pace: do frames come evenly when a program waits for the frame before, as many games do?
 // gcc -O2 -Wall -static flip-check.c -o flip-check.exe -ld3d9 -luser32
 #include <windows.h>
 #include <d3d9.h>
@@ -115,8 +116,78 @@ static int contents(void)
     return failures != 0;
 }
 
+static double now(void)
+{
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    return t.QuadPart * 1e3 / f.QuadPart;
+}
+
+// The frame is sent in several packets. The driver must not mix up which of them it waits for.
+static int pace(void)
+{
+    enum { LAYERS = 12, SKIP = 8, FRAMES = 36 };
+    D3DPRESENT_PARAMETERS pp = {0};
+    IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    IDirect3DDevice9* dev = NULL;
+    IDirect3DQuery9 *frame[2], *packet;
+    HWND wnd = CreateWindowA("STATIC", "flip-check", WS_POPUP | WS_VISIBLE, 0, 0, 1024, 768, NULL, NULL, NULL, NULL);
+    int packets, failures = 0;
+    pp.BackBufferWidth = 1024;
+    pp.BackBufferHeight = 768;
+    pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+    pp.BackBufferCount = 1;
+    pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+    pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    pp.hDeviceWindow = wnd;
+    if (FAILED(IDirect3D9_CreateDevice(d3d, 0, D3DDEVTYPE_HAL, wnd, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &dev)) ||
+        FAILED(IDirect3DDevice9_CreateQuery(dev, D3DQUERYTYPE_EVENT, &frame[0])) ||
+        FAILED(IDirect3DDevice9_CreateQuery(dev, D3DQUERYTYPE_EVENT, &frame[1])) ||
+        FAILED(IDirect3DDevice9_CreateQuery(dev, D3DQUERYTYPE_EVENT, &packet)))
+    {
+        printf("FAIL device\n");
+        return 1;
+    }
+    for (packets = 1; packets <= 12; ++packets)
+    {
+        double last = 0, first = 0, worst = 0, best = 1e9, mean;
+        int n, i;
+        for (n = 0; n < FRAMES; ++n)
+        {
+            double t;
+            for (i = 0; i < packets; ++i)
+            {
+                blend(dev, LAYERS * (i + 1) / packets - LAYERS * i / packets, 1024, 768);
+                IDirect3DQuery9_Issue(packet, D3DISSUE_END);
+            }
+            IDirect3DQuery9_Issue(frame[n & 1], D3DISSUE_END);
+            if (n)
+                while (IDirect3DQuery9_GetData(frame[~n & 1], NULL, 0, D3DGETDATA_FLUSH) == S_FALSE) SwitchToThread();
+            IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
+            t = now();
+            if (n == SKIP) first = t;
+            if (n > SKIP && t - last > worst) worst = t - last;
+            if (n > SKIP && t - last < best) best = t - last;
+            last = t;
+        }
+        mean = (last - first) / (FRAMES - SKIP - 1);
+        if (worst > 1.5 * mean) ++failures;
+        printf("%s %2d packets: %.1f ms per frame, from %.1f to %.1f\n", worst > 1.5 * mean ? "FAIL" : "ok  ", packets, mean, best, worst);
+    }
+    IDirect3DQuery9_Release(frame[0]);
+    IDirect3DQuery9_Release(frame[1]);
+    IDirect3DQuery9_Release(packet);
+    IDirect3DDevice9_Release(dev);
+    IDirect3D9_Release(d3d);
+    DestroyWindow(wnd);
+    printf("pace: 12 checks, %d failures\n", failures);
+    return failures != 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "pace")) return pace();
     if (argc > 1 && !strcmp(argv[1], "contents")) return contents();
     const int interval = argc > 1 ? atoi(argv[1]) : 0, buffers = argc > 2 ? atoi(argv[2]) : 1;
     const int seconds = argc > 3 ? atoi(argv[3]) : 5, layers = argc > 6 ? atoi(argv[6]) : 0;
