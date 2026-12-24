@@ -54,6 +54,7 @@ static int Submit(void*, const uint32_t* words, unsigned count, const i915_reloc
     }
     UINT32 bad = 0;
     GEN3_EXEC_VALIDATOR validator;
+    validator.Tiles = true;
     EnterCriticalSection(&guard);
     ++streams;
     const bool ok = validator.Run((const UINT32*)words, count, (const IGFX_EXEC_RELOC*)relocs, nr, list, nh, &bad);
@@ -92,6 +93,7 @@ extern "C" __declspec(dllexport) int __cdecl fri915_open(i915_transport* io)
     io->device = buffers;
     io->pci_id = 0x29b2;
     io->aperture_mb = 247;
+    io->tiles = 1;
     io->alloc = Alloc;
     io->release = Release;
     io->lock = Lock;

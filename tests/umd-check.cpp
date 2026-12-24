@@ -21,6 +21,7 @@
 #endif
 
 static bool pixels, raw_caps;
+static bool tiles; // What the kernel driver says about tiled surfaces
 static int failures, checks;
 static const char* step = "start";
 
@@ -143,6 +144,7 @@ static HRESULT APIENTRY cbRender(HANDLE, D3DDDICB_RENDER* a)
     if (ok)
     {
         GEN3_EXEC_VALIDATOR v;
+        v.Tiles = tiles;
         ok = v.Run(words, h->WordCount, (const IGFX_EXEC_RELOC*)(words + h->WordCount), h->RelocCount,
                    buffers, a->NumAllocations, &bad);
     }
@@ -171,8 +173,8 @@ static HRESULT APIENTRY cbPresent(HANDLE, const D3DDDICB_PRESENT* p)
 static HRESULT APIENTRY cbSetDisplayMode(HANDLE, const D3DDDICB_SETDISPLAYMODE*) { return S_OK; }
 static HRESULT APIENTRY cbQuery(HANDLE, const D3DDDICB_QUERYADAPTERINFO* q)
 {
-    IGFX_ADAPTER_INFO info = {0x8086, 0x29b2, 2, 3, 247u << 20};
-    memcpy(q->pPrivateDriverData, &info, sizeof(info));
+    IGFX_ADAPTER_INFO info = {0x8086, 0x29b2, 2, 3, 247u << 20, IGFX_FEATURE_TILES};
+    memcpy(q->pPrivateDriverData, &info, tiles ? sizeof(info) : IGFX_ADAPTER_INFO_MIN_SIZE);
     return S_OK;
 }
 
@@ -968,6 +970,7 @@ int main(int argc, char** argv)
 {
     pixels = argc > 1 && !strcmp(argv[1], "pixels");
     raw_caps = argc > 3 && !strcmp(argv[3], "caps");
+    tiles = argc <= 3 || strcmp(argv[3], "linear");
     SetUnhandledExceptionFilter(crashed);
     CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
     SetEnvironmentVariableA("FRI915_UMD", pixels ? "softpipe" : NULL);

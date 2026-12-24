@@ -19,10 +19,11 @@ struct Stream
         r.push_back({(UINT32)w.size(), buffer, offset, flags});
         w.push_back(0);
     }
-    bool ok() const
+    bool ok(bool tiles = false) const
     {
         UINT32 bad;
         GEN3_EXEC_VALIDATOR v;
+        v.Tiles = tiles;
         return v.Run(w.data(), (UINT32)w.size(), r.data(), (UINT32)r.size(), b.data(), (UINT32)b.size(), &bad);
     }
 };
@@ -164,6 +165,53 @@ int main()
         assert(!s.ok());
     }
 
+    // Tiled targets and textures, on chips that need no fence for them.
+    {
+        s = draw;
+        size_t c = 0, m = 0;
+        while (s.w[c] != 0x03000100) ++c;
+        while (s.w[m] != 0x7d000003) ++m;
+        const size_t depth = c + 3, ms3 = m + 3, ms4 = m + 4;
+        assert(s.w[depth] == 0x07000100);
+        auto tiled = [&](UINT32 bits, UINT32 pitch, UINT32 size) {
+            Stream t = draw;
+            t.w[c] = 0x03000000 | bits | pitch;
+            t.b[1].Size = size;
+            return t;
+        };
+        const UINT32 X = 1u << 22, Y = 3u << 21;
+        // 64 rows are eight rows of X tiles or two of Y tiles.
+        assert(tiled(X, 512, 32768).ok(true) && !tiled(X, 512, 32768).ok());
+        assert(tiled(Y, 256, 16384).ok(true) && !tiled(Y, 256, 16384).ok());
+        assert(!tiled(X, 512, 32767).ok(true) && !tiled(Y, 256, 16383).ok(true));
+        assert(!tiled(X, 256, 65536).ok(true) && !tiled(X, 768, 65536).ok(true));
+        assert(tiled(Y, 512, 65536).ok(true) && !tiled(Y, 384, 65536).ok(true)); // Powers of two
+        assert(tiled(X, 1024, 65536).ok(true) && !tiled(X, 1536, 131072).ok(true));
+        assert(!tiled(1u << 21, 512, 65536).ok(true)); // Y walk without tiles
+        assert(!tiled(X | 1u << 23, 512, 65536).ok(true)); // Fence
+        s = tiled(X, 512, 65536);
+        s.r[1].Offset = 4096; assert(s.ok(true));
+        s.r[1].Offset = 2048; assert(!s.ok(true));
+        s.r[1].Offset = 32768; assert(s.ok(true));
+        s.r[1].Offset = 36864; assert(!s.ok(true));
+        // One row more needs another whole row of tiles.
+        s = scene(63, 64); s.emit({0x7f800003, 0});
+        s.w[c] = 0x03000000 | X | 512; s.w[depth] = 0x07000000 | Y | 256;
+        s.b[1].Size = 9 * 4096; s.b[2].Size = 6 * 4096;
+        assert(s.ok(true));
+        s.b[1].Size -= 4; assert(!s.ok(true));
+        s.b[1].Size += 4; s.b[2].Size -= 4; assert(!s.ok(true));
+
+        s = draw;
+        s.w[ms3] |= 3; assert(s.ok(true) && !s.ok()); // 256 bytes by 64 rows of Y tiles
+        s.b[4].Size = 16383; assert(!s.ok(true));
+        s.b[4].Size = 32768;
+        s.w[ms3] ^= 1; assert(!s.ok(true)); // Half an X tile
+        s.w[ms4] = 127u << 21; assert(s.ok(true));
+        s.w[ms3] ^= 3; assert(!s.ok(true));
+        s.w[ms3] ^= 6; assert(!s.ok(true)); // Fence
+    }
+
     // Clear rectangles, and the unbounded zone initialisation form.
     s = base;
     s.emit({0x7d9c0005, 0x00010007, 0, 0, 0, 0, 0, 0x7f280005, 0, 0, 0, 0, 0, 0});
@@ -233,6 +281,7 @@ int main()
             s.w[at] = (seed & 0x100) ? seed : draw.w[(seed >> 9) % draw.w.size()];
         }
         accepted += s.ok();
+        (void)s.ok(true);
     }
     printf("PASS general stream validation (%u of 300000 random edits stayed valid)\n", accepted);
     return 0;

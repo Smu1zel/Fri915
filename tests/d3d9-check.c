@@ -540,6 +540,153 @@ static void draw_checks(void)
    OK(IDirect3DDevice9_EndScene(dev));
 }
 
+/* The driver tiles render targets and depth buffers. Every kind of access has to find the
+ * same pixels, so each step also runs on a plain array and all of it is compared.
+ */
+enum { TW = 300, TH = 200 };
+static DWORD model[TH][TW];
+
+static void model_rect(RECT r, DWORD c)
+{
+   for (int y = r.top; y < r.bottom; y++)
+      for (int x = r.left; x < r.right; x++) model[y][x] = c;
+}
+
+static void model_compare(IDirect3DSurface9 *s, IDirect3DSurface9 *memory, const char *what)
+{
+   D3DLOCKED_RECT l;
+   int wrong = 0, wx = 0, wy = 0;
+   DWORD got = 0;
+   if (memory) OK(IDirect3DDevice9_GetRenderTargetData(dev, s, memory));
+   HRESULT hr = IDirect3DSurface9_LockRect(memory ? memory : s, &l, NULL, D3DLOCK_READONLY);
+   expect(SUCCEEDED(hr), "lock for %s: %08lx", what, hr);
+   if (FAILED(hr)) return;
+   for (int y = 0; y < TH; y++)
+      for (int x = 0; x < TW; x++) {
+         const DWORD v = ((DWORD *)((BYTE *)l.pBits + y * l.Pitch))[x];
+         int ok = 1;
+         for (int b = 0; b < 24; b += 8) ok = ok && abs((int)(v >> b & 255) - (int)(model[y][x] >> b & 255)) <= 1;
+         if (!ok && !wrong++) got = v, wx = x, wy = y;
+      }
+   IDirect3DSurface9_UnlockRect(memory ? memory : s);
+   expect(!wrong, "%s: %d pixels are wrong, the first at %d,%d is %06lx instead of %06lx", what, wrong,
+          wx, wy, got & 0xffffff, model[wy][wx] & 0xffffff);
+}
+
+static void tile_checks(void)
+{
+   IDirect3DTexture9 *tex[2] = {NULL};
+   IDirect3DSurface9 *s[2] = {NULL}, *depth = NULL, *old_depth = NULL, *memory = NULL, *source = NULL, *lockable = NULL;
+   D3DLOCKED_RECT l;
+   begin("tiled surfaces");
+   IDirect3DDevice9_GetDepthStencilSurface(dev, &old_depth);
+   for (int i = 0; i < 2; i++) {
+      OK(IDirect3DDevice9_CreateTexture(dev, TW, TH, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &tex[i], NULL));
+      if (!tex[i]) return;
+      OK(IDirect3DTexture9_GetSurfaceLevel(tex[i], 0, &s[i]));
+   }
+   OK(IDirect3DDevice9_CreateDepthStencilSurface(dev, TW, TH, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, FALSE, &depth, NULL));
+   OK(IDirect3DDevice9_CreateRenderTarget(dev, TW, TH, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, TRUE, &lockable, NULL));
+   OK(IDirect3DDevice9_CreateOffscreenPlainSurface(dev, TW, TH, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &memory, NULL));
+   OK(IDirect3DDevice9_CreateOffscreenPlainSurface(dev, TW, TH, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &source, NULL));
+   if (!depth || !lockable || !memory || !source) return;
+
+   /* Written by the CPU: every pixel is different. */
+   OK(IDirect3DSurface9_LockRect(source, &l, NULL, 0));
+   for (int y = 0; y < TH; y++)
+      for (int x = 0; x < TW; x++)
+         ((DWORD *)((BYTE *)l.pBits + y * l.Pitch))[x] = model[y][x] =
+            0xff000000 | (x & 255) << 16 | y << 8 | (x >> 8) << 7 | ((x ^ y) & 63);
+   IDirect3DSurface9_UnlockRect(source);
+   OK(IDirect3DDevice9_UpdateSurface(dev, source, NULL, s[0], NULL));
+   model_compare(s[0], memory, "upload");
+
+   /* Copied and read again as a texture */
+   OK(IDirect3DDevice9_StretchRect(dev, s[0], NULL, lockable, NULL, D3DTEXF_NONE));
+   model_compare(lockable, NULL, "copy to a lockable target");
+   defaults();
+   rs(D3DRS_ALPHABLENDENABLE, FALSE);
+   IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+   IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+   IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+   OK(IDirect3DDevice9_SetDepthStencilSurface(dev, NULL));
+   OK(IDirect3DDevice9_SetRenderTarget(dev, 0, s[1]));
+   OK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)tex[0]));
+   rect(0, 0, TW, TH, 0, ~0u);
+   OK(IDirect3DDevice9_SetTexture(dev, 0, NULL));
+   model_compare(s[1], memory, "drawn as a texture");
+
+   /* Parts of it, across the borders of the tiles */
+   const RECT fill = {120, 5, 133, 91}, from = {3, 10, 140, 50};
+   const POINT to = {101, 131};
+   OK(IDirect3DDevice9_ColorFill(dev, s[1], &fill, 0xff123456));
+   model_rect(fill, 0xff123456);
+   OK(IDirect3DDevice9_UpdateSurface(dev, source, &from, s[1], &to));
+   OK(IDirect3DSurface9_LockRect(source, &l, NULL, D3DLOCK_READONLY));
+   for (int y = from.top; y < from.bottom; y++)
+      memcpy(&model[to.y + y - from.top][to.x], (DWORD *)((BYTE *)l.pBits + y * l.Pitch) + from.left,
+             (from.right - from.left) * 4);
+   IDirect3DSurface9_UnlockRect(source);
+   const D3DRECT parts[2] = {{0, 7, 129, 9}, {255, 100, 300, 200}};
+   OK(IDirect3DDevice9_Clear(dev, 2, parts, D3DCLEAR_TARGET, 0xff00ff80, 1, 0));
+   for (int i = 0; i < 2; i++)
+      model_rect((RECT){parts[i].x1, parts[i].y1, parts[i].x2, parts[i].y2}, 0xff00ff80);
+   model_compare(s[1], memory, "partial writes");
+
+   /* Depth and stencil. An early depth test must not write what the alpha test drops. */
+   IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+   IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG2);
+   IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+   OK(IDirect3DDevice9_SetDepthStencilSurface(dev, depth));
+   for (int round = 0; round < 2; round++) {
+      const RECT all = {0, 0, TW, TH}, near_part = {17, 11, 141, 77}, middle = {30, 20, 280, 180},
+                 dropped = {150, 30, 250, 150}, behind = {10, 60, 290, 160}, marked = {33, 90, 270, 99};
+      clear(0xff202020);
+      model_rect(all, 0xff202020);
+      /* Rectangles outside the viewport do nothing. */
+      D3DVIEWPORT9 whole, view = {0, 0, 200, 100, 0, 1};
+      const D3DRECT z = {17, 11, 141, 77}, st = {33, 90, 270, 99}, out = {210, 110, 290, 190};
+      OK(IDirect3DDevice9_GetViewport(dev, &whole));
+      OK(IDirect3DDevice9_SetViewport(dev, &view));
+      OK(IDirect3DDevice9_Clear(dev, 1, &out, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xffff0000, 0, 5));
+      OK(IDirect3DDevice9_SetViewport(dev, &whole));
+      OK(IDirect3DDevice9_Clear(dev, 1, &z, D3DCLEAR_ZBUFFER, 0, 0, 0));
+      OK(IDirect3DDevice9_Clear(dev, 1, &st, D3DCLEAR_STENCIL, 0, 0, 5));
+      rs(D3DRS_ZENABLE, TRUE);
+      rs(D3DRS_ZWRITEENABLE, TRUE);
+      rs(D3DRS_ZFUNC, D3DCMP_LESS);
+      rs(D3DRS_ALPHATESTENABLE, TRUE);
+      rs(D3DRS_ALPHAREF, 128);
+      rs(D3DRS_ALPHAFUNC, D3DCMP_GREATER);
+      rect(dropped.left, dropped.top, dropped.right, dropped.bottom, .1f, 0x00ff0000);
+      rect(middle.left, middle.top, middle.right, middle.bottom, .5f, 0xff4080c0);
+      rs(D3DRS_ALPHATESTENABLE, FALSE);
+      rect(behind.left, behind.top, behind.right, behind.bottom, .7f, 0xffc08040);
+      model_rect(behind, 0xffc08040);
+      model_rect(middle, 0xff4080c0);
+      model_rect(near_part, 0xff202020);
+      rs(D3DRS_ZENABLE, FALSE);
+      rs(D3DRS_STENCILENABLE, TRUE);
+      rs(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
+      rs(D3DRS_STENCILREF, 5);
+      rs(D3DRS_STENCILMASK, 255);
+      rect(0, 0, TW, TH, 0, 0xffeeddcc);
+      rs(D3DRS_STENCILENABLE, FALSE);
+      model_rect(marked, 0xffeeddcc);
+      model_compare(s[1], memory, round ? "depth and stencil again" : "depth and stencil");
+   }
+
+   defaults();
+   OK(IDirect3DDevice9_SetRenderTarget(dev, 0, back));
+   OK(IDirect3DDevice9_SetDepthStencilSurface(dev, old_depth));
+   if (old_depth) IDirect3DSurface9_Release(old_depth);
+   for (int i = 0; i < 2; i++) IDirect3DSurface9_Release(s[i]), IDirect3DTexture9_Release(tex[i]);
+   IDirect3DSurface9_Release(depth);
+   IDirect3DSurface9_Release(lockable);
+   IDirect3DSurface9_Release(memory);
+   IDirect3DSurface9_Release(source);
+}
+
 static void pump(void)
 {
    MSG m;
@@ -679,6 +826,8 @@ int main(int argc, char **argv)
       format_checks();
       defaults();
       srgb_checks();
+      defaults();
+      tile_checks();
       present_checks();
       speed();
       begin("reset");
