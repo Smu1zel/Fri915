@@ -11,12 +11,11 @@
 
 #pragma code_seg("PAGE")
 
-// Display-Only Devices can only return display modes of D3DDDIFMT_A8R8G8B8.
-// Color conversion takes place if the app's fullscreen backbuffer has different format.
-// Full display drivers can add more if the hardware supports them.
+// Old games want the 16-bit modes.
 D3DDDIFORMAT gBddPixelFormats[] = {
     D3DDDIFMT_A8R8G8B8,
-    D3DDDIFMT_X8R8G8B8
+    D3DDDIFMT_X8R8G8B8,
+    D3DDDIFMT_R5G6B5
 };
 
 // TODO: Need to also check pinned modes and the path parameters, not just topology
@@ -746,9 +745,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     }
 
+    const D3DDDIFORMAT Format = pSourceMode->Format.Graphics.PixelFormat;
     INTEL_DISPLAY_TIMING Timing = *Mode;
-    Timing.Pitch = IgfxPitch(Width * 4); // Matches GetStandardAllocationDriverData
-    Timing.BitsPerPixel = 32;
+    Timing.BitsPerPixel = Format == D3DDDIFMT_R5G6B5 ? 16 : 32;
+    Timing.Pitch = IgfxPitch(Width * Timing.BitsPerPixel / 8); // Matches GetStandardAllocationDriverData
     Timing.FbOffset = m_HwDevice.VidMmApertureOffset;
 
     pCurrentBddMode->Scaling = pPath->ContentTransformation.Scaling;
@@ -759,13 +759,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     pCurrentBddMode->DispInfo.Width = Timing.HActive;
     pCurrentBddMode->DispInfo.Height = Timing.VActive;
     pCurrentBddMode->DispInfo.Pitch = Timing.Pitch;
-    pCurrentBddMode->DispInfo.ColorFormat = D3DDDIFMT_A8R8G8B8;
+    pCurrentBddMode->DispInfo.ColorFormat = Format == D3DDDIFMT_R5G6B5 ? Format : D3DDDIFMT_A8R8G8B8;
     pCurrentBddMode->DispInfo.PhysicAddress.QuadPart = m_HwDevice.AperturePhys.QuadPart + Timing.FbOffset;
     pCurrentBddMode->DispInfo.TargetId = pPath->VidPnTargetId;
 
     // Program hardware pipe, DPLL, ADPA, and primary plane.
     // VidMm allocates the primary surface in Segment 1 and updates DSPABASE via SetVidPnSourceAddress.
-    IGFX_LOG_INFO("CommitVidPn -> SetSourceModeAndPath: %ux%u (TargetId=%u)", Width, Height, pPath->VidPnTargetId);
+    IGFX_LOG_INFO("CommitVidPn -> SetSourceModeAndPath: %ux%ux%u (TargetId=%u)", Width, Height,
+                  Timing.BitsPerPixel, pPath->VidPnTargetId);
     NTSTATUS Status = IntelHwSetMode(&m_HwDevice, 0, &Timing);
     if (!NT_SUCCESS(Status))
     {
@@ -912,7 +913,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMO
             pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cx = Modes[ModeIndex].HActive;
             pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cy = Modes[ModeIndex].VActive;
             pVidPnSourceModeInfo->Format.Graphics.VisibleRegionSize = pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize;
-            pVidPnSourceModeInfo->Format.Graphics.Stride = Modes[ModeIndex].Pitch;
+            pVidPnSourceModeInfo->Format.Graphics.Stride =
+                IgfxPitch(Modes[ModeIndex].HActive * (gBddPixelFormats[PelFmtIdx] == D3DDDIFMT_R5G6B5 ? 2 : 4));
             pVidPnSourceModeInfo->Format.Graphics.PixelFormat = gBddPixelFormats[PelFmtIdx];
             pVidPnSourceModeInfo->Format.Graphics.ColorBasis = D3DKMDT_CB_SCRGB;
             pVidPnSourceModeInfo->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;

@@ -413,7 +413,7 @@ static bool DescribeBltSurface(const DXGK_ALLOCATIONLIST& entry, INTEL_BLT_SURFA
 {
     const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)entry.hDeviceSpecificAllocation;
     if (!a) return false;
-    if (source && a->BitsPerPixel == 16 && a->Format == D3DDDIFMT_R5G6B5)
+    if (a->BitsPerPixel == 16 && a->Format == D3DDDIFMT_R5G6B5)
         s.Map = INTEL_MAP_RGB565;
     else if (source && a->BitsPerPixel == 16 &&
              (a->Format == D3DDDIFMT_X1R5G5B5 || a->Format == D3DDDIFMT_A1R5G5B5))
@@ -475,8 +475,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
             return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
         if (src.hDeviceSpecificAllocation == dst.hDeviceSpecificAllocation)
             return STATUS_ILLEGAL_INSTRUCTION;
-        // The blitter copies 32-bit pixels. Anything else is drawn as a texture.
-        if (b->Src.Map || (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
+        // The blitter copies pixels as they are. Anything else is drawn as a texture.
+        if (b->Src.Map != b->Dst.Map || (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
             (LONGLONG)s.bottom - s.top != (LONGLONG)d.bottom - d.top)
         {
             b->Copy = INTEL_BLT_STRETCH;

@@ -80,6 +80,9 @@ Environment:
 #define GEN3_XY_SRC_COPY_BLT32          0x54F00006u
 #define GEN3_BR13_COLOR32               0x03F00000u
 #define GEN3_BR13_COPY32                0x03CC0000u
+#define GEN3_BR13_DEPTH32               (3u << 24)
+#define GEN3_BR13_DEPTH16               (1u << 24) // RGB565
+#define GEN3_XY_WRITE_ARGB              (3u << 20) // For 32 bits only
 
 // DPLL_A / DPLL_B control bits (Gen 3 / 915G)
 #define GEN3_DPLL_VCO_ENABLE            (1u << 31)
@@ -129,6 +132,7 @@ Environment:
 // DSPACNTR / DSPBCNTR bits
 #define GEN3_DISPPLANE_ENABLE           (1u << 31)
 #define GEN3_DISPPLANE_GAMMA_ENABLE     (1u << 30)
+#define GEN3_DISPPLANE_BGRX565          (5u << 26)
 #define GEN3_DISPPLANE_BGRX888          (6u << 26)
 #define GEN3_DISPPLANE_SEL_PIPE_A       (0u << 24)
 #define GEN3_DISPPLANE_SEL_PIPE_B       (1u << 24)

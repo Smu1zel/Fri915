@@ -7,10 +7,10 @@
 #define INTEL_BLT_MAX_WRITES 8u
 
 #define INTEL_BLT_COPY 1u
-#define INTEL_BLT_STRETCH 2u        // Drawn by the 3D pipeline: any scale, 16-bit sources
+#define INTEL_BLT_STRETCH 2u        // Drawn by the 3D pipeline: any scale, other source format
 #define INTEL_BLT_STRETCH_SIDE 2048u // Largest texture and render target
 
-// Source formats of a stretch, encoded as in the hardware's texture map state
+// Surface formats, encoded as in the hardware's texture map state
 #define INTEL_MAP_ARGB8888 0x180u
 #define INTEL_MAP_RGB565 0x100u
 #define INTEL_MAP_ARGB1555 0x108u
@@ -71,7 +71,8 @@ inline bool IntelBltValid(const INTEL_BLT& b, ULONG limit)
 {
     const bool stretch = b.Copy == INTEL_BLT_STRETCH;
     if (b.Magic != INTEL_BLT_MAGIC || b.Copy > INTEL_BLT_STRETCH || b.Count > INTEL_BLT_MAX_RECTS ||
-        !IntelBltSurfaceValid(b.Dst, limit) || b.Dst.Map || (!stretch && b.Src.Map))
+        !IntelBltSurfaceValid(b.Dst, limit) || (b.Dst.Map && b.Dst.Map != INTEL_MAP_RGB565) ||
+        (b.Copy == INTEL_BLT_COPY && b.Src.Map != b.Dst.Map)) // The blitter cannot convert
         return false;
     if (b.Copy && (!IntelBltSurfaceValid(b.Src, limit) ||
         (b.Src.Offset < b.Dst.Offset + b.Dst.Size && b.Dst.Offset < b.Src.Offset + b.Src.Size)))

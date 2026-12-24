@@ -1,4 +1,4 @@
-// MS-PL. Gen 3 linear XRGB/ARGB packet encoding.
+// MS-PL. Gen 3 linear XRGB/ARGB and RGB565 packet encoding.
 #pragma once
 #include "intel_blt.hxx"
 #include "gen3_regs.hxx"
@@ -25,17 +25,27 @@ inline ULONG Gen3FreeBytes(ULONG head, ULONG tail)
     return distance > 8 ? distance - 8 : 0;
 }
 
+inline ULONG Gen3Rgb565(ULONG argb)
+{
+    return (argb >> 8 & 0xf800) | (argb >> 5 & 0x7e0) | (argb >> 3 & 0x1f);
+}
+
 inline ULONG Gen3EncodeBlt(const INTEL_BLT& b, ULONG i, ULONG base, ULONG* packet)
 {
     const INTEL_BLT_RECT& r = b.Rects[i];
     packet[0] = b.Copy ? GEN3_XY_SRC_COPY_BLT32 : GEN3_XY_COLOR_BLT32;
     packet[1] = (b.Copy ? GEN3_BR13_COPY32 : GEN3_BR13_COLOR32) | b.Dst.Pitch;
+    if (b.Dst.Map)
+    {
+        packet[0] &= ~GEN3_XY_WRITE_ARGB;
+        packet[1] ^= GEN3_BR13_DEPTH32 ^ GEN3_BR13_DEPTH16;
+    }
     packet[2] = (r.Top << 16) | r.Left;
     packet[3] = (r.Bottom << 16) | r.Right;
     packet[4] = base + b.Dst.Offset;
     if (!b.Copy)
     {
-        packet[5] = b.Color;
+        packet[5] = b.Dst.Map ? Gen3Rgb565(b.Color) : b.Color;
         return 6;
     }
     packet[5] = (r.SrcY << 16) | r.SrcX;
@@ -76,7 +86,7 @@ inline ULONG Gen3StretchState(const INTEL_BLT& b, ULONG base, ULONG* out)
         0x7d830000, 0,                         // stipple off
         0x7c800002,                            // scissor off
         0x7d8e0001, 0x03000000u | b.Dst.Pitch, base + b.Dst.Offset,
-        0x7d850000, 0x10880300,                // ARGB8888, pixel centers at one half
+        0x7d850000, b.Dst.Map ? 0x10880200u : 0x10880300u, // RGB565 or ARGB8888, pixel centers at one half
         0x7d800003, 0x40000000, 0, ((b.Dst.Height - 1) << 16) | (b.Dst.Width - 1), 0,
         0x7d0407e5,                            // S1 to S6
         0x04040000, 0xfffffff0, 0,             // four DWORDs, one 2D coordinate

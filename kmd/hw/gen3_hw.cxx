@@ -835,12 +835,13 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, INTEL_REG_ADPA, AdpaVal);
     IntelPostingRead32(Dev, INTEL_REG_ADPA);
 
-    // 9. Program and enable Primary Plane A (32bpp BGRX8888, linear)
+    // 9. Program and enable Primary Plane A (linear)
     IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Timing->Pitch);
     IntelWrite32(Dev, INTEL_REG_DSPASIZE, ((Timing->VActive - 1) << 16) | (Timing->HActive - 1));
     IntelWrite32(Dev, INTEL_REG_DSPAPOS, 0);
     IntelWrite32(Dev, INTEL_REG_DSPACNTR,
-                 GEN3_DISPPLANE_ENABLE | GEN3_DISPPLANE_BGRX888 | GEN3_DISPPLANE_SEL_PIPE_A);
+                 GEN3_DISPPLANE_ENABLE | GEN3_DISPPLANE_SEL_PIPE_A |
+                     (Timing->BitsPerPixel == 16 ? GEN3_DISPPLANE_BGRX565 : GEN3_DISPPLANE_BGRX888));
     LARGE_INTEGER Frequency;
     KeQueryPerformanceCounter(&Frequency);
     Dev->HActive = Timing->HActive;

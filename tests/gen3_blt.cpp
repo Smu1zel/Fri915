@@ -77,6 +77,47 @@ static void CheckStretch()
     b.Src.Pitch = 512;
     b.Copy = INTEL_BLT_COPY; // The blitter cannot convert
     assert(!IntelBltValid(b, limit));
+
+    // 16-bit targets
+    b.Copy = INTEL_BLT_STRETCH;
+    assert(Gen3StretchState(b, 0, w) == GEN3_STRETCH_STATE);
+    for (at = 0; w[at] != 0x7d850000; ++at) {}
+    assert(w[at + 1] == 0x10880300);
+    b.Dst = {0, 2560 * 720, 2560, 1280, 720, INTEL_MAP_RGB565};
+    assert(IntelBltValid(b, limit));
+    Gen3StretchState(b, 0, w);
+    assert(w[at + 1] == 0x10880200);
+    b.Dst.Map = INTEL_MAP_ARGB1555;
+    assert(!IntelBltValid(b, limit));
+}
+
+static void Check16()
+{
+    const ULONG limit = 247u << 20;
+    ULONG packet[8] = {};
+    INTEL_BLT b = {};
+    b.Magic = INTEL_BLT_MAGIC;
+    b.Dst = {0, 4096, 128, 64, 32, INTEL_MAP_RGB565};
+    b.Count = 1;
+    b.Rects[0] = {1, 2, 64, 32, 0, 0};
+    b.Color = 0xffff8108;
+    assert(IntelBltValid(b, limit));
+    const ULONG fill[] = {0x54000004, 0x01f00080, 0x20001, 0x200040, 0, 0xfc01};
+    assert(Gen3EncodeBlt(b, 0, 0, packet) == 6 && !memcmp(fill, packet, sizeof(fill)));
+    assert(Gen3Rgb565(0xffffffff) == 0xffff && Gen3Rgb565(0xff00ff00) == 0x7e0 && Gen3Rgb565(0x7f000000) == 0);
+
+    b.Copy = INTEL_BLT_COPY;
+    b.Src = {8192, 4096, 128, 64, 32, INTEL_MAP_RGB565};
+    b.Rects[0].SrcX = 1;
+    assert(IntelBltValid(b, limit));
+    const ULONG copy[] = {0x54c00006, 0x01cc0080, 0x20001, 0x200040, 0, 1, 128, 8192};
+    assert(Gen3EncodeBlt(b, 0, 0, packet) == 8 && !memcmp(copy, packet, sizeof(copy)));
+    b.Src.Map = INTEL_MAP_ARGB1555;
+    assert(!IntelBltValid(b, limit));
+    b.Src.Map = 0;
+    b.Src.Pitch = 256;
+    b.Src.Size = 8192;
+    assert(!IntelBltValid(b, limit));
 }
 
 int main()
@@ -129,5 +170,6 @@ int main()
     assert(Gen3WrapBytes(65512, 24) == 0);
     assert(Gen3WrapBytes(65520, 24) == 16);
     CheckStretch();
+    Check16();
     puts("Gen3 packet, bounds and ring checks passed");
 }

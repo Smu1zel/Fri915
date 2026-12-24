@@ -18,13 +18,14 @@ int main(void)
    CLOSE_FN close = (CLOSE_FN)(void *)GetProcAddress(gdi, "D3DKMTCloseAdapter");
    LARGE_INTEGER freq, from, to;
    int checks = 0, failures = 0;
-   DWORD width = 0, height = 0;
+   DWORD width = 0, height = 0, bits = 0;
    DEVMODEA m = { .dmSize = sizeof(m) };
 
    QueryPerformanceFrequency(&freq);
    for (DWORD i = 0; EnumDisplaySettingsA(NULL, i, &m); i++) {
-      if (m.dmBitsPerPel != 32 || (m.dmPelsWidth == width && m.dmPelsHeight == height)) continue;
-      width = m.dmPelsWidth, height = m.dmPelsHeight;
+      if ((m.dmBitsPerPel != 32 && m.dmBitsPerPel != 16) ||
+          (m.dmPelsWidth == width && m.dmPelsHeight == height && m.dmBitsPerPel == bits)) continue;
+      width = m.dmPelsWidth, height = m.dmPelsHeight, bits = m.dmBitsPerPel;
       const LONG set = ChangeDisplaySettingsA(&m, CDS_FULLSCREEN); // Not stored
       double hz = 0;
       if (set == DISP_CHANGE_SUCCESSFUL) {
@@ -43,7 +44,7 @@ int main(void)
       }
       const BOOL ok = set == DISP_CHANGE_SUCCESSFUL && GetSystemMetrics(SM_CXSCREEN) == (int)width &&
                       GetSystemMetrics(SM_CYSCREEN) == (int)height && hz > 59.4 && hz < 60.6;
-      printf("%s %4lux%-4lu result %ld, %.2f Hz\n", ok ? "ok  " : "FAIL", width, height, set, hz);
+      printf("%s %4lux%-4lux%lu result %ld, %.2f Hz\n", ok ? "ok  " : "FAIL", width, height, bits, set, hz);
       checks++, failures += !ok;
    }
    ChangeDisplaySettingsA(NULL, 0);
