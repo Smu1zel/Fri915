@@ -37,7 +37,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 - [x] **1.3 PCI BAR Mapping & Hardware Probe**: Verified on SX280 (`addresses.txt`): BAR 0 MMIO `0xDFF00000` (512 KB), BAR 2 GMADR `0xC0000000` (256 MB), BAR 3 GTT `0xDFEC0000` (256 KB), Pipe A + ADPA active.
 - [x] **1.4 Analog VGA (CRT) Output & EDID-less Fallback**:
   - Reports CRT (`D3DKMDT_VOT_HD15`) in `QueryChildRelations` and handles missing EDID cleanly.
-  - Exposes VESA/CEA 60 Hz fallback modes (`640×480`, `800×600`, `1024×768`, `1280×720`, `1360×768` Preferred) in `bdd_dmm.cxx` + `intel_hw.cxx` with KMDOD-compliant `D3DKMDT_FREQUENCY_NOTSPECIFIED`.
+  - Exposes VESA/CEA 60 Hz fallback modes (`640×480`, `800×600`, `1024×768` Preferred, `1280×720`; any other size comes from the monitor's EDID) in `bdd_dmm.cxx` + `intel_hw.cxx` with KMDOD-compliant `D3DKMDT_FREQUENCY_NOTSPECIFIED`.
 - [x] **1.5 Native Modesetting (Pipe A, DPLL, ADPA, Plane A, GTT FB)**:
   - Allocates an 8 MB write-combined framebuffer mapped into 915G BAR 3 GTT at `Aperture+0x00800000` (above BIOS stolen memory).
   - Implemented 915G DPLL solver (`Gen3FindBestPll`), Pipe A timings, `ADPA` polarities, and Plane A programming in `hw/gen3_hw.cxx`, wired into `CommitVidPn`.
@@ -63,7 +63,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] `gdi-check [off]` compares 106 results on the screen with software GDI, with Aero on and off. `gdi-test` checks the streams on the build PC.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed at 8.14.1.2 in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed at 8.14.1.3 in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -72,6 +72,16 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] `pointer-check show N S` puts a pointer next to the same image drawn by GDI, for a photo or PiKVM: screen captures leave the pointer out. `pointer-check stress` moves it, changes shapes and switches modes (3 us per move, 38 us per shape).
   - [ ] 915 and 945 read the image through its physical address instead of the GTT. The code is there but has not run on such a chip (SX280).
   - [ ] The pointer is switched off before a bug check. Not tested.
+- [x] **2.8 Sleep, resume and monitor power** (`hw/gen3_power.cxx`), verified on the Q35 on 2026-12-24.
+  - [x] Before S3 the driver lets the ring run empty, turns the display off and keeps the page table, its control register, the BIOS set-up registers and the chipset flush page. Afterwards it restores what has changed and restarts the ring. Windows sets the mode again itself.
+  - [x] On the Q35 the page table survives S3 and FW_BLC, FW_BLC2 and the display registers do not. It is still compared with a copy, because no other board has been tried.
+  - [x] While the chip sleeps the interrupt handler claims nothing: its registers read as all ones and the line may be shared.
+  - [x] The monitor gets no signal when Windows turns it off, over DVI and VGA (VGA not tested). Windows asks for it with an empty topology, and the monitor's power state comes after that.
+  - [x] `sleep-check [seconds] [rounds] [minutes]` sleeps, wakes by timer and checks that a GDI bitmap, a Direct3D surface and an OpenGL texture from before still have their contents. `sleep-check monitor` only switches the monitor. 12 sleeps passed, with and without the debugger, by timer, by keyboard and by Windows' own idle timer.
+  - After a timer wakes the PC, Windows leaves the monitor off until somebody uses it, and sleeps again after two minutes. That is normal.
+  - A program that starts OpenGL while Windows is going to sleep (a few seconds) gets no context. It works again after waking, and programs already running are not affected. The failing call was not identified; the display being off by then is the likely reason.
+  - [ ] Hibernation is written (the display stays on for Windows' progress screen) but not tested. It is turned off on the Q35.
+  - [ ] SX280 not tested.
 
 ### Milestone 3: OpenGL 2.1 via Mesa 25.1 `i915g` (Path A)
 - [x] **3.1 Build Mesa 25.1 for Windows x86** — build `i915g` with `libgl-gdi` (WGL).
@@ -139,7 +149,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 - [ ] **5.2 Additional Outputs & Real EDID**: Implement I2C/GMBUS EDID reading and SDVO/DVI digital output support.
   - [x] Q35 DVI through its SDVO encoder, with the mode taken from the monitor EDID (1280x720 at 60 Hz).
   - [x] The SDVO pixel multiplier only latches while the DPLL runs, so the DPLL is written twice. Before that, the BIOS value of 4x stayed and modes that need 2x ran at 30 Hz.
-- [ ] **5.3 Stability & Power Management**: Handle display hotplug, sleep/resume (`DxgkDdiSetPowerState`), TDR recovery, and zero checked-build asserts.
+- [ ] **5.3 Stability & Power Management**: Handle display hotplug, TDR recovery, and zero checked-build asserts. Sleep and resume are done, see 2.8.
 
 ---
 
