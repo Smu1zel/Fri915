@@ -14,6 +14,8 @@ static HWND window;
 static HDC win, mem, read, src[2]; // src: a device bitmap and a memory bitmap, same pixels
 static DWORD *memBits, *readBits, *srcBits;
 static int checks, failures;
+static BOOL aero;    // Off: the window is software too
+static int anyAlpha; // The next picture may differ in alpha
 
 static HDC bitmap(int w, int h, DWORD** bits)
 {
@@ -26,8 +28,8 @@ static HDC bitmap(int w, int h, DWORD** bits)
 
 static void compare(const char* name, int tolerance)
 {
-    int x, y, c, bad = 0, worst = 0, fx = 0, fy = 0;
-    DWORD got = 0, want = 0;
+    int x, y, c, bad = 0, worst = 0, fx = 0, fy = 0, badA = 0, worstA = 0;
+    DWORD got = 0, want = 0, gotA = 0, wantA = 0;
     GdiFlush();
     BitBlt(read, 0, 0, W, H, win, 0, 0, SRCCOPY);
     GdiFlush();
@@ -41,16 +43,23 @@ static void compare(const char* name, int tolerance)
                 const int e = abs((int)(a >> c & 255) - (int)(b >> c & 255));
                 if (e > d) d = e;
             }
+            const int ea = abs((int)(a >> 24) - (int)(b >> 24));
+            if (ea > worstA) worstA = ea;
+            if (ea > tolerance && !anyAlpha && !badA++) { gotA = a; wantA = b; }
             if (d > worst) worst = d;
             if (d > tolerance && !bad++) { fx = x; fy = y; got = a; want = b; }
         }
     ++checks;
-    if (bad) ++failures;
-    printf("%s %-34s worst %d", bad ? "FAIL" : "ok  ", name, worst);
+    if (bad || badA) ++failures;
+    printf("%s %-34s worst %d", bad || badA ? "FAIL" : "ok  ", name, worst);
+    anyAlpha = 0;
     if (bad) printf(", %d pixels, first %d,%d got %06lx want %06lx", bad, fx, fy, got & 0xffffff, want & 0xffffff);
+    if (badA) printf(", alpha worst %d, %d pixels, got %08lx want %08lx", worstA, badA, gotA, wantA);
     puts("");
-    if (bad) BitBlt(win, 0, 0, W, H, mem, 0, 0, SRCCOPY); // Start the next one equal
+    if (bad || badA) BitBlt(win, 0, 0, W, H, mem, 0, 0, SRCCOPY); // Start the next one equal
 }
+
+static DWORD alpha(int x, int y) { return (DWORD)((x + y * 2) % 256) << 24; }
 
 // A known picture in both places
 static void reset(void)
@@ -58,7 +67,7 @@ static void reset(void)
     int x, y;
     for (y = 0; y < H; ++y)
         for (x = 0; x < W; ++x)
-            memBits[y * W + x] = (x * 5 + y) % 256 << 16 | (y * 3 + x / 2) % 256 << 8 | ((x ^ y) * 7) % 256;
+            memBits[y * W + x] = alpha(x, y) | (x * 5 + y) % 256 << 16 | (y * 3 + x / 2) % 256 << 8 | ((x ^ y) * 7) % 256;
     BitBlt(win, 0, 0, W, H, mem, 0, 0, SRCCOPY);
 }
 
@@ -182,9 +191,11 @@ static void blends(void)
             }
     reset();
     BOTH(GdiTransparentBlt(dc, 40, 50, 256, 256, src[s], 0, 0, 256, 256, RGB(255, 0, 255)));
+    anyAlpha = 1; // We copy it as the WDK says, software GDI clears it.
     compare("color key", 0);
     reset();
     BOTH(GdiTransparentBlt(dc, 40, 50, 384, 128, src[s], 0, 0, 256, 256, RGB(255, 0, 255)));
+    anyAlpha = 1;
     compare("color key, stretched", 0);
 }
 
@@ -217,6 +228,10 @@ static void text(void)
                 BOTH(SelectObject(dc, f); SetTextColor(dc, colors[c]); SetBkMode(dc, TRANSPARENT);
                      for (y = 0; y < 18; ++y) TextOutW(dc, 10 + y, 8 + y * 25, line, ARRAYSIZE(line) - 1));
                 clip(0);
+                // The WDK keeps the old alpha under smooth text. Software GDI clears it.
+                GdiFlush();
+                if (aero && i && !bg)
+                    for (y = 0; y < W * H; ++y) memBits[y] = (memBits[y] & 0xffffff) | alpha(y % W, y / W);
                 sprintf(name, "%s text %06lx on %s%s", kinds[i].name, colors[c], bg ? "plain" : "picture",
                         n ? ", clipped" : "");
                 compare(name, i ? 3 : 0);
@@ -308,7 +323,6 @@ static void speed(void)
 
 int main(int argc, char** argv)
 {
-    BOOL aero = FALSE;
     MSG m;
     int x, y;
     setvbuf(stdout, NULL, _IONBF, 0);
