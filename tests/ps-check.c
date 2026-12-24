@@ -133,7 +133,7 @@ static int run(const DWORD *code, int x, int y)
         if (op == 31) continue;
         if (op == 81) { memcpy(c[p[1] & 31], p + 2, 16); continue; }
         source(a, p[2]);
-        if (op != 1 && op != 66) source(b, p[3]);
+        if (op != 1 && op != 6 && op != 66) source(b, p[3]);
         if (op == 4 || op == 88) source(d, p[4]);
         if (op == 66) sample(v, a[0], a[1]);
         for (int i = 0; i < 4; ++i)
@@ -143,6 +143,7 @@ static int run(const DWORD *code, int x, int y)
             case 2: v[i] = a[i] + b[i]; break;
             case 4: v[i] = a[i] * b[i] + d[i]; break;
             case 5: v[i] = a[i] * b[i]; break;
+            case 6: v[i] = 1 / a[i]; break;
             case 66: break;
             case 88: v[i] = a[i] >= 0 ? b[i] : d[i]; break;
             default: return 0;
@@ -198,6 +199,52 @@ static void shader(const DWORD *code)
     check(!wrong, "pixels");
     IDirect3DDevice9_SetPixelShader(dev, NULL);
     IDirect3DPixelShader9_Release(ps);
+}
+
+static DWORD *put(DWORD *at, const DWORD *words, unsigned size) { memcpy(at, words, size); return at + size / 4; }
+#define PUT(...) do { const DWORD w_[] = {__VA_ARGS__}; at = put(at, w_, sizeof(w_)); } while (0)
+/* Shaders that use most of what the chip has */
+static void large(void)
+{
+    static DWORD code[1024];
+    DWORD *at = code;
+    /* 30 reads in three groups of ten, like the glow of 3DMark05: one group
+     * needs too many registers, 30 groups need too many texture phases. */
+    PUT(0xffff0200, DCL_T(0), DCL_S);
+    for (int group = 0; group < 3; ++group)
+    {
+        for (int i = 1; i <= 10; ++i)
+            PUT(ADD(DST(R, i, XY), SRC(T, 0, SAME), SRC(C, group * 10 + i, SAME) | (i & 1 ? NEG : 0)));
+        for (int i = 1; i <= 10; ++i) PUT(TEX(DST(R, i, XYZW), SRC(R, i, SAME)));
+        for (int i = 1; i <= 10; ++i)
+        {
+            const DWORD weight = SRC(C, group * 10 + i, SWZ(3, 3, 3, 3)) | (i & 1 ? NEG : 0);
+            if (group || i > 1) PUT(MAD(DST(R, 0, XYZW), SRC(R, i, SAME), weight, SRC(R, 0, SAME)));
+            else PUT(MUL(DST(R, 0, XYZW), SRC(R, i, SAME), weight));
+        }
+    }
+    PUT(ADD(DST(R, 0, XYZW), SRC(R, 0, SAME), SRC(C, 0, SWZ(2, 2, 2, 2))), MOV(DST(OC, 0, XYZW), SRC(R, 0, SAME)), END);
+    what = "30 reads in three groups"; shader(code);
+
+    /* 16 divisions, which only fit without a check for 1/0 */
+    at = code;
+    PUT(0xffff0200, DCL_T(0));
+    for (int i = 1; i <= 16; ++i)
+    {
+        PUT(ADD(DST(R, 1, 1u), SRC(T, 0, SAME), SRC(C, i, SAME)), OP(6u, 2u), DST(R, 1, 1u), SRC(R, 1, 0));
+        if (i > 1) PUT(MAD(DST(R, 0, XYZW), SRC(R, 1, 0), SRC(C, i, 0), SRC(R, 0, SAME)));
+        else PUT(MUL(DST(R, 0, XYZW), SRC(R, 1, 0), SRC(C, i, 0)));
+    }
+    PUT(MUL(DST(R, 0, XYZW), SRC(R, 0, SAME), SRC(C, 3, 0)), MOV(DST(OC, 0, XYZW), SRC(R, 0, SAME)), END); /* c3.x is 1/16 */
+    what = "16 divisions"; shader(code);
+
+    /* A different comparison in every channel */
+    at = code;
+    PUT(0xffff0200, DCL_T(0), MOV(DST(R, 1, XYZW), SRC(C, 2, SAME)), MOV(DST(R, 2, XYZW), SRC(C, 0, SAME)),
+        ADD(DST(R, 0, XYZW), SRC(T, 0, SAME), SRC(C, 1, SAME) | NEG),
+        OP(88u, 4u), DST(R, 0, XYZW), SRC(R, 0, SAME), SRC(R, 1, SAME), SRC(R, 2, SAME),
+        MOV(DST(OC, 0, XYZW), SRC(R, 0, SAME)), END);
+    what = "comparison"; shader(code);
 }
 
 /* Shrinking a texture without mipmaps with the mip filter on must not read
@@ -447,6 +494,7 @@ int main(int argc, char **argv)
     }
     what = "four corners"; shader(corners);
     what = "eight reads"; shader(eight);
+    large();
     if (argc > 1)
     {
         FILE *f = fopen(argv[1], "rb");

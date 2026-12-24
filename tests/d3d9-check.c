@@ -687,6 +687,61 @@ static void tile_checks(void)
    IDirect3DSurface9_Release(source);
 }
 
+/* The driver clears tiled buffers with the 3D engine and must not need the program's shader for
+ * that. Only 3DMark 99 is known to clear at a moment when none is set: the runtime passes on
+ * SetPixelShader(NULL) with the next draw, so this test comes close but passed before the fix too. */
+static void deleted_shader_checks(void)
+{
+   static const DWORD code[] = {0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0x0000ffff}; /* mov oC0, c0 */
+   const float blue[4] = {0, 0, 1, 1};
+   const RECT part = {0, 0, SIDE, SIDE};
+   const D3DVIEWPORT9 all = {0, 0, 800, 600, 0, 1}, normal = {0, 0, SIDE, SIDE, 0, 1};
+   begin("clear after the shader is deleted");
+   IDirect3DPixelShader9 *ps = NULL;
+   IDirect3DSurface9 *source = NULL, *target = NULL, *depth = NULL, *old = NULL;
+   OK(IDirect3DDevice9_CreatePixelShader(dev, code, &ps));
+   OK(IDirect3DDevice9_CreateRenderTarget(dev, 64, 64, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &source, NULL));
+   OK(IDirect3DDevice9_CreateRenderTarget(dev, 800, 600, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &target, NULL));
+   OK(IDirect3DDevice9_CreateDepthStencilSurface(dev, 800, 600, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, FALSE, &depth, NULL));
+   OK(IDirect3DDevice9_GetDepthStencilSurface(dev, &old));
+   if (!ps || !source || !target || !depth || !old) return;
+   OK(IDirect3DDevice9_ColorFill(dev, source, NULL, 0xff804020));
+   OK(IDirect3DDevice9_SetRenderTarget(dev, 0, target));
+   OK(IDirect3DDevice9_SetDepthStencilSurface(dev, depth));
+   OK(IDirect3DDevice9_SetViewport(dev, &all));
+   defaults();
+   clear(0);
+   OK(IDirect3DDevice9_SetPixelShaderConstantF(dev, 0, blue, 1));
+   OK(IDirect3DDevice9_SetPixelShader(dev, ps));
+   OK(IDirect3DDevice9_BeginScene(dev));
+   rect(0, 0, 128, 128, .5f, 0xffffffff);
+   OK(IDirect3DDevice9_EndScene(dev));
+   OK(IDirect3DDevice9_StretchRect(dev, target, &part, back, NULL, D3DTEXF_NONE));
+   fetch();
+   is(20, 20, 0x0000ff);
+   OK(IDirect3DDevice9_SetPixelShader(dev, NULL));
+   IDirect3DPixelShader9_Release(ps);
+   OK(IDirect3DDevice9_StretchRect(dev, source, NULL, target, NULL, D3DTEXF_LINEAR));
+   OK(IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_ZBUFFER, 0, .5f, 0));
+   rs(D3DRS_ZENABLE, TRUE);
+   rs(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+   OK(IDirect3DDevice9_BeginScene(dev));
+   rect(0, 0, 128, 128, .25f, 0xff00ff00);
+   rect(128, 128, 256, 256, .75f, 0xffff0000);
+   OK(IDirect3DDevice9_EndScene(dev));
+   OK(IDirect3DDevice9_StretchRect(dev, target, &part, back, NULL, D3DTEXF_NONE));
+   fetch();
+   is(20, 20, 0x00ff00);
+   is(200, 200, 0x804020);
+   OK(IDirect3DDevice9_SetRenderTarget(dev, 0, back));
+   OK(IDirect3DDevice9_SetDepthStencilSurface(dev, old));
+   OK(IDirect3DDevice9_SetViewport(dev, &normal));
+   IDirect3DSurface9_Release(old);
+   IDirect3DSurface9_Release(depth);
+   IDirect3DSurface9_Release(target);
+   IDirect3DSurface9_Release(source);
+}
+
 static void pump(void)
 {
    MSG m;
@@ -822,6 +877,7 @@ int main(int argc, char **argv)
    begin("create device");
    if (SUCCEEDED(open_device())) {
       draw_checks();
+      deleted_shader_checks();
       defaults();
       format_checks();
       defaults();

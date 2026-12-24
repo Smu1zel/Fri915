@@ -130,7 +130,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Feature level 9_1 needs sRGB reading and writing for the 32-bit formats. Level 9_2 needs more than this hardware has.
 - [x] **4.2 Resources, Surfaces, Locking & Present**: Map `CreateResource`, `Lock`, `Unlock`, `Blt`, `ColorFill`, and `Present` to Gallium `pipe_resource` / `pipe_transfer` + WDDM `pfnAllocateCb` / `pfnRenderCb` / `pfnPresentCb`.
   - [x] Windows lets only the creator of a shared surface lock it. Other devices lock a GPU copy instead.
-  - [ ] Fullscreen 16-bit display modes, which some old games want. The kernel driver offers 32-bit modes only.
+  - [ ] Fullscreen 16-bit display modes, which some old games want. The kernel driver offers 32-bit modes only. 3DMark 99 and 2000 warn about it and then use 32 bits, and 3DMark 2000 skips its CPU speed test.
 - [x] **4.3 Shader & Fixed-Function Translation**: Adapt Mesa 25.1's `nine_shader.c` (SM 1.x/2.0 bytecode → TGSI/NIR) and `nine_ff.c` (fixed-function pipeline) to feed `i915g` (with `draw` handling CPU vertex shading).
 - [x] **4.4 Pipeline State & Drawing**: Implement `SetRenderState`, `SetSamplerState`, `SetTexture`, `SetStreamSource`, `SetVertexDecl`, `SetPixelShader`/`SetVertexShader`, constants, and `DrawPrimitive` / `DrawIndexedPrimitive`.
 - [ ] **4.5 D3D9 & DWM / FL 9_1 Bring-up**:
@@ -184,6 +184,26 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - [x] `ps-check` draws eight coordinates together with fog. Before the fix 3,456 of 4,096 pixels were wrong, now none.
     - [ ] Table fog (`FOGTABLEMODE`) with all eight coordinates still needs a ninth for the position and gets the first one ("Exceeded max generics").
   - [x] **All 16 samplers.** Direct3D 9 programs may use 16 textures. i915g had room for 8 and crashed with more, and the kernel driver refused the commands. The hardware has 16. `ps-check` and `exec-test` cover this.
+  - [x] **3DMark** (Q35 with a Core 2 Quad Q9650, 8.14.1.14, Windows 7 SP1 x86, 2026-12-24). All six run to the end and draw correctly, with their default settings except that 99 and 2000 use 32-bit color:
+
+    | Benchmark | Mode | Score | Game tests, frames per second |
+    |---|---|---|---|
+    | 3DMark 99 Max | 800x600x32 | 6157 | CPU 81394 |
+    | 3DMark 2000 | 1024x768x32 | 5211 | Helicopter 89 / 69 / 30, Adventure 86 / 82 / 77 |
+    | 3DMark 2001 SE | 1024x768x32 | 5082 | Car Chase low 57.1, Lobby high 54.0, Nature 22.7 |
+    | 3DMark03 | 1024x768 | 1608 | 48.1, 10.3, 8.9, 11.8 |
+    | 3DMark05 | 1024x768 | 824 | 4.0, 2.4, 3.8 |
+    | 3DMark06 | 1280x720 | 239 | 0.95, 0.86 |
+
+    - The scores of 99, 2000, 2001 SE and 03 are from a build with the first fix below only. 99 and 03 were repeated with the final package and finished again (6075 and 1580).
+    - The first run of 3DMark03 after an update is slower (1580, second game 9.5 frames per second) because it compiles and stores its vertex shaders. The next run of the first two games had the old speed again.
+    - [x] 3DMark 99 crashed after its second game. It cleared a depth buffer at a moment when no pixel shader was set, and i915g looked into the missing one. Clears no longer need the shader of the program.
+    - [x] 3DMark05 was red all over. Its glow reads 31 texels: one group of reads needs 31 registers of 16, and single reads need 31 texture phases of 4. i915g now tries smaller groups too. The water needed 68 arithmetic instructions of 64. A comparison now takes one instruction instead of three, and the clamps that Nine adds for 1/0 are left out if a shader does not fit otherwise. All pixel shaders collected so far fit: 326 from games and Windows, 82 from 3DMark05 and 86 from 3DMark06. `ps-check` has a shader for each of these cases.
+    - [x] Nine compiled every pixel shader twice, first for an alpha test that never passes and that no draw used.
+    - Not possible on Gen 3: the HDR/SM3.0 tests of 3DMark06, which it leaves out by itself.
+    - Many tests of 3DMark 2000 and 2001 SE stop at 120 or 60 frames per second, because the picture changes only at a vertical blank (see "Flashes in fullscreen games"). That lowers their scores.
+    - The picture around the 3DMark splash screens is black. Their window covers the whole screen and only draws the logo, and at the same time Windows switches Aero off for them. A small program that does the same looks the same.
+    - `FRI915_UMD_TRACE=shaders` with `FRI915_UMD_LOG` writes only the shaders of a program.
   - [x] All tests in `tests/` pass on the Q35 with 8.14.1.10, as do the host tests. `sleep-check` was last run with 8.14.1.8, an empty shader store with 8.14.1.9. Half-Life 2 (one place on the canals map) draws correctly. The first screens of Chess Titans, Angry Birds and Tinker did so with 8.14.1.9.
   - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. On 2026-12-24 it also scrambled whole pictures after changes of the mode. Two pictures of the same still desktop differed. That is the capture and not the driver: reset its stream. A screen capture on the PC itself shows the real picture.
   - [ ] White textures that flash in other games: check them again with this fix.
@@ -202,7 +222,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - A DVI monitor whose EDID cannot be read now gets no picture.
   - [x] Full mode list without an EDID (8.14.1.13). The TV of the SX280 shifts the picture left at 1024x768 and is only right at 1360x768, which had been dropped together with the old default. `mode-check` sets every mode on offer and measures its refresh rate.
     - [x] Q35 with a test build that finds no EDID: all 16 modes run at 59.8 to 60.3 Hz without display FIFO underruns on an idle desktop. A stored 1360x768 is still set after a restart. No VGA monitor was connected.
-    - [ ] 1360x768 not yet tried on the SX280 with this version.
+    - [x] 1360x768 works on the SX280 with this version (2026-12-24).
     - Fullscreen programs at another size still arrive shifted on that TV. That would take scaling to one fixed mode in the driver. Linux uses the panel fitter only for laptop panels, so the 3D engine would probably have to do it.
   - [x] The SDVO pixel multiplier only latches while the DPLL runs, so the DPLL is written twice. Before that, the BIOS value of 4x stayed and modes that need 2x ran at 30 Hz.
   - [x] The second PCI function of the graphics (8086:29B3 on the Q35) no longer appears as another display adapter. `kmd/igfxfn1.inf` tells Windows that it needs no driver and puts it under System devices. Before, Windows put its own WDDM 1.0 driver on it. Install both INF files of the package. Tested on the Q35 without a restart, the other chips are not tested.
@@ -214,6 +234,6 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
-- **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). The SX280 has not been tested since Milestone 3.3c.
+- **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
 - **Next action** is testing more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.
