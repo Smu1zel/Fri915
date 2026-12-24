@@ -56,7 +56,7 @@ static INTEL_DISPLAY_TIMING g_Modes[INTEL_FALLBACK_MODES + 1] =
     // PixelClk, HAct, HSyncS, HSyncE, HTot, VAct, VSyncS, VSyncE, VTot, HPos,  VPos,  Pref,  Pitch, Bpp, FbOff
     {  25175,     640,   656,    752,   800,  480,   490,    492,   525, FALSE, FALSE, FALSE,  640 * 4, 32, 0 },
     {  40000,     800,   840,    968,  1056,  600,   601,    605,   628, TRUE,  TRUE,  FALSE,  800 * 4, 32, 0 },
-    {  65000,    1024,  1048,   1184,  1344,  768,   771,    777,   806, FALSE, FALSE, TRUE,  1024 * 4, 32, 0 },
+    {  65000,    1024,  1048,   1184,  1344,  768,   771,    777,   806, FALSE, FALSE, TRUE,  1024 * 4 + 64, 32, 0 },
     {  74250,    1280,  1390,   1430,  1650,  720,   725,    730,   750, TRUE,  TRUE,  FALSE, 1280 * 4, 32, 0 },
 };
 
@@ -136,7 +136,7 @@ VOID IntelHwAdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
     const BOOLEAN digital = (d[17] & 0x18) == 0x18;
     m.VSyncPositive = !digital || (d[17] & 4);
     m.HSyncPositive = !digital || (d[17] & 2);
-    m.Pitch = (m.HActive * 4 + 63) & ~63u;
+    m.Pitch = IgfxPitch(m.HActive * 4);
     m.BitsPerPixel = 32;
     m.Preferred = TRUE;
 

@@ -747,7 +747,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     }
 
     INTEL_DISPLAY_TIMING Timing = *Mode;
-    Timing.Pitch = (Width * 4 + 63) & ~63u; // Matches GetStandardAllocationDriverData
+    Timing.Pitch = IgfxPitch(Width * 4); // Matches GetStandardAllocationDriverData
     Timing.BitsPerPixel = 32;
     Timing.FbOffset = m_HwDevice.VidMmApertureOffset;
 

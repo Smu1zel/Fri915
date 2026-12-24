@@ -18,6 +18,15 @@ Abstract:
 
 #define IGFX_ALLOC_PRIVDATA_MAGIC   0x49474658u // 'IGFX'
 
+// Bytes from one row of a surface to the next. With a multiple of 2048 all rows
+// share a few lines of the render cache and blending gets 30 times slower.
+// Textures cannot go beyond 8192.
+static __inline UINT32 IgfxPitch(UINT32 rowBytes)
+{
+    const UINT32 pitch = (rowBytes + 63u) & ~63u;
+    return pitch < 8192u && !(pitch & 2047u) ? pitch + 64u : pitch;
+}
+
 // Debug smoke-test ABI. No pointers, GPU addresses or command data in requests.
 #define IGFX_SMOKE_MAGIC 0x46523931u
 #define IGFX_SMOKE_FILL 1u

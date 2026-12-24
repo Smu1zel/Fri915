@@ -95,7 +95,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
             Priv->Height = Data->Height;
             Priv->Format = (UINT32)Data->Format;
             Priv->BitsPerPixel = GetBppForD3dFormat(Data->Format);
-            Priv->Pitch = AlignUp(Priv->Width * (Priv->BitsPerPixel / 8), 64);
+            Priv->Pitch = IgfxPitch(Priv->Width * (Priv->BitsPerPixel / 8));
             Priv->Size = AlignUp(Priv->Pitch * Priv->Height, PAGE_SIZE);
             Priv->IsPrimary = 1;
             Priv->RefreshNumerator = Data->RefreshRate.Numerator;
@@ -109,7 +109,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
             Priv->Height = Data->Height;
             Priv->Format = (UINT32)Data->Format;
             Priv->BitsPerPixel = GetBppForD3dFormat(Data->Format);
-            Priv->Pitch = AlignUp(Priv->Width * (Priv->BitsPerPixel / 8), 64);
+            Priv->Pitch = IgfxPitch(Priv->Width * (Priv->BitsPerPixel / 8));
             Priv->Size = AlignUp(Priv->Pitch * Priv->Height, PAGE_SIZE);
             Priv->IsPrimary = 0;
             pArgs->pCreateShadowSurfaceData->Pitch = Priv->Pitch;
@@ -136,7 +136,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
             Priv->Height = Data->Height;
             Priv->Format = (UINT32)Data->Format;
             Priv->BitsPerPixel = GetBppForD3dFormat(Data->Format);
-            Priv->Pitch = AlignUp(Priv->Width * (Priv->BitsPerPixel / 8), 64);
+            // cdd.dll refuses staging buffers whose pitch is not the plain row size, but goes on using them.
+            Priv->Pitch = Data->Type == D3DKMDT_GDISURFACE_TEXTURE ?
+                          IgfxPitch(Priv->Width * (Priv->BitsPerPixel / 8)) :
+                          AlignUp(Priv->Width * (Priv->BitsPerPixel / 8), 64);
             Priv->Size = AlignUp(Priv->Pitch * Priv->Height, PAGE_SIZE);
             Priv->IsPrimary = 0;
             pArgs->pCreateGdiSurfaceData->Pitch = Priv->Pitch;
@@ -1200,7 +1203,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceAddress(_In_ CONST DXGKARG_SETVIDPN
     }
 
     ULONG ApertureOffset = m_HwDevice.VidMmApertureOffset + pSetVidPnSourceAddress->PrimaryAddress.LowPart;
-    ULONG Pitch = m_CurrentModes[pSetVidPnSourceAddress->VidPnSourceId].DispInfo.Pitch;
+    const IGFX_ALLOCATION* Primary = (const IGFX_ALLOCATION*)pSetVidPnSourceAddress->hAllocation;
+    ULONG Pitch = Primary && Primary->IsPrimary ? Primary->Pitch :
+                  m_CurrentModes[pSetVidPnSourceAddress->VidPnSourceId].DispInfo.Pitch;
 
     static ULONG s_FlipLogCount = 0;
     if (s_FlipLogCount < 5)

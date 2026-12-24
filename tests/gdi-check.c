@@ -225,6 +225,57 @@ static void text(void)
             }
 }
 
+// Bitmaps wider than the screen, with drawing the CPU does. Windows gets new staging buffers for them
+// and crashes in cdd.dll later if the driver gives those a pitch it does not like.
+static void large(void)
+{
+    static const int widths[] = {512, 1024, 1500, 1536, 2048, 2560};
+    const int h = 800;
+    unsigned i;
+    int x, y, n;
+    for (i = 0; i < ARRAYSIZE(widths); ++i)
+    {
+        const int w = widths[i];
+        DWORD *want, *got;
+        char name[64];
+        int bad = 0;
+        HDC a = bitmap(w, h, &want), b = bitmap(w, h, &got), dev = CreateCompatibleDC(win), one;
+        HBITMAP surface = CreateCompatibleBitmap(win, w, h), dot;
+        SelectObject(dev, surface);
+        for (y = 0; y < h; ++y)
+            for (x = 0; x < w; ++x) want[y * w + x] = (x * 5 + y) % 256 << 16 | (y * 3) % 256 << 8 | (x ^ y) % 256;
+        BitBlt(dev, 0, 0, w, h, a, 0, 0, SRCCOPY);
+        for (n = 0; n < 2; ++n)
+        {
+            HDC dc = n ? a : dev;
+            SelectObject(dc, GetStockObject(GRAY_BRUSH));
+            Ellipse(dc, 3, 5, w - 7, h - 9);
+            MoveToEx(dc, 0, 0, NULL);
+            LineTo(dc, w, h);
+        }
+        BitBlt(b, 0, 0, w, h, dev, 0, 0, SRCCOPY);
+        GdiFlush();
+        for (y = 0; y < h * w; ++y) bad += ((want[y] ^ got[y]) & 0xffffff) != 0;
+        // The next small one uses the same staging buffer
+        one = CreateCompatibleDC(win);
+        dot = CreateCompatibleBitmap(win, 1, 1);
+        SelectObject(one, dot);
+        SetPixel(one, 0, 0, RGB(1, 2, 3));
+        bad += GetPixel(one, 0, 0) != RGB(1, 2, 3);
+        ++checks;
+        if (bad) ++failures;
+        sprintf(name, "bitmap %dx%d", w, h);
+        printf("%s %-34s %d pixels differ\n", bad ? "FAIL" : "ok  ", name, bad);
+        DeleteDC(one);
+        DeleteObject(dot);
+        DeleteDC(dev);
+        DeleteObject(surface);
+        DeleteObject(SelectObject(a, CreateBitmap(1, 1, 1, 1, NULL)));
+        DeleteObject(SelectObject(b, CreateBitmap(1, 1, 1, 1, NULL)));
+        DeleteDC(a);
+        DeleteDC(b);
+    }
+}
 static void speed(void)
 {
     LARGE_INTEGER f, a, b;
@@ -290,6 +341,7 @@ int main(int argc, char** argv)
     stretches();
     blends();
     text();
+    large();
     speed();
     ReleaseDC(window, win);
     DestroyWindow(window);
