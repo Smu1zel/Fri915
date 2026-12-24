@@ -47,8 +47,8 @@ static const INTEL_CHIP_INFO g_IntelChipTable[] =
 };
 
 // Standard VESA DMT / CEA 60 Hz fallback modes for EDID-less analog VGA displays.
-// 1360x768 @ 60 Hz (VESA DMT) is marked Preferred for WXGA VGA TVs.
-#define INTEL_FALLBACK_MODES 5
+// 1024x768 is preferred until an EDID names the monitor's own mode.
+#define INTEL_FALLBACK_MODES 4
 
 // One spare slot receives the monitor's native timing when EDID supplies one.
 static INTEL_DISPLAY_TIMING g_Modes[INTEL_FALLBACK_MODES + 1] =
@@ -56,9 +56,8 @@ static INTEL_DISPLAY_TIMING g_Modes[INTEL_FALLBACK_MODES + 1] =
     // PixelClk, HAct, HSyncS, HSyncE, HTot, VAct, VSyncS, VSyncE, VTot, HPos,  VPos,  Pref,  Pitch, Bpp, FbOff
     {  25175,     640,   656,    752,   800,  480,   490,    492,   525, FALSE, FALSE, FALSE,  640 * 4, 32, 0 },
     {  40000,     800,   840,    968,  1056,  600,   601,    605,   628, TRUE,  TRUE,  FALSE,  800 * 4, 32, 0 },
-    {  65000,    1024,  1048,   1184,  1344,  768,   771,    777,   806, FALSE, FALSE, FALSE, 1024 * 4, 32, 0 },
+    {  65000,    1024,  1048,   1184,  1344,  768,   771,    777,   806, FALSE, FALSE, TRUE,  1024 * 4, 32, 0 },
     {  74250,    1280,  1390,   1430,  1650,  720,   725,    730,   750, TRUE,  TRUE,  FALSE, 1280 * 4, 32, 0 },
-    {  85500,    1360,  1424,   1536,  1792,  768,   771,    777,   795, TRUE,  TRUE,  TRUE,  1360 * 4, 32, 0 },
 };
 
 static ULONG g_ModeCount = INTEL_FALLBACK_MODES;
