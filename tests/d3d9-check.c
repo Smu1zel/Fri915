@@ -1,0 +1,692 @@
+/* MS-PL. Direct3D 9 test for the real driver: draws small scenes, reads them
+ * back and compares pixels, then checks what reaches the screen.
+ *   d3d9-check          all checks and a short speed test
+ *   d3d9-check caps     what the driver reports */
+#define COBJMACROS
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+#include <d3d9.h>
+
+#define SIDE 256
+#define FVF_SCREEN (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1)
+#define FVF_MODEL (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1)
+
+static IDirect3D9 *d3d;
+static IDirect3DDevice9 *dev;
+static IDirect3DSurface9 *back, *copy;
+static HWND window;
+static int failures, checks;
+static const char *step = "start";
+
+typedef struct { float x, y, z, w; DWORD color; float u, v; } Screen;
+typedef struct { float x, y, z; DWORD color; float u, v; } Model;
+
+static void expect(int ok, const char *format, ...)
+{
+   ++checks;
+   if (ok) return;
+   ++failures;
+   va_list args;
+   va_start(args, format);
+   printf("FAIL %s: ", step);
+   vprintf(format, args);
+   printf("\n");
+   va_end(args);
+   fflush(stdout);
+}
+#define OK(call) do { const HRESULT hr_ = (call); expect(SUCCEEDED(hr_), "line %d: %08lx", __LINE__, hr_); } while (0)
+
+static void begin(const char *name) { step = name; printf("- %s\n", name); fflush(stdout); }
+
+static DWORD pixel_of(IDirect3DSurface9 *s, int x, int y)
+{
+   D3DLOCKED_RECT l;
+   if (FAILED(IDirect3DSurface9_LockRect(s, &l, NULL, D3DLOCK_READONLY))) return 0xdeadbeef;
+   const DWORD v = *(DWORD *)((BYTE *)l.pBits + y * l.Pitch + x * 4);
+   IDirect3DSurface9_UnlockRect(s);
+   return v;
+}
+
+static void fetch(void) { OK(IDirect3DDevice9_GetRenderTargetData(dev, back, copy)); }
+
+static void same(DWORD got, DWORD want, int slack, const char *where, int x, int y)
+{
+   int ok = 1;
+   for (int s = 0; s < 24; s += 8) ok = ok && abs((int)(got >> s & 255) - (int)(want >> s & 255)) <= slack;
+   expect(ok, "%s %d,%d is %06lx instead of %06lx", where, x, y, got & 0xffffff, want);
+}
+static void is(int x, int y, DWORD want) { same(pixel_of(copy, x, y), want, 3, "pixel", x, y); }
+
+static void rect(float x0, float y0, float x1, float y1, float z, DWORD c)
+{
+   /* Direct3D 9 pixel centers are at whole numbers. */
+   const Screen v[4] = {
+      {x0 - .5f, y0 - .5f, z, 1, c, 0, 0}, {x1 - .5f, y0 - .5f, z, 1, c, 1, 0},
+      {x0 - .5f, y1 - .5f, z, 1, c, 0, 1}, {x1 - .5f, y1 - .5f, z, 1, c, 1, 1},
+   };
+   OK(IDirect3DDevice9_SetFVF(dev, FVF_SCREEN));
+   OK(IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, v, sizeof(v[0])));
+}
+
+static void rs(D3DRENDERSTATETYPE s, DWORD v) { OK(IDirect3DDevice9_SetRenderState(dev, s, v)); }
+static void clear(DWORD c)
+{
+   OK(IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, c, 1, 0));
+}
+
+static void defaults(void)
+{
+   rs(D3DRS_LIGHTING, FALSE);
+   rs(D3DRS_CULLMODE, D3DCULL_NONE);
+   rs(D3DRS_ZENABLE, FALSE);
+   IDirect3DDevice9_SetTexture(dev, 0, NULL);
+   for (int i = 0; i < 3; i++) {
+      D3DMATRIX m = {{{0}}};
+      m._11 = m._22 = m._33 = m._44 = 1;
+      const D3DTRANSFORMSTATETYPE t[3] = {D3DTS_WORLD, D3DTS_VIEW, D3DTS_PROJECTION};
+      OK(IDirect3DDevice9_SetTransform(dev, t[i], &m));
+   }
+   IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+   IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+   IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+}
+
+static const char *format_name(D3DFORMAT f)
+{
+   static char text[16];
+   if (f > 0xffff) snprintf(text, sizeof(text), "%.4s", (const char *)&f);
+   else snprintf(text, sizeof(text), "%d", f);
+   return text;
+}
+
+static void print_caps(void)
+{
+   D3DADAPTER_IDENTIFIER9 id;
+   D3DCAPS9 c;
+   OK(IDirect3D9_GetAdapterIdentifier(d3d, 0, 0, &id));
+   printf("adapter: %s, %s, %04lx:%04lx\n", id.Description, id.Driver, id.VendorId, id.DeviceId);
+   const HRESULT hr = IDirect3D9_GetDeviceCaps(d3d, 0, D3DDEVTYPE_HAL, &c);
+   expect(SUCCEEDED(hr), "GetDeviceCaps %08lx", hr);
+   if (FAILED(hr)) return;
+   printf("shaders vs %lx ps %lx, textures %lux%lu, %lu at once, targets %lu, hardware vertices %d\n",
+          c.VertexShaderVersion & 0xffff, c.PixelShaderVersion & 0xffff, c.MaxTextureWidth,
+          c.MaxTextureHeight, c.MaxSimultaneousTextures, c.NumSimultaneousRTs,
+          (c.DevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT) != 0);
+   static const D3DFORMAT f[] = {D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8, D3DFMT_R5G6B5, D3DFMT_A1R5G5B5,
+      D3DFMT_A4R4G4B4, D3DFMT_L8, D3DFMT_A8, D3DFMT_A8L8, D3DFMT_DXT1, D3DFMT_DXT3, D3DFMT_DXT5};
+   for (unsigned i = 0; i < sizeof(f) / sizeof(f[0]); i++)
+      printf("  %-4s texture %d target %d\n", format_name(f[i]),
+             IDirect3D9_CheckDeviceFormat(d3d, 0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, f[i]) == D3D_OK,
+             IDirect3D9_CheckDeviceFormat(d3d, 0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DUSAGE_RENDERTARGET, D3DRTYPE_TEXTURE, f[i]) == D3D_OK);
+   expect(IDirect3D9_CheckDeviceFormat(d3d, 0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DUSAGE_DEPTHSTENCIL,
+                                       D3DRTYPE_SURFACE, D3DFMT_D24S8) == D3D_OK, "no D24S8");
+}
+
+static HRESULT open_device(void)
+{
+   D3DPRESENT_PARAMETERS pp = {0};
+   pp.BackBufferWidth = pp.BackBufferHeight = SIDE;
+   pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+   pp.SwapEffect = D3DSWAPEFFECT_COPY; /* The contents stay for the speed test */
+   pp.hDeviceWindow = window;
+   pp.Windowed = TRUE;
+   pp.EnableAutoDepthStencil = TRUE;
+   pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+   pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+   HRESULT hr;
+   if (!dev) {
+      hr = IDirect3D9_CreateDevice(d3d, 0, D3DDEVTYPE_HAL, window, D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev);
+   } else {
+      IDirect3DSurface9_Release(back);
+      IDirect3DSurface9_Release(copy);
+      hr = IDirect3DDevice9_Reset(dev, &pp);
+   }
+   expect(SUCCEEDED(hr), "device: %08lx", hr);
+   if (FAILED(hr)) return hr;
+   OK(IDirect3DDevice9_GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &back));
+   OK(IDirect3DDevice9_CreateOffscreenPlainSurface(dev, SIDE, SIDE, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &copy, NULL));
+   defaults();
+   return D3D_OK;
+}
+
+static void fill(IDirect3DTexture9 *t, UINT level, UINT side, DWORD a, DWORD b)
+{
+   D3DLOCKED_RECT l;
+   OK(IDirect3DTexture9_LockRect(t, level, &l, NULL, 0));
+   for (UINT y = 0; y < side; y++)
+      for (UINT x = 0; x < side; x++) ((DWORD *)((BYTE *)l.pBits + y * l.Pitch))[x] = x < side / 2 ? a : b;
+   OK(IDirect3DTexture9_UnlockRect(t, level));
+}
+
+/* Signed and 16-bit formats: each channel times one half plus one half, then alpha.
+ * Direct3D fills missing channels with one. */
+static void format_checks(void)
+{
+   static const struct { D3DFORMAT format; int bytes; unsigned __int64 texel; DWORD color, alpha; const char *name; } all[] = {
+      {D3DFMT_V8U8, 2, 0xc040, 0xbf40ff, 0xffffff, "V8U8"},
+      {D3DFMT_Q8W8V8U8, 4, 0x20e0c040, 0xbf405f, 0xa0a0a0, "Q8W8V8U8"},
+      {D3DFMT_V16U16, 4, 0xc0004000, 0xbf40ff, 0xffffff, "V16U16"},
+      {D3DFMT_G16R16, 4, 0x40008000, 0xbf9fff, 0xffffff, "G16R16"},
+      {D3DFMT_L16, 2, 0x4000, 0x9f9f9f, 0xffffff, "L16"},
+      {D3DFMT_A8L8, 2, 0x4080, 0xbfbfbf, 0x9f9f9f, "A8L8"},
+   };
+   static const DWORD head[] = {
+      0xffff0200, 0x05000051, 0xa00f0000, 0x3f000000, 0x3f000000, 0x3f000000, 0x3f000000, /* def c0, .5 */
+      0x0200001f, 0x80000000, 0xb0030000, 0x0200001f, 0x90000000, 0xa00f0800,             /* dcl t0.xy, s0 */
+      0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800,                                     /* texld r0, t0, s0 */
+      0x04000004, 0x800f0000, 0x80e40000, 0xa0e40000, 0xa0e40000,                         /* mad r0, r0, c0, c0 */
+      0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff,                                     /* mov oC0, r0 */
+   };
+   IDirect3DPixelShader9 *color = NULL, *alpha = NULL;
+   DWORD code[ARRAYSIZE(head)];
+   begin("signed and 16-bit textures");
+   memcpy(code, head, sizeof(code));
+   OK(IDirect3DDevice9_CreatePixelShader(dev, code, &color));
+   code[19] = 0x80ff0000; /* r0.w */
+   OK(IDirect3DDevice9_CreatePixelShader(dev, code, &alpha));
+   for (unsigned i = 0; i < ARRAYSIZE(all); i++) {
+      IDirect3DTexture9 *t = NULL;
+      D3DLOCKED_RECT l;
+      if (FAILED(IDirect3D9_CheckDeviceFormat(d3d, 0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, all[i].format))) {
+         printf("  no %s\n", all[i].name);
+         continue;
+      }
+      OK(IDirect3DDevice9_CreateTexture(dev, 16, 16, 1, 0, all[i].format, D3DPOOL_MANAGED, &t, NULL));
+      if (!t) continue;
+      OK(IDirect3DTexture9_LockRect(t, 0, &l, NULL, 0));
+      for (int y = 0; y < 16; y++)
+         for (int x = 0; x < 16; x++) memcpy((BYTE *)l.pBits + y * l.Pitch + x * all[i].bytes, &all[i].texel, all[i].bytes);
+      OK(IDirect3DTexture9_UnlockRect(t, 0));
+      clear(0);
+      OK(IDirect3DDevice9_BeginScene(dev));
+      OK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)t));
+      OK(IDirect3DDevice9_SetPixelShader(dev, color));
+      rect(0, 0, 32, 32, 0, 0xffffffff);
+      OK(IDirect3DDevice9_SetPixelShader(dev, alpha));
+      rect(32, 0, 64, 32, 0, 0xffffffff);
+      OK(IDirect3DDevice9_EndScene(dev));
+      fetch();
+      same(pixel_of(copy, 10, 10), all[i].color, 3, all[i].name, 10, 10);
+      same(pixel_of(copy, 40, 10), all[i].alpha, 3, all[i].name, 40, 10);
+      OK(IDirect3DDevice9_SetTexture(dev, 0, NULL));
+      IDirect3DTexture9_Release(t);
+   }
+   OK(IDirect3DDevice9_SetPixelShader(dev, NULL));
+   if (color) IDirect3DPixelShader9_Release(color);
+   if (alpha) IDirect3DPixelShader9_Release(alpha);
+}
+
+/* Reading decodes 188 to 128, writing encodes 128 to 188. */
+static void srgb_checks(void)
+{
+   IDirect3DTexture9 *t = NULL;
+   begin("sRGB textures and targets");
+   OK(IDirect3DDevice9_CreateTexture(dev, 16, 16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t, NULL));
+   if (!t) return;
+   fill(t, 0, 16, 0xffbcbcbc, 0xffbcbcbc);
+   clear(0);
+   OK(IDirect3DDevice9_BeginScene(dev));
+   rs(D3DRS_SRGBWRITEENABLE, TRUE);
+   rect(0, 0, 32, 32, 0, 0xff808080);
+   rs(D3DRS_ALPHABLENDENABLE, TRUE);
+   rs(D3DRS_SRCBLEND, D3DBLEND_ONE);
+   rs(D3DRS_DESTBLEND, D3DBLEND_ONE);
+   rect(0, 0, 16, 32, 0, 0xff404040);
+   rs(D3DRS_ALPHABLENDENABLE, FALSE);
+   rs(D3DRS_SRGBWRITEENABLE, FALSE);
+   OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1));
+   OK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)t));
+   rect(32, 0, 64, 32, 0, 0xffffffff);
+   OK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, TRUE));
+   rect(64, 0, 96, 32, 0, 0xffffffff);
+   OK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, FALSE));
+   rect(96, 0, 128, 32, 0, 0xffffffff);
+   OK(IDirect3DDevice9_EndScene(dev));
+   OK(IDirect3DDevice9_SetTexture(dev, 0, NULL));
+   IDirect3DTexture9_Release(t);
+   fetch();
+   is(24, 10, 0xbcbcbc);
+   printf("  half plus a quarter: %06lx (e1e1e1 when blended in linear space)\n", pixel_of(copy, 8, 10) & 0xffffff);
+   is(40, 10, 0xbcbcbc);
+   is(70, 10, 0x808080);
+   is(100, 10, 0xbcbcbc);
+}
+
+static void draw_checks(void)
+{
+   begin("clear");
+   clear(0xff204060);
+   fetch();
+   is(0, 0, 0x204060);
+   is(SIDE - 1, SIDE - 1, 0x204060);
+
+   OK(IDirect3DDevice9_BeginScene(dev));
+   begin("rectangle");
+   rect(64, 64, 192, 192, 0, 0xffff8000);
+   fetch();
+   is(128, 128, 0xff8000);
+   is(64, 64, 0xff8000);
+   is(191, 191, 0xff8000);
+   is(63, 63, 0x204060);
+   is(192, 192, 0x204060);
+
+   begin("depth");
+   clear(0xff000000);
+   rs(D3DRS_ZENABLE, TRUE);
+   rect(0, 0, 128, 256, .25f, 0xffff0000);
+   rect(0, 0, 256, 256, .75f, 0xff0000ff);
+   rs(D3DRS_ZENABLE, FALSE);
+   fetch();
+   is(40, 100, 0xff0000);
+   is(200, 100, 0x0000ff);
+
+   begin("stencil");
+   clear(0xff000000);
+   rs(D3DRS_STENCILENABLE, TRUE);
+   rs(D3DRS_STENCILREF, 1);
+   rs(D3DRS_STENCILPASS, D3DSTENCILOP_REPLACE);
+   rect(0, 0, 128, 256, 0, 0xff101010);
+   rs(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
+   rect(0, 0, 256, 128, 0, 0xffffffff);
+   rs(D3DRS_STENCILFUNC, D3DCMP_ALWAYS);
+   rs(D3DRS_STENCILENABLE, FALSE);
+   fetch();
+   is(60, 60, 0xffffff);
+   is(200, 60, 0);
+   is(60, 200, 0x101010);
+
+   begin("blending");
+   clear(0xff0000ff);
+   rs(D3DRS_ALPHABLENDENABLE, TRUE);
+   rs(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+   rs(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+   rect(0, 0, 256, 256, 0, 0x80ff0000);
+   rs(D3DRS_ALPHABLENDENABLE, FALSE);
+   fetch();
+   is(100, 100, 0x80007f);
+
+   begin("managed texture with mips");
+   IDirect3DTexture9 *tex = NULL;
+   OK(IDirect3DDevice9_CreateTexture(dev, 32, 32, 2, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, NULL));
+   if (tex) {
+      fill(tex, 0, 32, 0xffff0000, 0xff00ff00);
+      fill(tex, 1, 16, 0xff00ffff, 0xffffff00);
+      OK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)tex));
+      IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+      rect(0, 0, 256, 256, 0, 0xffffffff);
+      rect(0, 0, 16, 16, 0, 0xffffffff);
+      fetch();
+      is(60, 100, 0xff0000);
+      is(200, 100, 0x00ff00);
+      is(3, 8, 0x00ffff);
+      is(12, 8, 0xffff00);
+      fill(tex, 0, 32, 0xff0000ff, 0xff808080);
+      rect(0, 0, 256, 256, 0, 0xffffffff);
+      fetch();
+      is(60, 100, 0x0000ff);
+      is(200, 100, 0x808080);
+      OK(IDirect3DDevice9_SetTexture(dev, 0, NULL));
+      IDirect3DTexture9_Release(tex);
+   }
+
+   begin("vertex and index buffers");
+   static const Model quad[4] = {{-1, 1, .5f, 0xff00ffff, 0, 0}, {1, 1, .5f, 0xff00ffff, 1, 0},
+                                 {-1, -1, .5f, 0xff00ffff, 0, 1}, {1, -1, .5f, 0xff00ffff, 1, 1}};
+   static const WORD index[6] = {0, 1, 2, 2, 1, 3};
+   IDirect3DVertexBuffer9 *vb = NULL;
+   IDirect3DIndexBuffer9 *ib = NULL;
+   void *data;
+   for (int pass = 0; pass < 2; pass++) {
+      const D3DPOOL pool = pass ? D3DPOOL_MANAGED : D3DPOOL_DEFAULT;
+      const DWORD usage = pass ? 0 : D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY;
+      OK(IDirect3DDevice9_CreateVertexBuffer(dev, sizeof(quad), usage, FVF_MODEL, pool, &vb, NULL));
+      OK(IDirect3DDevice9_CreateIndexBuffer(dev, sizeof(index), usage, D3DFMT_INDEX16, pool, &ib, NULL));
+      if (!vb || !ib) break;
+      OK(IDirect3DVertexBuffer9_Lock(vb, 0, 0, &data, pass ? 0 : D3DLOCK_DISCARD));
+      memcpy(data, quad, sizeof(quad));
+      OK(IDirect3DVertexBuffer9_Unlock(vb));
+      OK(IDirect3DIndexBuffer9_Lock(ib, 0, 0, &data, pass ? 0 : D3DLOCK_DISCARD));
+      memcpy(data, index, sizeof(index));
+      OK(IDirect3DIndexBuffer9_Unlock(ib));
+      clear(0xff000000);
+      OK(IDirect3DDevice9_SetFVF(dev, FVF_MODEL));
+      OK(IDirect3DDevice9_SetStreamSource(dev, 0, vb, 0, sizeof(Model)));
+      OK(IDirect3DDevice9_SetIndices(dev, ib));
+      OK(IDirect3DDevice9_DrawIndexedPrimitive(dev, D3DPT_TRIANGLELIST, 0, 0, 4, 0, 2));
+      fetch();
+      is(4, 4, 0x00ffff);
+      is(250, 250, 0x00ffff);
+      IDirect3DDevice9_SetStreamSource(dev, 0, NULL, 0, 0);
+      IDirect3DDevice9_SetIndices(dev, NULL);
+      IDirect3DVertexBuffer9_Release(vb);
+      IDirect3DIndexBuffer9_Release(ib);
+   }
+
+   begin("lighting");
+   {
+      D3DLIGHT9 light = {D3DLIGHT_DIRECTIONAL, {1, 1, 1, 1}};
+      D3DMATERIAL9 mat = {{0, 1, 0, 1}};
+      light.Direction.z = 1;
+      mat.Emissive.r = .5f;
+      const float lit[3][6] = {{-1, 3, .5f, 0, 0, -1}, {3, -1, .5f, 0, 0, -1}, {-1, -1, .5f, 0, 0, -1}};
+      OK(IDirect3DDevice9_SetLight(dev, 0, &light));
+      OK(IDirect3DDevice9_LightEnable(dev, 0, TRUE));
+      OK(IDirect3DDevice9_SetMaterial(dev, &mat));
+      rs(D3DRS_LIGHTING, TRUE);
+      OK(IDirect3DDevice9_SetFVF(dev, D3DFVF_XYZ | D3DFVF_NORMAL));
+      OK(IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, 1, lit, sizeof(lit[0])));
+      rs(D3DRS_LIGHTING, FALSE);
+      fetch();
+      is(128, 128, 0x80ff00);
+   }
+
+   begin("shaders");
+   {
+      static const DWORD vs_code[] = {0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, 0x03000002, 0xc00f0000,
+         0x90e40000, 0xa0e40000, 0x02000001, 0xd00f0000, 0xa0e40001, 0x0000ffff};
+      static const DWORD ps_code[] = {0xffff0200, 0x0200001f, 0x80000000, 0x900f0000, 0x03000005, 0x800f0000,
+         0x90e40000, 0xa0e40000, 0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff};
+      const float vc[8] = {1, 0, 0, 0, 1, .5f, 0, 1}, pc[4] = {1, 1, 1, 1};
+      IDirect3DVertexShader9 *vs = NULL;
+      IDirect3DPixelShader9 *ps = NULL;
+      OK(IDirect3DDevice9_CreateVertexShader(dev, vs_code, &vs));
+      OK(IDirect3DDevice9_CreatePixelShader(dev, ps_code, &ps));
+      OK(IDirect3DDevice9_SetVertexShader(dev, vs));
+      OK(IDirect3DDevice9_SetPixelShader(dev, ps));
+      OK(IDirect3DDevice9_SetVertexShaderConstantF(dev, 0, vc, 2));
+      OK(IDirect3DDevice9_SetPixelShaderConstantF(dev, 0, pc, 1));
+      OK(IDirect3DDevice9_SetFVF(dev, FVF_MODEL));
+      clear(0xff000000);
+      OK(IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(quad[0])));
+      fetch();
+      is(200, 128, 0xff8000);
+      is(60, 128, 0);
+      OK(IDirect3DDevice9_SetVertexShader(dev, NULL));
+      OK(IDirect3DDevice9_SetPixelShader(dev, NULL));
+      if (vs) IDirect3DVertexShader9_Release(vs);
+      if (ps) IDirect3DPixelShader9_Release(ps);
+   }
+
+   begin("render to texture and StretchRect");
+   {
+      IDirect3DTexture9 *rt = NULL;
+      IDirect3DSurface9 *s = NULL;
+      OK(IDirect3DDevice9_CreateTexture(dev, 128, 128, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &rt, NULL));
+      if (rt) {
+         OK(IDirect3DTexture9_GetSurfaceLevel(rt, 0, &s));
+         OK(IDirect3DDevice9_SetRenderTarget(dev, 0, s));
+         OK(IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, 0xff00ff00, 1, 0));
+         rect(0, 0, 64, 128, 0, 0xffff00ff);
+         OK(IDirect3DDevice9_SetRenderTarget(dev, 0, back));
+         OK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)rt));
+         rect(0, 0, 256, 256, 0, 0xffffffff);
+         OK(IDirect3DDevice9_SetTexture(dev, 0, NULL));
+         fetch();
+         is(60, 100, 0xff00ff);
+         is(200, 100, 0x00ff00);
+         clear(0xff000000);
+         OK(IDirect3DDevice9_StretchRect(dev, s, NULL, back, NULL, D3DTEXF_LINEAR));
+         fetch();
+         is(60, 100, 0xff00ff);
+         is(200, 100, 0x00ff00);
+         OK(IDirect3DDevice9_ColorFill(dev, s, NULL, 0xff123456));
+         const RECT r = {10, 10, 138, 138};
+         OK(IDirect3DDevice9_StretchRect(dev, s, NULL, back, &r, D3DTEXF_NONE));
+         fetch();
+         is(10, 10, 0x123456);
+         is(137, 137, 0x123456);
+         is(138, 138, 0x00ff00);
+         IDirect3DSurface9_Release(s);
+         IDirect3DTexture9_Release(rt);
+      }
+   }
+
+   begin("compressed, cube and volume textures");
+   {
+      IDirect3DTexture9 *t = NULL;
+      D3DLOCKED_RECT l;
+      OK(IDirect3DDevice9_CreateTexture(dev, 64, 64, 1, 0, D3DFMT_DXT1, D3DPOOL_MANAGED, &t, NULL));
+      if (t && SUCCEEDED(IDirect3DTexture9_LockRect(t, 0, &l, NULL, 0))) {
+         for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+            DWORD *block = (DWORD *)((BYTE *)l.pBits + y * l.Pitch) + 2 * x;
+            block[0] = 0x07e0f800;
+            block[1] = y < 8 ? 0 : 0x55555555;
+         }
+         IDirect3DTexture9_UnlockRect(t, 0);
+         OK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)t));
+         rect(0, 0, 256, 256, 0, 0xffffffff);
+         fetch();
+         is(128, 60, 0xff0000);
+         is(128, 200, 0x00ff00);
+      }
+      IDirect3DDevice9_SetTexture(dev, 0, NULL);
+      if (t) IDirect3DTexture9_Release(t);
+
+      IDirect3DCubeTexture9 *cube = NULL;
+      OK(IDirect3DDevice9_CreateCubeTexture(dev, 16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &cube, NULL));
+      if (cube) {
+         for (int face = 0; face < 6; face++) {
+            OK(IDirect3DCubeTexture9_LockRect(cube, face, 0, &l, NULL, 0));
+            for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++)
+               ((DWORD *)((BYTE *)l.pBits + y * l.Pitch))[x] = 0xff000000 | 0x202020 * (face + 1);
+            OK(IDirect3DCubeTexture9_UnlockRect(cube, face, 0));
+         }
+         const float d[3][3] = {{0, 0, 1}, {0, 1, 0}, {-1, 0, 0}}; /* +Z +Y -X */
+         OK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)cube));
+         OK(IDirect3DDevice9_SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1 | D3DFVF_TEXCOORDSIZE3(0)));
+         for (int i = 0; i < 3; i++) {
+            const float a = (float)(80 * i), v[3][7] = {{a, 0, 0, 1, d[i][0], d[i][1], d[i][2]},
+               {a + 160, 0, 0, 1, d[i][0] + .1f, d[i][1], d[i][2]}, {a, 160, 0, 1, d[i][0], d[i][1] + .1f, d[i][2]}};
+            OK(IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, 1, v, sizeof(v[0])));
+         }
+         fetch();
+         is(20, 20, 0xa0a0a0);
+         is(100, 20, 0x606060);
+         is(180, 20, 0x404040);
+         IDirect3DDevice9_SetTexture(dev, 0, NULL);
+         IDirect3DCubeTexture9_Release(cube);
+      }
+
+      IDirect3DVolumeTexture9 *vol = NULL;
+      D3DLOCKED_BOX b;
+      OK(IDirect3DDevice9_CreateVolumeTexture(dev, 8, 8, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &vol, NULL));
+      if (vol) {
+         OK(IDirect3DVolumeTexture9_LockBox(vol, 0, &b, NULL, 0));
+         for (int z = 0; z < 4; z++) for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++)
+            ((DWORD *)((BYTE *)b.pBits + z * b.SlicePitch + y * b.RowPitch))[x] = 0xff000000 | 0x40 * z;
+         OK(IDirect3DVolumeTexture9_UnlockBox(vol, 0));
+         OK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)vol));
+         const float v[3][7] = {{0, 0, 0, 1, 0, 0, .6f}, {160, 0, 0, 1, 1, 0, .6f}, {0, 160, 0, 1, 0, 1, .6f}};
+         OK(IDirect3DDevice9_SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1 | D3DFVF_TEXCOORDSIZE3(0)));
+         OK(IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, 1, v, sizeof(v[0])));
+         fetch();
+         is(20, 20, 0x000080);
+         IDirect3DDevice9_SetTexture(dev, 0, NULL);
+         IDirect3DVolumeTexture9_Release(vol);
+      }
+   }
+
+   begin("state block and event query");
+   {
+      IDirect3DStateBlock9 *sb = NULL;
+      IDirect3DQuery9 *q = NULL;
+      BOOL done = FALSE;
+      DWORD v = 0;
+      OK(IDirect3DDevice9_CreateStateBlock(dev, D3DSBT_ALL, &sb));
+      rs(D3DRS_COLORWRITEENABLE, 0);
+      if (sb) {
+         OK(IDirect3DStateBlock9_Apply(sb));
+         IDirect3DStateBlock9_Release(sb);
+      }
+      OK(IDirect3DDevice9_GetRenderState(dev, D3DRS_COLORWRITEENABLE, &v));
+      expect(v == 15, "color writes %lx", v);
+      rect(0, 0, 256, 256, 0, 0xff445566);
+      fetch();
+      is(9, 9, 0x445566);
+      OK(IDirect3DDevice9_CreateQuery(dev, D3DQUERYTYPE_EVENT, &q));
+      if (q) {
+         OK(IDirect3DQuery9_Issue(q, D3DISSUE_END));
+         const DWORD start = GetTickCount();
+         HRESULT hr;
+         while ((hr = IDirect3DQuery9_GetData(q, &done, sizeof(done), D3DGETDATA_FLUSH)) == S_FALSE &&
+                GetTickCount() - start < 3000) Sleep(1);
+         expect(hr == S_OK && done, "query %08lx", hr);
+         IDirect3DQuery9_Release(q);
+      }
+   }
+   OK(IDirect3DDevice9_EndScene(dev));
+}
+
+static void pump(void)
+{
+   MSG m;
+   while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
+}
+
+static void present_checks(void)
+{
+   begin("present");
+   static const DWORD colors[3] = {0xffff0000, 0xff00ff00, 0xff336699};
+   for (int i = 0; i < 3; i++) {
+      clear(colors[i]);
+      OK(IDirect3DDevice9_BeginScene(dev));
+      rect(100, 100, 150, 150, 0, 0xffffffff);
+      OK(IDirect3DDevice9_EndScene(dev));
+      OK(IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL));
+      pump();
+      Sleep(100);
+      POINT p = {20, 20};
+      ClientToScreen(window, &p);
+      HDC screen = GetDC(NULL);
+      const COLORREF a = GetPixel(screen, p.x, p.y), b = GetPixel(screen, p.x + 100, p.y + 100);
+      ReleaseDC(NULL, screen);
+      same(RGB(GetBValue(a), GetGValue(a), GetRValue(a)), colors[i] & 0xffffff, 3, "screen", p.x, p.y);
+      same(b, 0xffffff, 3, "screen", p.x + 100, p.y + 100);
+   }
+}
+
+static void speed(void)
+{
+   begin("speed");
+   enum { GRID = 100 };
+   static Model v[GRID * GRID];
+   static WORD index[(GRID - 1) * (GRID - 1) * 6];
+   IDirect3DVertexBuffer9 *vb;
+   IDirect3DIndexBuffer9 *ib;
+   void *data;
+   int n = 0;
+   for (int y = 0; y < GRID; y++) for (int x = 0; x < GRID; x++)
+      v[y * GRID + x] = (Model){x / 50.0f - 1, y / 50.0f - 1, .5f, 0xff000000 | (x * 2) << 16 | (y * 2) << 8, 0, 0};
+   for (int y = 0; y < GRID - 1; y++) for (int x = 0; x < GRID - 1; x++) {
+      const WORD i = y * GRID + x;
+      const WORD q[6] = {i, i + 1, i + GRID, i + GRID, i + 1, i + GRID + 1};
+      memcpy(&index[n], q, sizeof(q));
+      n += 6;
+   }
+   if (FAILED(IDirect3DDevice9_CreateVertexBuffer(dev, sizeof(v), 0, FVF_MODEL, D3DPOOL_MANAGED, &vb, NULL)) ||
+       FAILED(IDirect3DDevice9_CreateIndexBuffer(dev, sizeof(index), 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib, NULL))) {
+      expect(0, "buffers");
+      return;
+   }
+   IDirect3DVertexBuffer9_Lock(vb, 0, 0, &data, 0);
+   memcpy(data, v, sizeof(v));
+   IDirect3DVertexBuffer9_Unlock(vb);
+   IDirect3DIndexBuffer9_Lock(ib, 0, 0, &data, 0);
+   memcpy(data, index, sizeof(index));
+   IDirect3DIndexBuffer9_Unlock(ib);
+   IDirect3DDevice9_SetFVF(dev, FVF_MODEL);
+   IDirect3DDevice9_SetStreamSource(dev, 0, vb, 0, sizeof(Model));
+   IDirect3DDevice9_SetIndices(dev, ib);
+   const DWORD start = GetTickCount();
+   int frames = 0;
+   while (GetTickCount() - start < 4000) {
+      clear(0xff000000);
+      IDirect3DDevice9_BeginScene(dev);
+      IDirect3DDevice9_DrawIndexedPrimitive(dev, D3DPT_TRIANGLELIST, 0, 0, GRID * GRID, 0, n / 3);
+      IDirect3DDevice9_EndScene(dev);
+      if (FAILED(IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL))) break;
+      frames++;
+      pump();
+   }
+   printf("  %d triangles: %.0f frames per second\n", n / 3, frames * 1000.0 / (GetTickCount() - start));
+   IDirect3DDevice9_SetStreamSource(dev, 0, NULL, 0, 0);
+   IDirect3DDevice9_SetIndices(dev, NULL);
+   IDirect3DVertexBuffer9_Release(vb);
+   IDirect3DIndexBuffer9_Release(ib);
+}
+
+static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
+{
+   char name[MAX_PATH] = "";
+   HMODULE m = NULL;
+   void *at = e->ExceptionRecord->ExceptionAddress;
+   void **frame = (void **)e->ContextRecord->Ebp;
+   printf("CRASH %08lx in \"%s\"\n", e->ExceptionRecord->ExceptionCode, step);
+   for (int i = 0; i < 12 && at; i++) {
+      m = NULL;
+      GetModuleHandleExA(6, (LPCSTR)at, &m);
+      if (m) GetModuleFileNameA(m, name, sizeof(name));
+      printf("  %s+%lx\n", m ? strrchr(name, '\\') + 1 : "?", (unsigned long)((BYTE *)at - (BYTE *)m));
+      if (IsBadReadPtr(frame, 8)) break;
+      at = frame[1];
+      frame = (void **)frame[0];
+   }
+   fflush(stdout);
+   ExitProcess(3);
+}
+
+static DWORD WINAPI watchdog(void *unused)
+{
+   Sleep(45000);
+   printf("TIMEOUT in \"%s\"\n", step);
+   fflush(stdout);
+   ExitProcess(4);
+}
+
+int main(int argc, char **argv)
+{
+   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); /* No crash dialog to close by hand */
+   SetUnhandledExceptionFilter(crashed);
+   CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
+   d3d = Direct3DCreate9(D3D_SDK_VERSION);
+   if (!d3d) return printf("no Direct3D 9\n"), 2;
+   step = "caps";
+   print_caps();
+   if (argc > 1) return failures != 0;
+   WNDCLASSA wc = {0};
+   wc.lpfnWndProc = DefWindowProcA;
+   wc.hInstance = GetModuleHandleA(NULL);
+   wc.lpszClassName = "d3d9-check";
+   RegisterClassA(&wc);
+   RECT r = {0, 0, SIDE, SIDE};
+   AdjustWindowRect(&r, WS_CAPTION, FALSE);
+   window = CreateWindowExA(WS_EX_TOPMOST, "d3d9-check", "d3d9-check", WS_CAPTION | WS_VISIBLE, 60, 60,
+                            r.right - r.left, r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
+   pump();
+   begin("create device");
+   if (SUCCEEDED(open_device())) {
+      draw_checks();
+      defaults();
+      format_checks();
+      defaults();
+      srgb_checks();
+      present_checks();
+      speed();
+      begin("reset");
+      if (SUCCEEDED(open_device())) {
+         draw_checks();
+         present_checks();
+      }
+      IDirect3DSurface9_Release(back);
+      IDirect3DSurface9_Release(copy);
+      begin("release");
+      const ULONG left = IDirect3DDevice9_Release(dev);
+      expect(!left, "%lu references left", left);
+   }
+   IDirect3D9_Release(d3d);
+   printf("%d checks, %d failures\n", checks, failures);
+   return failures != 0;
+}

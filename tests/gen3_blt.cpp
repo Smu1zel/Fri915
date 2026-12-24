@@ -4,7 +4,80 @@
 #include <cstdio>
 typedef unsigned long ULONG;
 typedef unsigned int UINT32;
+typedef unsigned long long ULONGLONG;
+typedef long LONG;
+struct RECT { LONG left, top, right, bottom; };
 #include "../kmd/hw/gen3_blt.hxx"
+
+static float AsFloat(ULONG bits)
+{
+    float f;
+    memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+static bool Near(float a, double b)
+{
+    return a <= b && b - a <= b / (1 << 23);
+}
+
+static void CheckStretch()
+{
+    const ULONG limit = 247u << 20;
+    assert(Gen3Ratio(0, 5) == 0 && AsFloat(Gen3Ratio(1, 1)) == 1.0f && AsFloat(Gen3Ratio(2047, 1)) == 2047.0f);
+    for (ULONG den = 1; den < 3000; den += 7)
+        for (ULONG num = 1; num <= den; num += 3)
+            assert(Near(AsFloat(Gen3Ratio(num, den)), (double)num / den));
+
+    // A 256x128 source on part of a 1280x720 screen, cut into two pieces
+    INTEL_BLT b = {};
+    b.Magic = INTEL_BLT_MAGIC;
+    b.Copy = INTEL_BLT_STRETCH;
+    b.Dst = {0, 5120 * 720, 5120, 1280, 720, 0};
+    b.Src = {8 << 20, 1024 * 128, 1024, 256, 128, 0};
+    b.From = {0, 0, 256, 128};
+    b.To = {-10, 20, 630, 404};
+    b.Count = 2;
+    b.Rects[0] = {0, 20, 310, 404, 0, 0};
+    b.Rects[1] = {310, 20, 630, 200, 0, 0};
+    assert(IntelBltValid(b, limit));
+    ULONG w[GEN3_STRETCH_STATE];
+    assert(Gen3StretchState(b, GEN3_GTT_VIDMM_BASE, w) == GEN3_STRETCH_STATE);
+    // Every 0x7d packet but S1 to S6 holds its length, and the packets end exactly at the end.
+    ULONG at = 0, maps = 0, target = 0;
+    while (at < GEN3_STRETCH_STATE)
+    {
+        const ULONG head = w[at++];
+        if (head == 0x7d000003) maps = w[at + 1];
+        if (head == 0x7d8e0001) target = w[at + 1];
+        if (head == 0x7d0407e5) at += 6;
+        else if (head >> 24 == 0x7d) at += (head & 0xff) + 1;
+    }
+    assert(at == GEN3_STRETCH_STATE);
+    assert(maps == GEN3_GTT_VIDMM_BASE + b.Src.Offset && target == GEN3_GTT_VIDMM_BASE);
+    ULONG r[GEN3_STRETCH_RECT];
+    assert(Gen3EncodeStretch(b, 0, r) == GEN3_STRETCH_RECT);
+    assert(AsFloat(r[1]) == 310 && AsFloat(r[2]) == 404 && AsFloat(r[9]) == 0 && AsFloat(r[10]) == 20);
+    assert(AsFloat(r[3]) == 0.5f && AsFloat(r[4]) == 1.0f && Near(AsFloat(r[11]), 10.0 / 640) && r[12] == 0);
+    Gen3EncodeStretch(b, 1, r);
+    assert(AsFloat(r[11]) == 0.5f && AsFloat(r[3]) == 1.0f && Near(AsFloat(r[4]), 180.0 / 384));
+    assert(Gen3SubmissionBytes(&b) == 32 + 4 * (GEN3_STRETCH_STATE + 2 * GEN3_STRETCH_RECT));
+
+    b.Rects[1].Right = 631; // Outside the destination rectangle
+    assert(!IntelBltValid(b, limit));
+    b.Rects[1].Right = 630;
+    b.From.right = 257;
+    assert(!IntelBltValid(b, limit));
+    b.From.right = 256;
+    b.Src.Map = INTEL_MAP_RGB565;
+    b.Src.Pitch = 512;
+    assert(IntelBltValid(b, limit));
+    b.Src.Pitch = 508;
+    assert(!IntelBltValid(b, limit));
+    b.Src.Pitch = 512;
+    b.Copy = INTEL_BLT_COPY; // The blitter cannot convert
+    assert(!IntelBltValid(b, limit));
+}
 
 int main()
 {
@@ -55,5 +128,6 @@ int main()
     assert(Gen3FreeBytes(32, 65520) == 40);
     assert(Gen3WrapBytes(65512, 24) == 0);
     assert(Gen3WrapBytes(65520, 24) == 16);
+    CheckStretch();
     puts("Gen3 packet, bounds and ring checks passed");
 }
