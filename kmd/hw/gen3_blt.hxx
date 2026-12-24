@@ -3,9 +3,14 @@
 #include "intel_blt.hxx"
 #include "gen3_regs.hxx"
 
+#define GEN3_STRETCH_STATE 62u // DWORDs before the first rectangle
+#define GEN3_STRETCH_RECT 14u  // DWORDs per rectangle
+
 inline ULONG Gen3SubmissionBytes(const INTEL_BLT* b)
 {
     // Six fence DWORDs, plus MI_FLUSH and padding for pixel work.
+    if (b && b->Count && b->Copy == INTEL_BLT_STRETCH)
+        return 32 + 4 * (GEN3_STRETCH_STATE + b->Count * GEN3_STRETCH_RECT);
     return 24 + ((b && b->Count) ? 8 + b->Count * (b->Copy ? 32 : 24) : 0);
 }
 
@@ -37,4 +42,84 @@ inline ULONG Gen3EncodeBlt(const INTEL_BLT& b, ULONG i, ULONG base, ULONG* packe
     packet[6] = b.Src.Pitch;
     packet[7] = base + b.Src.Offset;
     return 8;
+}
+
+// IEEE-754 bits of num / den, rounded down, for quotients below 2^24. The kernel
+// must not touch the floating-point registers here.
+inline ULONG Gen3Ratio(ULONG num, ULONG den)
+{
+    if (!num || !den) return 0;
+    ULONG exponent = 127;
+    ULONGLONG n = num;
+    ULONGLONG d = den;
+    while (n < d) { n <<= 1; --exponent; }
+    while (n >= d << 1) { d <<= 1; ++exponent; }
+    return (exponent << 23) | ((ULONG)((n << 23) / d) & 0x7fffff);
+}
+
+// Everything a textured rectangle depends on. User streams load their own state.
+inline ULONG Gen3StretchState(const INTEL_BLT& b, ULONG base, ULONG* out)
+{
+    const ULONG words[] = {
+        GEN3_MI_FLUSH | 1u, GEN3_MI_NOOP,      // drop stale texture data
+        0x66014140,                            // antialiasing
+        0x7d990000, 0, 0x7d9a0000, 0, 0x7d980000, 0, // default diffuse, specular, depth
+        0x76fac688,                            // texture coordinate bindings
+        0x6700a770,                            // raster rules
+        0x7c880002,                            // depth subrect off
+        0x7d070000, 0,                         // no indirect state
+        0x6d830000,                            // logic op, stencil masks
+        0x7d970000, 0,                         // depth offset scale
+        0x6b800000,                            // independent alpha blending off
+        0x7d880000, 0,                         // blend color
+        0x68000002,                            // two-sided stencil off
+        0x7d830000, 0,                         // stipple off
+        0x7c800002,                            // scissor off
+        0x7d8e0001, 0x03000000u | b.Dst.Pitch, base + b.Dst.Offset,
+        0x7d850000, 0x10880300,                // ARGB8888, pixel centers at one half
+        0x7d800003, 0x40000000, 0, ((b.Dst.Height - 1) << 16) | (b.Dst.Width - 1), 0,
+        0x7d0407e5,                            // S1 to S6
+        0x04040000, 0xfffffff0, 0,             // four DWORDs, one 2D coordinate
+        0x009020c0, 0, 0x00000214,             // XY, no cull, no blend, color write
+        0x7d000003, 1, base + b.Src.Offset,    // one texture map
+        ((b.Src.Height - 1) << 21) | ((b.Src.Width - 1) << 10) | (b.Src.Map ? b.Src.Map : INTEL_MAP_ARGB8888),
+        (b.Src.Pitch / 4 - 1) << 21,
+        0x7d010003, 1, 0x00024000, 0x00002420, 0, // bilinear, clamped, normalized
+        0x7d050008,                            // three pixel shader instructions
+        0x19080c00, 0, 0,                      // DCL T0.xy
+        0x19180000, 0, 0,                      // DCL S0
+        0x15200000, 0x01000000, 0,             // TEXLD oC, S0, T0
+        GEN3_MI_NOOP
+    };
+    static_assert(sizeof(words) == GEN3_STRETCH_STATE * sizeof(ULONG), "Update GEN3_STRETCH_STATE");
+    for (ULONG i = 0; i < GEN3_STRETCH_STATE; ++i) out[i] = words[i];
+    return GEN3_STRETCH_STATE;
+}
+
+inline ULONG Gen3StretchCoord(ULONG at, LONG from, LONG fromEnd, LONG to, LONG toEnd, ULONG side)
+{
+    const ULONG size = (ULONG)(toEnd - to);
+    return Gen3Ratio((ULONG)from * size + (ULONG)((LONG)at - to) * (ULONG)(fromEnd - from), size * side);
+}
+
+inline ULONG Gen3EncodeStretch(const INTEL_BLT& b, ULONG i, ULONG* packet)
+{
+    const INTEL_BLT_RECT& r = b.Rects[i];
+    const RECT& f = b.From;
+    const RECT& t = b.To;
+    const ULONG x0 = Gen3Ratio(r.Left, 1), x1 = Gen3Ratio(r.Right, 1);
+    const ULONG y0 = Gen3Ratio(r.Top, 1), y1 = Gen3Ratio(r.Bottom, 1);
+    const ULONG u0 = Gen3StretchCoord(r.Left, f.left, f.right, t.left, t.right, b.Src.Width);
+    const ULONG u1 = Gen3StretchCoord(r.Right, f.left, f.right, t.left, t.right, b.Src.Width);
+    const ULONG v0 = Gen3StretchCoord(r.Top, f.top, f.bottom, t.top, t.bottom, b.Src.Height);
+    const ULONG v1 = Gen3StretchCoord(r.Bottom, f.top, f.bottom, t.top, t.bottom, b.Src.Height);
+    const ULONG words[GEN3_STRETCH_RECT] = {
+        0x7f1c000b,     // inline rectangle list
+        x1, y1, u1, v1, // bottom right, bottom left, top left
+        x0, y1, u0, v1,
+        x0, y0, u0, v0,
+        GEN3_MI_NOOP
+    };
+    for (ULONG j = 0; j < GEN3_STRETCH_RECT; ++j) packet[j] = words[j];
+    return GEN3_STRETCH_RECT;
 }

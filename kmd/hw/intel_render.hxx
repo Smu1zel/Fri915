@@ -4,6 +4,7 @@
 #include "intel_blt.hxx"
 
 #define INTEL_RENDER_BATCH 3u
+#define INTEL_RENDER_EXEC 4u
 
 // Construct positive IEEE-754 bits exactly for dimensions 1..1024 without
 // using floating point in the kernel.

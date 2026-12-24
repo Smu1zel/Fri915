@@ -22,6 +22,7 @@ Environment:
 #include "gen3_hw.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_blt.hxx"
+#include "gen3_sdvo.hxx"
 #include "intel_render.hxx"
 #include "gen3_smoke.hxx"
 #if DBG
@@ -212,6 +213,7 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     KeInitializeSpinLock(&Dev->RingLock);
     Dev->SubmissionStopped = FALSE;
     Dev->IrqCount = 0;
+    Dev->ReportedFence = Dev->ReportedPreempt = 0;
 
     if ((Dev->MmioBase == NULL) || (Dev->GttBase == NULL) || (Dev->AperturePhys.QuadPart == 0))
     {
@@ -236,6 +238,15 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
 
     RtlZeroMemory((PVOID)Dev->HwsCpuBase, PAGE_SIZE);
     Dev->HwsPhys = MmGetPhysicalAddress((PVOID)Dev->HwsCpuBase);
+    Dev->HwsHwAddress = Dev->HwsPhys.LowPart;
+    if (Dev->ChipInfo->NeedsGfxHws)
+    {
+        // G33-class hardware fetches the status page through the GTT.
+        volatile ULONG* Pte = &Dev->GttBase[GEN3_GTT_HWS_OFFSET >> PAGE_SHIFT];
+        WRITE_REGISTER_ULONG(Pte, Dev->HwsPhys.LowPart | GEN3_GTT_PTE_VALID);
+        (VOID)READ_REGISTER_ULONG(Pte);
+        Dev->HwsHwAddress = GEN3_GTT_HWS_OFFSET;
+    }
 
     // 2. Allocate 64 KB PRB0 ringbuffer pages below 4 GB and map into BAR 3 GTT at +8 MB
     PHYSICAL_ADDRESS SkipBytes;
@@ -287,7 +298,7 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     Gen3ProgramRing(Dev);
     Dev->RingInitialized = TRUE;
     IGFX_LOG_INFO("Gen3: PRB0 ready GTT=%x HWS=%x CTL=%x IER=%x",
-                  Dev->RingGttOffset, Dev->HwsPhys.LowPart,
+                  Dev->RingGttOffset, Dev->HwsHwAddress,
                   IntelRead32(Dev, INTEL_REG_PRB0_CTL), IntelRead32(Dev, INTEL_REG_IER));
     return STATUS_SUCCESS;
 }
@@ -304,7 +315,7 @@ static void Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, 0);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
 
-    IntelWrite32(Dev, INTEL_REG_HWS_PGA, Dev->HwsPhys.LowPart);
+    IntelWrite32(Dev, INTEL_REG_HWS_PGA, Dev->HwsHwAddress);
     IntelPostingRead32(Dev, INTEL_REG_HWS_PGA);
 
     IntelWrite32(Dev, INTEL_REG_PRB0_START, Dev->RingGttOffset);
@@ -315,10 +326,10 @@ static void Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     // Enable MI_USER_INTERRUPT in HWSTAM / IIR / IMR / IER.
     IntelWrite32(Dev, INTEL_REG_HWSTAM, 0xFFFFFFFFu);
     IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
-    IntelWrite32(Dev, INTEL_REG_IMR, ~GEN3_IRQ_USER_INTERRUPT);
-    IntelWrite32(Dev, INTEL_REG_IER, GEN3_IRQ_USER_INTERRUPT);
+    const ULONG Sources = GEN3_IRQ_USER_INTERRUPT | GEN3_IRQ_PIPE_A_EVENT;
+    IntelWrite32(Dev, INTEL_REG_IMR, ~Sources);
+    IntelWrite32(Dev, INTEL_REG_IER, Sources);
     IntelPostingRead32(Dev, INTEL_REG_IER);
-
 }
 
 static NTSTATUS Gen3ResetRing(_Inout_ INTEL_HW_DEVICE* Dev)
@@ -344,6 +355,30 @@ static NTSTATUS Gen3ResetRing(_Inout_ INTEL_HW_DEVICE* Dev)
     }
     IGFX_LOG_ERR("PRB0 did not restart");
     return STATUS_IO_TIMEOUT;
+}
+
+// CPU writes to system memory can linger in the host bridge, where the GPU does
+// not see them. The bridge exposes a page whose writes drain them. Its address
+// sits in bridge config space and is normally assigned by the BIOS.
+static VOID Gen3InitChipsetFlush(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    const ULONG Offset = Dev->ChipInfo->NeedsGfxHws ? 0x70 : 0x60;
+    ULONG Value[2] = {};
+    const ULONG Bytes = Dev->ChipInfo->NeedsGfxHws ? 8 : 4;
+    Dev->ChipsetFlushPage = NULL;
+    // Dxgkrnl only reads the display device's own config space.
+#pragma warning(suppress : 4996)
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, 0, Value, Offset, Bytes) != Bytes) return;
+    if ((Value[0] & 1) && (Value[0] & ~(PAGE_SIZE - 1)))
+    {
+        PHYSICAL_ADDRESS Phys;
+        Phys.LowPart = Value[0] & ~(PAGE_SIZE - 1);
+        Phys.HighPart = (LONG)Value[1];
+        Dev->ChipsetFlushPage = (volatile ULONG*)MmMapIoSpace(Phys, PAGE_SIZE, MmNonCached);
+    }
+    IGFX_LOG_INFO("Chipset flush page %08X%08X mapped=%p", Value[1], Value[0], Dev->ChipsetFlushPage);
 }
 
 static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo)
@@ -427,6 +462,8 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
         return Status;
     }
 
+    Gen3InitChipsetFlush(Dev);
+    Gen3DetectOutput(Dev);
     return Gen3InitRingBuffer(Dev);
 }
 
@@ -452,6 +489,12 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
         }
     }
     Dev->RingInitialized = FALSE;
+
+    if (Dev->ChipsetFlushPage != NULL)
+    {
+        MmUnmapIoSpace((PVOID)Dev->ChipsetFlushPage, PAGE_SIZE);
+        Dev->ChipsetFlushPage = NULL;
+    }
 
     if (Dev->RingCpuBase != NULL)
     {
@@ -482,6 +525,12 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
         {
             IntelWrite32(Dev, INTEL_REG_HWS_PGA, 0);
             IntelPostingRead32(Dev, INTEL_REG_HWS_PGA);
+        }
+        if (Dev->ChipInfo->NeedsGfxHws && (Dev->GttBase != NULL))
+        {
+            volatile ULONG* Pte = &Dev->GttBase[GEN3_GTT_HWS_OFFSET >> PAGE_SHIFT];
+            WRITE_REGISTER_ULONG(Pte, Dev->ScratchPagePte);
+            (VOID)READ_REGISTER_ULONG(Pte);
         }
         MmFreeContiguousMemorySpecifyCache((PVOID)Dev->HwsCpuBase, PAGE_SIZE, MmNonCached);
         Dev->HwsCpuBase = NULL;
@@ -573,7 +622,8 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     }
 
     GEN3_DPLL_PARAMS Pll;
-    if (!Gen3FindBestPll(Timing->PixelClockKHz, &Pll))
+    const ULONG Multiplier = Dev->SdvoPort ? Gen3SdvoMultiplier(Timing->PixelClockKHz) : 1;
+    if (!Gen3FindBestPll(Timing->PixelClockKHz * Multiplier, &Pll))
     {
         IGFX_LOG_ERR("Gen3SetMode: Failed to find DPLL parameters for %lu kHz", Timing->PixelClockKHz);
         return STATUS_NOT_SUPPORTED;
@@ -584,6 +634,15 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                   Timing->PixelClockKHz, Pll.DotKHz,
                   Pll.N, Pll.M1, Pll.M2, Pll.P1, Pll.P2,
                   Timing->Pitch, Timing->FbOffset);
+
+    // The BIOS may have lit either port from either pipe. Blank both ports first.
+    Gen3SdvoDisable(Dev);
+    ULONG Adpa = IntelRead32(Dev, INTEL_REG_ADPA);
+    if (Adpa & GEN3_ADPA_DAC_ENABLE)
+    {
+        IntelWrite32(Dev, INTEL_REG_ADPA, Adpa & ~GEN3_ADPA_DAC_ENABLE);
+        IntelPostingRead32(Dev, INTEL_REG_ADPA);
+    }
 
     // 1. Disable Primary Plane A and flush with DSPABASE write
     ULONG DspCntr = IntelRead32(Dev, INTEL_REG_DSPACNTR);
@@ -604,10 +663,37 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
         Gen3SleepMs(20);
     }
 
-    // 3. Ensure legacy VGA display is disabled
+    // This driver scans out through pipe A only. Stop a pipe B left on by the BIOS.
+    ULONG DspBCntr = IntelRead32(Dev, INTEL_REG_DSPBCNTR);
+    if (DspBCntr & GEN3_DISPPLANE_ENABLE)
+    {
+        IntelWrite32(Dev, INTEL_REG_DSPBCNTR, DspBCntr & ~GEN3_DISPPLANE_ENABLE);
+        IntelWrite32(Dev, INTEL_REG_DSPBBASE, IntelRead32(Dev, INTEL_REG_DSPBBASE));
+        IntelPostingRead32(Dev, INTEL_REG_DSPBBASE);
+        Gen3SleepMs(20);
+    }
+
+    // 3. Ensure legacy VGA display is disabled. The sequencer must blank first.
     ULONG VgaCntrl = IntelRead32(Dev, INTEL_REG_VGACNTRL);
+    if (!(VgaCntrl & GEN3_VGA_DISP_DISABLE))
+    {
+        WRITE_PORT_UCHAR((PUCHAR)0x3C4, 1);
+        const UCHAR Sr1 = READ_PORT_UCHAR((PUCHAR)0x3C5);
+        WRITE_PORT_UCHAR((PUCHAR)0x3C5, (UCHAR)(Sr1 | 0x20));
+        KeStallExecutionProcessor(300);
+    }
     IntelWrite32(Dev, INTEL_REG_VGACNTRL, VgaCntrl | GEN3_VGA_DISP_DISABLE);
     IntelPostingRead32(Dev, INTEL_REG_VGACNTRL);
+
+    ULONG PipeBConf = IntelRead32(Dev, INTEL_REG_PIPEBCONF);
+    if (PipeBConf & GEN3_PIPECONF_ENABLE)
+    {
+        IntelWrite32(Dev, INTEL_REG_PIPEBCONF, PipeBConf & ~GEN3_PIPECONF_ENABLE);
+        IntelPostingRead32(Dev, INTEL_REG_PIPEBCONF);
+        Gen3SleepMs(20);
+        IntelWrite32(Dev, INTEL_REG_DPLL_B, IntelRead32(Dev, INTEL_REG_DPLL_B) & ~GEN3_DPLL_VCO_ENABLE);
+        IntelPostingRead32(Dev, INTEL_REG_DPLL_B);
+    }
 
     // 4. Program FPA0 / FPA1 divisors
     ULONG FpVal = (Pll.N << GEN3_FP_N_SHIFT) | (Pll.M1 << GEN3_FP_M1_SHIFT) | (Pll.M2 << GEN3_FP_M2_SHIFT);
@@ -622,14 +708,24 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                   | ((Pll.P2 == GEN3_P2_FAST) ? GEN3_DPLL_P2_DAC_DIV_5 : GEN3_DPLL_P2_DAC_DIV_10)
                   | ((1u << (Pll.P1 - 1)) << P1Shift)
                   | GEN3_DPLL_REF_SEL_DREFCLK;
+    if (Dev->SdvoPort)
+    {
+        DpllVal |= GEN3_DPLL_SDVO_HIGH_SPEED;
+        if (Dev->ChipInfo->HasDpllMultiplier) DpllVal |= (Multiplier - 1) << GEN3_DPLL_SDVO_MULTIPLIER_SHIFT;
+    }
 
     IntelWrite32(Dev, INTEL_REG_DPLL_A, DpllVal & ~GEN3_DPLL_VCO_ENABLE);
     IntelPostingRead32(Dev, INTEL_REG_DPLL_A);
     KeStallExecutionProcessor(150);
 
-    IntelWrite32(Dev, INTEL_REG_DPLL_A, DpllVal);
-    IntelPostingRead32(Dev, INTEL_REG_DPLL_A);
-    KeStallExecutionProcessor(150);
+    // The pixel multiplier only latches while the PLL runs, so write the value
+    // again. Otherwise the previous mode's multiplier stays and the refresh rate is wrong.
+    for (ULONG Pass = 0; Pass < 2; ++Pass)
+    {
+        IntelWrite32(Dev, INTEL_REG_DPLL_A, DpllVal);
+        IntelPostingRead32(Dev, INTEL_REG_DPLL_A);
+        KeStallExecutionProcessor(150);
+    }
 
     // 6. Program Pipe A horizontal & vertical timings
     IntelWrite32(Dev, INTEL_REG_HTOTAL_A, ((Timing->HTotal - 1) << 16) | (Timing->HActive - 1));
@@ -640,13 +736,16 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, INTEL_REG_VSYNC_A,  ((Timing->VSyncEnd - 1) << 16) | (Timing->VSyncStart - 1));
     IntelWrite32(Dev, INTEL_REG_PIPEASRC, ((Timing->HActive - 1) << 16) | (Timing->VActive - 1));
 
+    // The encoder needs its timings before the link starts.
+    if (Dev->SdvoPort) Gen3SdvoProgram(Dev, Timing, Multiplier);
+
     // 7. Enable Pipe A
     IntelWrite32(Dev, INTEL_REG_PIPEACONF, GEN3_PIPECONF_ENABLE);
     IntelPostingRead32(Dev, INTEL_REG_PIPEACONF);
     Gen3SleepMs(5);
 
-    // 8. Program Analog CRT port (ADPA) on Pipe A with mode sync polarities
-    ULONG AdpaVal = GEN3_ADPA_DAC_ENABLE | GEN3_ADPA_PIPE_SELECT_A;
+    // 8. Program the analog port on Pipe A with mode sync polarities. Off for DVI.
+    ULONG AdpaVal = (Dev->SdvoPort ? 0 : GEN3_ADPA_DAC_ENABLE) | GEN3_ADPA_PIPE_SELECT_A;
     if (Timing->HSyncPositive)
     {
         AdpaVal |= GEN3_ADPA_HSYNC_ACTIVE_HIGH;
@@ -660,11 +759,21 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     // 9. Program and enable Primary Plane A (32bpp BGRX8888, linear)
     IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Timing->Pitch);
+    IntelWrite32(Dev, INTEL_REG_DSPASIZE, ((Timing->VActive - 1) << 16) | (Timing->HActive - 1));
+    IntelWrite32(Dev, INTEL_REG_DSPAPOS, 0);
     IntelWrite32(Dev, INTEL_REG_DSPACNTR,
                  GEN3_DISPPLANE_ENABLE | GEN3_DISPPLANE_BGRX888 | GEN3_DISPPLANE_SEL_PIPE_A);
+    LARGE_INTEGER Frequency;
+    KeQueryPerformanceCounter(&Frequency);
+    Dev->VActive = Timing->VActive;
+    Dev->VBlankTicks = Frequency.QuadPart * (Timing->VTotal - Timing->VActive) * Timing->HTotal /
+                       ((LONGLONG)Timing->PixelClockKHz * 1000);
+    Dev->PrimaryOffset = Dev->ShownOffset = Timing->FbOffset;
+    Dev->FlipLate = FALSE;
     IntelWrite32(Dev, INTEL_REG_DSPABASE, Timing->FbOffset);
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
 
+    if (Dev->SdvoPort) Gen3SdvoEnable(Dev);
     Gen3DumpState(Dev);
     return STATUS_SUCCESS;
 }
@@ -687,17 +796,48 @@ static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
     {
         IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Pitch);
     }
+    KIRQL OldIrql;
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql); // The interrupt handler takes this lock as well
+    KeAcquireSpinLockAtDpcLevel(&Dev->FlipLock);
+    const ULONG Before = IntelRead32(Dev, INTEL_REG_PIPEADSL) & GEN3_PIPEDSL_LINE_MASK;
+    Dev->PrimaryOffset = Offset;
     IntelWrite32(Dev, INTEL_REG_DSPABASE, Offset);
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
+    // Has this frame's switch already happened, with its interrupt still to come?
+    // Then that interrupt must not report the new address.
+    const ULONG After = IntelRead32(Dev, INTEL_REG_PIPEADSL) & GEN3_PIPEDSL_LINE_MASK;
+    BOOLEAN Late = (IntelRead32(Dev, INTEL_REG_PIPEASTAT) & GEN3_PIPESTAT_VBLANK_STATUS) != 0;
+    if (!Late && (After + 1 >= Dev->VActive || After < Before))
+        Late = KeQueryPerformanceCounter(NULL).QuadPart - Dev->VSyncTime > Dev->VBlankTicks;
+    if (Late && Dev->VSyncEnabled)
+    {
+        Dev->FlipLate = TRUE;
+        Dev->LateFlips++;
+    }
+    KeReleaseSpinLockFromDpcLevel(&Dev->FlipLock);
+    KeLowerIrql(OldIrql);
 
     return STATUS_SUCCESS;
+}
+
+static VOID Gen3ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible)
+{
+    if (Dev->MmioBase == NULL) return;
+    ULONG Control = IntelRead32(Dev, INTEL_REG_DSPACNTR);
+    const ULONG Wanted = Visible ? (Control | GEN3_DISPPLANE_ENABLE) : (Control & ~GEN3_DISPPLANE_ENABLE);
+    if (Wanted == Control) return;
+    // The address write makes the new state take effect at the next frame.
+    IntelWrite32(Dev, INTEL_REG_DSPACNTR, Wanted);
+    IntelWrite32(Dev, INTEL_REG_DSPABASE, IntelRead32(Dev, INTEL_REG_DSPABASE));
+    IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
 }
 
 static NTSTATUS Gen3GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
                                 _In_    ULONG            ApertureByteOffset,
                                 _In_    PMDL             Mdl,
                                 _In_    ULONG            MdlPageOffset,
-                                _In_    ULONG            PageCount)
+                                _In_    ULONG            PageCount,
+                                _In_    BOOLEAN          Snooped)
 {
     if ((Dev->GttBase == NULL) || (Mdl == NULL) || (PageCount == 0))
     {
@@ -714,7 +854,8 @@ static NTSTATUS Gen3GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
     PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Mdl);
     for (ULONG i = 0; i < PageCount; ++i)
     {
-        ULONG Pte = ((ULONG)(PfnArray[MdlPageOffset + i] << PAGE_SHIFT)) | GEN3_GTT_PTE_VALID;
+        ULONG Pte = ((ULONG)(PfnArray[MdlPageOffset + i] << PAGE_SHIFT)) | GEN3_GTT_PTE_VALID |
+                    (Snooped ? GEN3_GTT_PTE_SNOOPED : 0);
         WRITE_REGISTER_ULONG(&Dev->GttBase[StartPage + i], Pte);
     }
 
@@ -767,7 +908,7 @@ static __inline VOID Gen3RingEmit(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Dword
 }
 
 static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTEL_BLT* Blt,
-                                  ULONG smokeBatch)
+                                  ULONG smokeBatch, ULONG fenceSlot = GEN3_HWS_FENCE_INDEX)
 {
     if (!Dev->RingInitialized || (Dev->RingCpuBase == NULL) || (Dev->MmioBase == NULL))
     {
@@ -785,7 +926,8 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
     // Pad before wrapping so no instruction straddles the end of PRB0.
     ULONG draw[GEN3_SMOKE_STRIDE / sizeof(ULONG)];
     ULONG count = 0;
-    if (Blt && Blt->RenderOp)
+    const bool exec = Blt && Blt->RenderOp == INTEL_RENDER_EXEC;
+    if (Blt && Blt->RenderOp && !exec)
     {
         const ULONG target = Dev->VidMmApertureOffset + Blt->Dst.Offset;
         if (Blt->RenderOp == INTEL_RENDER_BATCH)
@@ -800,7 +942,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
         if (count & 1) draw[count++] = GEN3_MI_NOOP;
     }
     // For a scheduled draw reserve the exact stream, MI_FLUSH pair and six fence words.
-    const ULONG bytes = smokeBatch ? 32u : count ? count * 4u + 32u : Gen3SubmissionBytes(Blt);
+    const ULONG bytes = smokeBatch ? 32u : exec ? 48u : count ? count * 4u + 32u : Gen3SubmissionBytes(Blt);
     const ULONG pad = Gen3WrapBytes(Dev->RingTail, bytes);
     ULONG head = 0;
     for (ULONG spin = 0; ; ++spin)
@@ -842,6 +984,26 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
             for (ULONG i = 0; i < count; ++i)
                 Gen3RingEmit(Dev, draw[i]);
         }
+        else if (exec)
+        {
+            // Drop stale texture data, then run the stream without privileges.
+            Gen3RingEmit(Dev, GEN3_MI_FLUSH | 1u);
+            Gen3RingEmit(Dev, GEN3_MI_NOOP);
+            Gen3RingEmit(Dev, GEN3_MI_BATCH_BUFFER_START);
+            Gen3RingEmit(Dev, Blt->ExecAddress | GEN3_BATCH_NON_SECURE);
+        }
+        else if (Blt && Blt->Count && Blt->Copy == INTEL_BLT_STRETCH)
+        {
+            ULONG packet[GEN3_STRETCH_STATE];
+            ULONG n = Gen3StretchState(*Blt, Dev->VidMmApertureOffset, packet);
+            for (ULONG i = 0; ; ++i)
+            {
+                for (ULONG j = 0; j < n; ++j)
+                    Gen3RingEmit(Dev, packet[j]);
+                if (i == Blt->Count) break;
+                n = Gen3EncodeStretch(*Blt, i, packet);
+            }
+        }
         else if (Blt && Blt->Count)
         {
             for (ULONG i = 0; i < Blt->Count; ++i)
@@ -852,7 +1014,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
                     Gen3RingEmit(Dev, packet[j]);
             }
         }
-        if (count || (Blt && Blt->Count))
+        if (count || exec || (Blt && Blt->Count))
         {
             Gen3RingEmit(Dev, GEN3_MI_FLUSH);
             Gen3RingEmit(Dev, GEN3_MI_NOOP);
@@ -860,7 +1022,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
 
         // Emit QWORD-aligned fence write to HWS_PGA + MI_USER_INTERRUPT
         Gen3RingEmit(Dev, GEN3_MI_STORE_DWORD_INDEX);
-        Gen3RingEmit(Dev, GEN3_HWS_FENCE_INDEX << GEN3_MI_STORE_DWORD_INDEX_SHIFT);
+        Gen3RingEmit(Dev, fenceSlot << GEN3_MI_STORE_DWORD_INDEX_SHIFT);
         Gen3RingEmit(Dev, FenceId);
         Gen3RingEmit(Dev, GEN3_MI_NOOP);
         Gen3RingEmit(Dev, GEN3_MI_USER_INTERRUPT);
@@ -869,6 +1031,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
 
     // Flush WriteCombined ringbuffer writes before advancing PRB0_TAIL
     KeMemoryBarrier();
+    if (Dev->ChipsetFlushPage != NULL) WRITE_REGISTER_ULONG(Dev->ChipsetFlushPage, 1);
     IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, Dev->RingTail & GEN3_RING_TAIL_ADDR_MASK);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_TAIL);
     KeReleaseSpinLock(&Dev->RingLock, oldIrql);
@@ -881,10 +1044,17 @@ static NTSTATUS Gen3SubmitBlt(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTEL_B
     return Gen3SubmitPacket(Dev, FenceId, Blt, 0);
 }
 
+// Gen 3 cannot interrupt a running batch. The ring drains in order, so once this
+// marker lands every earlier submission has finished.
+static NTSTATUS Gen3Preempt(INTEL_HW_DEVICE* Dev, ULONG PreemptionFenceId)
+{
+    return Gen3SubmitPacket(Dev, PreemptionFenceId, NULL, 0, GEN3_HWS_PREEMPT_INDEX);
+}
+
 #if DBG
 static NTSTATUS Gen3Smoke(INTEL_HW_DEVICE* Dev, ULONG op, UINT32* pixels, UINT32* completed)
 {
-    if (!Dev->RingInitialized || !Dev->HwsCpuBase || Dev->DeviceId != PCI_DEVICE_ID_INTEL_915G)
+    if (!Dev->RingInitialized || !Dev->HwsCpuBase || Dev->ChipInfo->Generation != INTEL_GEN_3)
         return STATUS_NOT_SUPPORTED;
     if (InterlockedCompareExchange(&Dev->SmokeBusy, 1, 0)) return STATUS_DEVICE_BUSY;
 
@@ -919,12 +1089,21 @@ static NTSTATUS Gen3Smoke(INTEL_HW_DEVICE* Dev, ULONG op, UINT32* pixels, UINT32
 }
 #endif
 
-static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence)
+static VOID Gen3EnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable)
 {
-    if ((OutCompletedFence != NULL))
-    {
-        *OutCompletedFence = 0;
-    }
+    if (Dev->MmioBase == NULL) return;
+    Dev->VSyncEnabled = Enable;
+    // Also clears any status latched while the source was off.
+    IntelWrite32(Dev, INTEL_REG_PIPEASTAT,
+                 (Enable ? GEN3_PIPESTAT_VBLANK_ENABLE : 0) | GEN3_PIPESTAT_VBLANK_STATUS);
+    IntelPostingRead32(Dev, INTEL_REG_PIPEASTAT);
+}
+
+static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEvents,
+                                   _Out_ ULONG* OutCompletedFence)
+{
+    *OutEvents = 0;
+    *OutCompletedFence = 0;
 
     if (!Dev->RingInitialized || (Dev->MmioBase == NULL) || (Dev->HwsCpuBase == NULL))
     {
@@ -932,19 +1111,52 @@ static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
     }
 
     ULONG Iir = IntelRead32(Dev, INTEL_REG_IIR);
-    if ((Iir & GEN3_IRQ_USER_INTERRUPT) == 0)
+    Iir &= GEN3_IRQ_USER_INTERRUPT | GEN3_IRQ_PIPE_A_EVENT;
+    if (Iir == 0)
     {
         return FALSE;
     }
 
-    // Acknowledge user interrupt
-    IntelWrite32(Dev, INTEL_REG_IIR, GEN3_IRQ_USER_INTERRUPT);
+    // PIPESTAT feeds IIR, so clear it first or the event is latched again.
+    if (Iir & GEN3_IRQ_PIPE_A_EVENT)
+    {
+        KeAcquireSpinLockAtDpcLevel(&Dev->FlipLock);
+        const ULONG Stat = IntelRead32(Dev, INTEL_REG_PIPEASTAT) & GEN3_PIPESTAT_STATUS_MASK;
+        IntelWrite32(Dev, INTEL_REG_PIPEASTAT,
+                     (Dev->VSyncEnabled ? GEN3_PIPESTAT_VBLANK_ENABLE : 0) | Stat);
+        IntelPostingRead32(Dev, INTEL_REG_PIPEASTAT);
+        if ((Stat & GEN3_PIPESTAT_VBLANK_STATUS) && Dev->VSyncEnabled)
+        {
+            *OutEvents |= INTEL_HW_EVENT_VSYNC;
+            if (Dev->FlipLate) Dev->FlipLate = FALSE; // It reaches the screen with the next one
+            else Dev->ShownOffset = Dev->PrimaryOffset;
+            Dev->VSyncTime = KeQueryPerformanceCounter(NULL).QuadPart;
+        }
+        KeReleaseSpinLockFromDpcLevel(&Dev->FlipLock);
+    }
+
+    IntelWrite32(Dev, INTEL_REG_IIR, Iir);
     IntelPostingRead32(Dev, INTEL_REG_IIR);
 
-    Dev->IrqCount++;
-    if (OutCompletedFence != NULL)
+    if (Iir & GEN3_IRQ_USER_INTERRUPT)
     {
-        *OutCompletedFence = Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX];
+        Dev->IrqCount++;
+        // Read the marker first. If it has landed, so has every fence before it.
+        const ULONG Preempted = Dev->HwsCpuBase[GEN3_HWS_PREEMPT_INDEX];
+        KeMemoryBarrier();
+        const ULONG Fence = Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX];
+        *OutCompletedFence = Fence;
+        // Interrupts can coalesce, so a later one may find nothing new.
+        if (Fence != Dev->ReportedFence)
+        {
+            Dev->ReportedFence = Fence;
+            *OutEvents |= INTEL_HW_EVENT_FENCE;
+        }
+        if (Preempted != Dev->ReportedPreempt)
+        {
+            Dev->ReportedPreempt = Preempted;
+            *OutEvents |= INTEL_HW_EVENT_PREEMPT;
+        }
     }
 
     return TRUE;
@@ -969,12 +1181,16 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3DumpState,
     Gen3SetMode,
     Gen3SetPrimarySurface,
+    Gen3ShowPrimary,
     Gen3GttMapPages,
     Gen3GttUnmapPages,
     Gen3GetScanLine,
     Gen3SubmitBlt,
     Gen3HandleInterrupt,
+    Gen3EnableVSync,
+    Gen3ReadEdid,
     Gen3ReadCompletedFence,
+    Gen3Preempt,
 #if DBG
     Gen3Smoke,
 #endif

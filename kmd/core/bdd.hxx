@@ -55,6 +55,38 @@ extern "C"
     #include <dispmprt.h>
 };
 
+#ifdef IGFX_NEEDS_DISPLAY_INFORMATION
+// The Windows 7 WDK predates this type. The driver only uses it internally.
+typedef struct _DXGK_DISPLAY_INFORMATION
+{
+    UINT                           Width;
+    UINT                           Height;
+    UINT                           Pitch;
+    D3DDDIFORMAT                   ColorFormat;
+    PHYSICAL_ADDRESS               PhysicAddress;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId;
+    ULONG                          AcpiId;
+} DXGK_DISPLAY_INFORMATION;
+
+typedef struct _D3DKMT_MOVE_RECT
+{
+    POINT SourcePoint;
+    RECT  DestRect;
+} D3DKMT_MOVE_RECT;
+
+#define ACPI_METHOD_HARDWARE_ID ((ULONG)'DIH_')
+
+// The x86 Windows 7 prototypes omit volatile. Same exports, qualified overloads.
+static __forceinline ULONG READ_REGISTER_ULONG(volatile ULONG* Register)
+{
+    return READ_REGISTER_ULONG(const_cast<ULONG*>(Register));
+}
+static __forceinline VOID WRITE_REGISTER_ULONG(volatile ULONG* Register, ULONG Value)
+{
+    WRITE_REGISTER_ULONG(const_cast<ULONG*>(Register), Value);
+}
+#endif
+
 #define EDID_V1_BLOCK_SIZE 128
 
 #include "BDD_ErrorLog.hxx"
@@ -153,6 +185,8 @@ typedef struct _IGFX_ALLOCATION
     D3DDDIFORMAT Format;
     ULONG        Size;
     BOOLEAN      IsPrimary;
+    D3DDDI_RATIONAL RefreshRate; // As the primary was created. Zero for other surfaces.
+    ULONG        GdiType;        // D3DKMDT_GDISURFACETYPE or zero
 } IGFX_ALLOCATION;
 
 typedef struct _IGFX_DEVICE
@@ -278,6 +312,8 @@ public:
     NTSTATUS DestroyContext(_In_ HANDLE hContext);
     NTSTATUS Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent);
     NTSTATUS Render(_In_ HANDLE hContext, _Inout_ DXGKARG_RENDER* pRender);
+    NTSTATUS RenderExec(_Inout_ DXGKARG_RENDER* pRender);
+    NTSTATUS RenderKm(_Inout_ DXGKARG_RENDER* pRender);
     NTSTATUS Escape(_In_ CONST DXGKARG_ESCAPE* pEscape);
     NTSTATUS BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer);
 
@@ -658,6 +694,7 @@ NTSTATUS APIENTRY BddDdiCreateContext(_In_ CONST HANDLE hDevice, _Inout_ DXGKARG
 NTSTATUS APIENTRY BddDdiDestroyContext(_In_ CONST HANDLE hContext);
 NTSTATUS APIENTRY BddDdiPresent(_In_ CONST HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent);
 NTSTATUS APIENTRY BddDdiRender(_In_ CONST HANDLE hContext, _Inout_ DXGKARG_RENDER* pRender);
+NTSTATUS APIENTRY BddDdiRenderKm(_In_ CONST HANDLE hContext, _Inout_ DXGKARG_RENDER* pRender);
 NTSTATUS APIENTRY BddDdiEscape(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_ESCAPE* pEscape);
 NTSTATUS APIENTRY BddDdiBuildPagingBuffer(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer);
 NTSTATUS APIENTRY BddDdiPatch(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_PATCH* pPatch);

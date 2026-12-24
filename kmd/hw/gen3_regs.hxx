@@ -25,10 +25,12 @@ Environment:
 // 915G / Gen 3 MMIO & GTT constants
 #define GEN3_MMIO_SIZE                  (512 * 1024)
 #define GEN3_GTT_PTE_VALID              (1u << 0)
+#define GEN3_GTT_PTE_SNOOPED            (3u << 1)              // Coherent with the CPU caches
 #define GEN3_GTT_RING_OFFSET            (8u * 1024u * 1024u)   // 64 KB PRB0 ringbuffer at +8 MB (above BIOS stolen)
 #define GEN3_RING_SIZE                  (64u * 1024u)
 #define GEN3_RING_MASK                  (GEN3_RING_SIZE - 1u)
 #define GEN3_GTT_VIDMM_BASE             (9u * 1024u * 1024u)   // VidMm aperture segment starts at +9 MB
+#define GEN3_GTT_HWS_OFFSET             (GEN3_GTT_VIDMM_BASE - 4096u) // Status page on G33-class parts
 #define GEN3_PIPEDSL_LINE_MASK          0x00000FFFu
 
 // PRB0 Ringbuffer Control / Head / Tail masks
@@ -38,9 +40,27 @@ Environment:
 
 // Hardware Status Page (HWS) dword slot for DMA completion fences
 #define GEN3_HWS_FENCE_INDEX            0x20u
+#define GEN3_HWS_PREEMPT_INDEX          0x22u   // 0x21 belongs to the debug smoke test
 
 // Gen 3 Interrupt Bits (IER / IIR / IMR / ISR)
 #define GEN3_IRQ_USER_INTERRUPT         (1u << 1)
+#define GEN3_IRQ_PIPE_A_EVENT           (1u << 6)
+
+// PIPEASTAT: enables in the high half, write-one-to-clear status in the low half
+#define GEN3_PIPESTAT_VBLANK_ENABLE     (1u << 17)
+#define GEN3_PIPESTAT_VBLANK_STATUS     (1u << 1)
+#define GEN3_PIPESTAT_STATUS_MASK       0x0000FFFFu
+
+// GPIO bit-bang control. Lines are open drain: drive low or release.
+#define GEN3_GPIO_CLOCK_DIR_MASK        (1u << 0)
+#define GEN3_GPIO_CLOCK_DIR_OUT         (1u << 1)
+#define GEN3_GPIO_CLOCK_VAL_MASK        (1u << 2)
+#define GEN3_GPIO_CLOCK_VAL_IN          (1u << 4)
+#define GEN3_GPIO_DATA_DIR_MASK         (1u << 8)
+#define GEN3_GPIO_DATA_DIR_OUT          (1u << 9)
+#define GEN3_GPIO_DATA_VAL_MASK         (1u << 10)
+#define GEN3_GPIO_DATA_VAL_IN           (1u << 12)
+#define GEN3_GPIO_PULLUP_DISABLE        ((1u << 5) | (1u << 13))
 
 // Gen 3 Memory Interface (MI) Instructions
 #define GEN3_MI_INSTR(opcode, flags)    (((opcode) << 23) | (flags))
@@ -49,6 +69,9 @@ Environment:
 #define GEN3_MI_FLUSH                   GEN3_MI_INSTR(0x04u, 0u)
 #define GEN3_MI_STORE_DWORD_INDEX       GEN3_MI_INSTR(0x21u, 1u)
 #define GEN3_MI_STORE_DWORD_INDEX_SHIFT 2u
+#define GEN3_MI_BATCH_BUFFER_START      GEN3_MI_INSTR(0x31u, 2u << 6)
+#define GEN3_MI_BATCH_BUFFER_END        GEN3_MI_INSTR(0x0Au, 0u)
+#define GEN3_BATCH_NON_SECURE           1u
 
 // Linear XY blits, including the 32-bit alpha and RGB write enables.
 #define GEN3_XY_COLOR_BLT32             0x54300004u
@@ -60,6 +83,8 @@ Environment:
 #define GEN3_DPLL_VCO_ENABLE            (1u << 31)
 #define GEN3_DPLL_VGA_MODE_DIS          (1u << 28)
 #define GEN3_DPLL_MODE_DAC_SERIAL       (1u << 26)
+#define GEN3_DPLL_SDVO_HIGH_SPEED       (1u << 30)
+#define GEN3_DPLL_SDVO_MULTIPLIER_SHIFT 4       // 945 and later. 915 uses the port register.
 #define GEN3_DPLL_MODE_LVDS             (2u << 26)
 #define GEN3_DPLL_P2_DAC_DIV_10         (0u << 24)
 #define GEN3_DPLL_P2_DAC_DIV_5          (1u << 24)
@@ -115,6 +140,14 @@ Environment:
 #define GEN3_ADPA_HSYNC_CNTL_DIS        (1u << 10)
 #define GEN3_ADPA_VSYNC_ACTIVE_HIGH     (1u << 4)
 #define GEN3_ADPA_HSYNC_ACTIVE_HIGH     (1u << 3)
+
+// SDVOB / SDVOC port bits
+#define GEN3_SDVO_ENABLE                (1u << 31)
+#define GEN3_SDVO_PORT_MULTIPLY_SHIFT   23      // 915 only
+#define GEN3_SDVO_PHASE_SELECT          (9u << 19)
+#define GEN3_SDVO_BORDER_ENABLE         (1u << 7)
+#define GEN3_SDVOB_PRESERVE             ((1u << 26) | (1u << 17) | (1u << 16) | (1u << 14))
+#define GEN3_SDVOC_PRESERVE             ((1u << 26) | (1u << 17))
 
 // VGACNTRL bits
 #define GEN3_VGA_DISP_DISABLE           (1u << 31)

@@ -89,6 +89,11 @@
       <ExceptionHandling>
       </ExceptionHandling>
     </ClCompile>
+    <Inf>
+      <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in igfxkmd.rc. -->
+      <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
+      <TimeStamp>8.14.1.1</TimeStamp>
+    </Inf>
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
     </DriverSign>
@@ -103,6 +108,7 @@
     <ClCompile Include="core\wddm_render.cxx" />
     <ClCompile Include="hw\intel_hw.cxx" />
     <ClCompile Include="hw\gen3_hw.cxx" />
+    <ClCompile Include="hw\gen3_sdvo.cxx" />
     <ResourceCompile Include="igfxkmd.rc" />
   </ItemGroup>
   <ItemGroup>
@@ -112,15 +118,21 @@
     <ClInclude Include="hw\intel_blt.hxx" />
     <ClInclude Include="hw\intel_render.hxx" />
     <ClInclude Include="hw\gen3_blt.hxx" />
+    <ClInclude Include="hw\gen3_exec.hxx" />
+    <ClInclude Include="hw\gen3_gdi.hxx" />
     <ClInclude Include="hw\gen3_smoke.hxx" />
     <ClInclude Include="hw\intel_regs_common.hxx" />
     <ClInclude Include="hw\gen3_hw.hxx" />
     <ClInclude Include="hw\gen3_regs.hxx" />
+    <ClInclude Include="hw\gen3_sdvo.hxx" />
   </ItemGroup>
   <ItemGroup>
     <Inf Include="igfxkmd.inf" />
     <FilesToPackage Include="$(TargetPath)" Condition="'$(ConfigurationType)'=='Driver' or '$(ConfigurationType)'=='DynamicLibrary'" />
-    <FilesToPackage Include="$(OutDir)igfxumd32.dll" />
+    <!-- Direct3D and OpenGL drivers from mesa_winsys\build-icd.ps1. umd\igfxumd32 is the old stub. -->
+    <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\igfxumd32.dll" />
+    <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\igfxicd32.dll" />
+    <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\fri915-kmt.dll" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

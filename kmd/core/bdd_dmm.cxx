@@ -498,10 +498,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceVisibility(_In_ CONST DXGKARG_SETVI
         {
             m_CurrentModes[SourceId].Flags.FullscreenPresent = TRUE;
         }
-        else if (m_CurrentModes[SourceId].FrameBuffer.Ptr != NULL)
-        {
-            BlackOutScreen(SourceId);
-        }
+        // Never paint the memory black: it holds the desktop, and Windows does not
+        // draw it again after the monitor wakes up.
+        IntelHwShowPrimary(&m_HwDevice, pSetVidPnSourceVisibility->Visible);
 
         // Store current visibility so it can be dealt with during Present call
         m_CurrentModes[SourceId].Flags.SourceNotVisible = !(pSetVidPnSourceVisibility->Visible);
@@ -746,7 +745,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     }
 
     INTEL_DISPLAY_TIMING Timing = *Mode;
-    Timing.Pitch = Width * 4;
+    Timing.Pitch = (Width * 4 + 63) & ~63u; // Matches GetStandardAllocationDriverData
     Timing.BitsPerPixel = 32;
     Timing.FbOffset = m_HwDevice.VidMmApertureOffset;
 

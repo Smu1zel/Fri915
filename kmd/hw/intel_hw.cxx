@@ -25,27 +25,33 @@ Environment:
 
 static const INTEL_CHIP_INFO g_IntelChipTable[] =
 {
-    // Gen 3 (GMA 900 / 915 family - separate GTT BAR at BAR 3)
-    { PCI_DEVICE_ID_INTEL_915G,   INTEL_GEN_3, FALSE, FALSE, TRUE,  "Intel GMA 900 (915G/GV)" },
-    { PCI_DEVICE_ID_INTEL_E7221,  INTEL_GEN_3, FALSE, FALSE, TRUE,  "Intel GMA 900 (E7221)" },
-    { PCI_DEVICE_ID_INTEL_915GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE,  "Intel GMA 900 (915GM)" },
+    // Columns: device, generation, mobile, Pineview, GTT BAR, graphics-address HWS, DPLL multiplier, name.
+    // Every Gen 3 part exposes the GTT through its own PCI BAR (BAR 3).
 
-    // Gen 3 (GMA 950 / 945 family - separate GTT BAR at BAR 3)
-    { PCI_DEVICE_ID_INTEL_945G,   INTEL_GEN_3, FALSE, FALSE, TRUE,  "Intel GMA 950 (945G)" },
-    { PCI_DEVICE_ID_INTEL_945GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE,  "Intel GMA 950 (945GM)" },
-    { PCI_DEVICE_ID_INTEL_945GME, INTEL_GEN_3, TRUE,  FALSE, TRUE,  "Intel GMA 950 (945GME)" },
+    // Gen 3 (GMA 900 / 915 family)
+    { PCI_DEVICE_ID_INTEL_915G,   INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA 900 (915G/GV)" },
+    { PCI_DEVICE_ID_INTEL_E7221,  INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA 900 (E7221)" },
+    { PCI_DEVICE_ID_INTEL_915GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, FALSE, "Intel GMA 900 (915GM)" },
 
-    // Gen 3.5 (G33 / Pineview - GTT mapped inside MMIO BAR)
-    { PCI_DEVICE_ID_INTEL_G33_D,  INTEL_GEN_3, FALSE, FALSE, FALSE, "Intel GMA 3100 (G33)" },
-    { PCI_DEVICE_ID_INTEL_Q35_D,  INTEL_GEN_3, FALSE, FALSE, FALSE, "Intel GMA 3100 (Q35)" },
-    { PCI_DEVICE_ID_INTEL_Q33_D,  INTEL_GEN_3, FALSE, FALSE, FALSE, "Intel GMA 3100 (Q33)" },
-    { PCI_DEVICE_ID_INTEL_PNV_D,  INTEL_GEN_3, FALSE, TRUE,  FALSE, "Intel GMA 3150 (Pineview Desktop)" },
-    { PCI_DEVICE_ID_INTEL_PNV_M,  INTEL_GEN_3, TRUE,  TRUE,  FALSE, "Intel GMA 3150 (Pineview Mobile)" },
+    // Gen 3 (GMA 950 / 945 family)
+    { PCI_DEVICE_ID_INTEL_945G,   INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, TRUE,  "Intel GMA 950 (945G)" },
+    { PCI_DEVICE_ID_INTEL_945GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, TRUE,  "Intel GMA 950 (945GM)" },
+    { PCI_DEVICE_ID_INTEL_945GME, INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, TRUE,  "Intel GMA 950 (945GME)" },
+
+    // Gen 3.5 (G33 family / Pineview). HWS_PGA takes a GTT offset, not a physical address.
+    { PCI_DEVICE_ID_INTEL_G33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  "Intel GMA 3100 (G33)" },
+    { PCI_DEVICE_ID_INTEL_Q35_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  "Intel GMA 3100 (Q35)" },
+    { PCI_DEVICE_ID_INTEL_Q33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  "Intel GMA 3100 (Q33)" },
+    { PCI_DEVICE_ID_INTEL_PNV_D,  INTEL_GEN_3, FALSE, TRUE,  TRUE, TRUE,  TRUE,  "Intel GMA 3150 (Pineview Desktop)" },
+    { PCI_DEVICE_ID_INTEL_PNV_M,  INTEL_GEN_3, TRUE,  TRUE,  TRUE, TRUE,  TRUE,  "Intel GMA 3150 (Pineview Mobile)" },
 };
 
 // Standard VESA DMT / CEA 60 Hz fallback modes for EDID-less analog VGA displays.
 // 1360x768 @ 60 Hz (VESA DMT) is marked Preferred for WXGA VGA TVs.
-static const INTEL_DISPLAY_TIMING g_FallbackModes[] =
+#define INTEL_FALLBACK_MODES 5
+
+// One spare slot receives the monitor's native timing when EDID supplies one.
+static INTEL_DISPLAY_TIMING g_Modes[INTEL_FALLBACK_MODES + 1] =
 {
     // PixelClk, HAct, HSyncS, HSyncE, HTot, VAct, VSyncS, VSyncE, VTot, HPos,  VPos,  Pref,  Pitch, Bpp, FbOff
     {  25175,     640,   656,    752,   800,  480,   490,    492,   525, FALSE, FALSE, FALSE,  640 * 4, 32, 0 },
@@ -55,26 +61,28 @@ static const INTEL_DISPLAY_TIMING g_FallbackModes[] =
     {  85500,    1360,  1424,   1536,  1792,  768,   771,    777,   795, TRUE,  TRUE,  TRUE,  1360 * 4, 32, 0 },
 };
 
+static ULONG g_ModeCount = INTEL_FALLBACK_MODES;
+
 const INTEL_DISPLAY_TIMING* IntelHwGetFallbackModes(_Out_ ULONG* Count)
 {
     PAGED_CODE();
 
     if (Count != NULL)
     {
-        *Count = RTL_NUMBER_OF(g_FallbackModes);
+        *Count = g_ModeCount;
     }
-    return g_FallbackModes;
+    return g_Modes;
 }
 
 const INTEL_DISPLAY_TIMING* IntelHwFindFallbackMode(_In_ ULONG Width, _In_ ULONG Height)
 {
     PAGED_CODE();
 
-    for (ULONG i = 0; i < RTL_NUMBER_OF(g_FallbackModes); ++i)
+    for (ULONG i = 0; i < g_ModeCount; ++i)
     {
-        if ((g_FallbackModes[i].HActive == Width) && (g_FallbackModes[i].VActive == Height))
+        if ((g_Modes[i].HActive == Width) && (g_Modes[i].VActive == Height))
         {
-            return &g_FallbackModes[i];
+            return &g_Modes[i];
         }
     }
 
@@ -85,15 +93,73 @@ const INTEL_DISPLAY_TIMING* IntelHwGetPreferredFallbackMode(VOID)
 {
     PAGED_CODE();
 
-    for (ULONG i = 0; i < RTL_NUMBER_OF(g_FallbackModes); ++i)
+    for (ULONG i = 0; i < g_ModeCount; ++i)
     {
-        if (g_FallbackModes[i].Preferred)
+        if (g_Modes[i].Preferred)
         {
-            return &g_FallbackModes[i];
+            return &g_Modes[i];
         }
     }
 
-    return &g_FallbackModes[0];
+    return &g_Modes[0];
+}
+
+NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
+{
+    PAGED_CODE();
+
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->ReadEdid == NULL))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+    return Dev->Ops->ReadEdid(Dev, Edid);
+}
+
+VOID IntelHwAdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
+{
+    PAGED_CODE();
+
+    const UCHAR* d = Edid + 54;
+    INTEL_DISPLAY_TIMING m;
+    RtlZeroMemory(&m, sizeof(m));
+    m.PixelClockKHz = (d[0] | (d[1] << 8)) * 10u;
+    const ULONG hblank = d[3] | ((d[4] & 0x0Fu) << 8);
+    const ULONG vblank = d[6] | ((d[7] & 0x0Fu) << 8);
+    m.HActive = d[2] | ((d[4] & 0xF0u) << 4);
+    m.VActive = d[5] | ((d[7] & 0xF0u) << 4);
+    m.HTotal = m.HActive + hblank;
+    m.VTotal = m.VActive + vblank;
+    m.HSyncStart = m.HActive + (d[8] | ((d[11] & 0xC0u) << 2));
+    m.HSyncEnd = m.HSyncStart + (d[9] | ((d[11] & 0x30u) << 4));
+    m.VSyncStart = m.VActive + ((d[10] >> 4) | ((d[11] & 0x0Cu) << 2));
+    m.VSyncEnd = m.VSyncStart + ((d[10] & 0x0Fu) | ((d[11] & 0x03u) << 4));
+    // Separate digital sync carries polarity bits. Analog descriptions do not.
+    const BOOLEAN digital = (d[17] & 0x18) == 0x18;
+    m.VSyncPositive = !digital || (d[17] & 4);
+    m.HSyncPositive = !digital || (d[17] & 2);
+    m.Pitch = (m.HActive * 4 + 63) & ~63u;
+    m.BitsPerPixel = 32;
+    m.Preferred = TRUE;
+
+    // Reject interlace, reduced nonsense and anything beyond a linear Gen 3 plane.
+    if ((d[17] & 0x80) || (m.PixelClockKHz < 25000) || (m.PixelClockKHz > 210000) ||
+        (m.HActive < 640) || (m.HActive > 2048) || (m.VActive < 480) || (m.VActive > 1536) ||
+        (m.HSyncEnd <= m.HSyncStart) || (m.HSyncEnd > m.HTotal) ||
+        (m.VSyncEnd <= m.VSyncStart) || (m.VSyncEnd > m.VTotal))
+    {
+        IGFX_LOG_WARN("EDID detailed timing %lux%lu @ %lu kHz ignored", m.HActive, m.VActive, m.PixelClockKHz);
+        return;
+    }
+
+    ULONG slot = INTEL_FALLBACK_MODES;
+    for (ULONG i = 0; i < INTEL_FALLBACK_MODES; ++i)
+    {
+        g_Modes[i].Preferred = FALSE;
+        if ((g_Modes[i].HActive == m.HActive) && (g_Modes[i].VActive == m.VActive)) slot = i;
+    }
+    g_Modes[slot] = m;
+    g_ModeCount = INTEL_FALLBACK_MODES + (slot == INTEL_FALLBACK_MODES ? 1 : 0);
+    IGFX_LOG_INFO("EDID preferred mode %lux%lu @ %lu kHz", m.HActive, m.VActive, m.PixelClockKHz);
 }
 
 const INTEL_CHIP_INFO* IntelHwLookupChip(_In_ USHORT DeviceId)
@@ -123,6 +189,7 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
     }
 
     RtlZeroMemory(Dev, sizeof(*Dev));
+    KeInitializeSpinLock(&Dev->FlipLock);
 
     // Read standard PCI configuration header (first 64 bytes)
     PCI_COMMON_HEADER PciHeader;
@@ -254,18 +321,27 @@ NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
     return Dev->Ops->SetPrimarySurface(Dev, Pipe, Offset, Pitch);
 }
 
+VOID IntelHwShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible)
+{
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->ShowPrimary != NULL))
+    {
+        Dev->Ops->ShowPrimary(Dev, Visible);
+    }
+}
+
 NTSTATUS IntelHwGttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
                             _In_    ULONG            ApertureByteOffset,
                             _In_    PMDL             Mdl,
                             _In_    ULONG            MdlPageOffset,
-                            _In_    ULONG            PageCount)
+                            _In_    ULONG            PageCount,
+                            _In_    BOOLEAN          Snooped)
 {
     if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->GttMapPages == NULL))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
-    return Dev->Ops->GttMapPages(Dev, ApertureByteOffset, Mdl, MdlPageOffset, PageCount);
+    return Dev->Ops->GttMapPages(Dev, ApertureByteOffset, Mdl, MdlPageOffset, PageCount, Snooped);
 }
 
 NTSTATUS IntelHwGttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
@@ -300,14 +376,32 @@ NTSTATUS IntelHwSubmitBlt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_
     return Dev->Ops->SubmitBlt(Dev, FenceId, Blt);
 }
 
-BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence)
+NTSTATUS IntelHwPreempt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG PreemptionFenceId)
+{
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->Preempt == NULL))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    return Dev->Ops->Preempt(Dev, PreemptionFenceId);
+}
+
+VOID IntelHwEnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable)
+{
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->EnableVSync != NULL))
+    {
+        Dev->Ops->EnableVSync(Dev, Enable);
+    }
+}
+
+BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEvents, _Out_ ULONG* OutCompletedFence)
 {
     if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->HandleInterrupt == NULL))
     {
         return FALSE;
     }
 
-    return Dev->Ops->HandleInterrupt(Dev, OutCompletedFence);
+    return Dev->Ops->HandleInterrupt(Dev, OutEvents, OutCompletedFence);
 }
 
 ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev)

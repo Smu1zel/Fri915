@@ -58,6 +58,26 @@ typedef struct _IGFX_BATCH_COMMAND
     UINT32 Words[IGFX_BATCH_MAX_WORDS];
 } IGFX_BATCH_COMMAND;
 
+// V4 is a general command stream. The buffer holds this header, WordCount
+// command words, then RelocCount relocations in ascending Word order. Address
+// words are zero. The kernel copies, validates and patches the stream, and
+// appends the batch end itself. Buffer indexes the D3DKMT allocation list.
+// Buffers written by the GPU need WriteOperation there and IGFX_EXEC_WRITE here.
+#define IGFX_EXEC_VERSION 4u
+#define IGFX_EXEC_MAX_WORDS 8192u
+#define IGFX_EXEC_MAX_RELOCS 512u
+#define IGFX_EXEC_MAX_BUFFERS 256u
+#define IGFX_EXEC_WRITE 1u
+typedef struct _IGFX_EXEC_COMMAND
+{
+    UINT32 Magic, Version, WordCount, RelocCount;
+} IGFX_EXEC_COMMAND;
+
+typedef struct _IGFX_EXEC_RELOC
+{
+    UINT32 Word, Buffer, Offset, Flags;
+} IGFX_EXEC_RELOC;
+
 typedef struct _IGFX_SMOKE
 {
     UINT32 Magic;
@@ -85,6 +105,13 @@ typedef struct _IGFX_ALLOCATION_PRIVDATA
     UINT32 Format;       // D3DDDIFORMAT
     UINT32 Size;         // Page-aligned byte size
     UINT32 IsPrimary;
+    // Primaries only. Windows compares this fraction with the display mode exactly,
+    // so 60/1 is not the same as 74250000/1237500.
+    UINT32 RefreshNumerator;
+    UINT32 RefreshDenominator;
+    UINT32 GdiType;      // D3DKMDT_GDISURFACETYPE of a GDI surface, else zero
 } IGFX_ALLOCATION_PRIVDATA;
+// Without the refresh rate, as programs built before it was added send it
+#define IGFX_ALLOC_PRIVDATA_MIN_SIZE 32u
 
 #endif // _IGFX_SHARED_H_

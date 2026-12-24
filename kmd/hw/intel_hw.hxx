@@ -48,7 +48,9 @@ typedef struct _INTEL_CHIP_INFO
     INTEL_GENERATION Generation;
     BOOLEAN          IsMobile;
     BOOLEAN          IsPineview;
-    BOOLEAN          HasSeparateGttBar; // TRUE on 915G/915GM/945G/945GM (BAR 3)
+    BOOLEAN          HasSeparateGttBar; // GTT exposed through BAR 3 (all Gen 3)
+    BOOLEAN          NeedsGfxHws;       // HWS_PGA holds a GTT offset (G33 family / Pineview)
+    BOOLEAN          HasDpllMultiplier; // SDVO pixel multiplier lives in the DPLL (945 and later)
     const CHAR*      Name;
 } INTEL_CHIP_INFO;
 
@@ -80,12 +82,16 @@ typedef struct _INTEL_HW_OPS
     VOID     (*DumpState)(_In_ INTEL_HW_DEVICE* Dev);
     NTSTATUS (*SetMode)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const INTEL_DISPLAY_TIMING* Timing);
     NTSTATUS (*SetPrimarySurface)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Offset, _In_ ULONG Pitch);
-    NTSTATUS (*GttMapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ PMDL Mdl, _In_ ULONG MdlPageOffset, _In_ ULONG PageCount);
+    VOID     (*ShowPrimary)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible);
+    NTSTATUS (*GttMapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ PMDL Mdl, _In_ ULONG MdlPageOffset, _In_ ULONG PageCount, _In_ BOOLEAN Snooped);
     NTSTATUS (*GttUnmapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ ULONG PageCount);
     ULONG    (*GetScanLine)(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
     NTSTATUS (*SubmitBlt)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt);
-    BOOLEAN  (*HandleInterrupt)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence);
+    BOOLEAN  (*HandleInterrupt)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEvents, _Out_ ULONG* OutCompletedFence);
+    VOID     (*EnableVSync)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable);
+    NTSTATUS (*ReadEdid)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
     ULONG    (*ReadCompletedFence)(_In_ const INTEL_HW_DEVICE* Dev);
+    NTSTATUS (*Preempt)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG PreemptionFenceId);
 #if DBG
     NTSTATUS (*Smoke)(INTEL_HW_DEVICE* Dev, ULONG Operation, UINT32* Pixels, UINT32* Completed);
 #endif
@@ -137,8 +143,27 @@ typedef struct _INTEL_HW_DEVICE
 #endif
     volatile ULONG*        RingCpuBase;
     PHYSICAL_ADDRESS       HwsPhys;
+    ULONG                  HwsHwAddress;   // Value for HWS_PGA: physical, or a GTT offset on G33
     volatile ULONG*        HwsCpuBase;
     ULONG                  IrqCount;
+    volatile ULONG*        ChipsetFlushPage; // Host bridge page. A write drains its CPU write buffers.
+    ULONG                  ReportedFence;   // Last values passed to VidSch by the interrupt handler
+    ULONG                  ReportedPreempt;
+    BOOLEAN                VSyncEnabled;
+    ULONG                  SdvoPort;        // SDVOB or SDVOC register when driving DVI, 0 for analog VGA
+    USHORT                 SdvoOutput;
+    UCHAR                  SdvoSlave;
+    UCHAR                  SdvoDdcBus;
+    // Flip tracking. A new address takes effect when vertical blank starts, but the
+    // interrupt comes a few lines later. FlipLate marks an address written in between.
+    KSPIN_LOCK             FlipLock;        // Taken at HIGH_LEVEL outside the interrupt handler
+    volatile ULONG         PrimaryOffset;   // Last aperture offset written to DSPABASE
+    volatile ULONG         ShownOffset;     // The one on screen as of the last interrupt
+    BOOLEAN                FlipLate;
+    ULONG                  LateFlips;
+    ULONG                  VActive;
+    LONGLONG               VBlankTicks;     // Length of vertical blank, performance counter
+    LONGLONG               VSyncTime;       // Of the last interrupt
 } INTEL_HW_DEVICE;
 
 // Generation-agnostic lifecycle & dispatch entry points
@@ -161,11 +186,15 @@ NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
                                   _In_    ULONG            Offset,
                                   _In_    ULONG            Pitch);
 
+// A hidden primary shows black. Its memory belongs to Windows and stays as it is.
+VOID IntelHwShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible);
+
 NTSTATUS IntelHwGttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
                             _In_    ULONG            ApertureByteOffset,
                             _In_    PMDL             Mdl,
                             _In_    ULONG            MdlPageOffset,
-                            _In_    ULONG            PageCount);
+                            _In_    ULONG            PageCount,
+                            _In_    BOOLEAN          Snooped);
 
 NTSTATUS IntelHwGttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
                               _In_    ULONG            ApertureByteOffset,
@@ -175,7 +204,22 @@ ULONG IntelHwGetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
 
 NTSTATUS IntelHwSubmitBlt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt);
 
-BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutCompletedFence);
+// Queue a marker behind all submitted work. The interrupt handler reports it.
+NTSTATUS IntelHwPreempt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG PreemptionFenceId);
+
+// OutEvents bits returned by HandleInterrupt
+#define INTEL_HW_EVENT_FENCE 1u
+#define INTEL_HW_EVENT_VSYNC 2u
+#define INTEL_HW_EVENT_PREEMPT 4u // Dev->ReportedPreempt holds the request that finished
+
+BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEvents, _Out_ ULONG* OutCompletedFence);
+
+VOID IntelHwEnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable);
+
+NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
+
+// Adopt the first detailed timing of a validated EDID as the preferred mode.
+VOID IntelHwAdoptEdidMode(_In_reads_(128) const UCHAR* Edid);
 
 ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev);
 

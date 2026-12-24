@@ -23,7 +23,7 @@ BOOLEAN IsEdidHeaderValid(_In_reads_bytes_(EDID_V1_BLOCK_SIZE) const BYTE* pEdid
     PAGED_CODE();
 
     static const UCHAR EDID1Header[8] = {0,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0};
-    return memcmp(pEdid, EDID1Header, sizeof(EDID1Header)) == 0;
+    return RtlCompareMemory(pEdid, EDID1Header, sizeof(EDID1Header)) == sizeof(EDID1Header);
 }
 
 BOOLEAN IsEdidChecksumValid(_In_reads_bytes_(EDID_V1_BLOCK_SIZE) const BYTE* pEdid)

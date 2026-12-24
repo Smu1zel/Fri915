@@ -9,7 +9,7 @@
 ; Abstract:
 ;
 ;    INF file for Open-Source Intel Full WDDM 1.1 Display Driver
-;    (Milestone 2: Full WDDM 1.1 KMD + BAR 3 GTT VidMm + Stub D3D9 UMD)
+;    (WDDM 1.1 KMD, Mesa OpenGL ICD and Mesa Gallium Nine Direct3D UMD)
 ;
 ;--
 
@@ -31,6 +31,8 @@ IgfxUmd32.Files = 11
 [SourceDisksFiles]
 igfxkmd.sys=0
 igfxumd32.dll=0
+igfxicd32.dll=0
+fri915-kmt.dll=0
 
 [Manufacturer]
 %ManufacturerName%=IntelGfx,NTx86
@@ -42,6 +44,9 @@ igfxumd32.dll=0
 %GMA900_915G%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_2582
 %GMA900_E7221%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_258A
 %GMA900_915GM%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_2592
+%GMA3100_G33%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_29C2
+%GMA3100_Q35%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_29B2
+%GMA3100_Q33%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_29D2
 %GMA3150_D%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A001
 %GMA3150_M%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A011
 
@@ -54,6 +59,10 @@ AddReg = IgfxKmd_SoftwareDeviceSettings
 HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, igfxumd32
 HKR,, UserModeDriverName,      %REG_MULTI_SZ%, igfxumd32.dll
 HKR,, VgaCompatible,           %REG_DWORD%,    0
+; Windows reads these when the adapter starts, so a change needs a restart.
+HKR,, OpenGLDriverName,        %REG_MULTI_SZ%, igfxicd32.dll
+HKR,, OpenGLVersion,           %REG_DWORD%,    1
+HKR,, OpenGLFlags,             %REG_DWORD%,    1
 
 [IgfxKmd_Inst.Services]
 AddService = igfxkmd,0x00000002,IgfxKmd_Service_Inst,IgfxKmd_EventLog_Inst
@@ -69,6 +78,8 @@ igfxkmd.sys
 
 [IgfxUmd32.Files]
 igfxumd32.dll
+igfxicd32.dll
+fri915-kmt.dll
 
 [IgfxKmd_EventLog_Inst]
 AddReg = IgfxKmd_EventLog_Inst.AddReg
@@ -84,6 +95,9 @@ DiskName         = "Open-Source Intel WDDM 1.1 Driver Disk"
 GMA900_915G      = "Intel(R) GMA 900 (915G/GV) - Open WDDM 1.1"
 GMA900_E7221     = "Intel(R) GMA 900 (E7221) - Open WDDM 1.1"
 GMA900_915GM     = "Intel(R) GMA 900 (915GM) - Open WDDM 1.1"
+GMA3100_G33      = "Intel(R) GMA 3100 (G31/G33) - Open WDDM 1.1"
+GMA3100_Q35      = "Intel(R) GMA 3100 (Q35) - Open WDDM 1.1"
+GMA3100_Q33      = "Intel(R) GMA 3100 (Q33) - Open WDDM 1.1"
 GMA3150_D        = "Intel(R) GMA 3150 (Pineview Desktop) - Open WDDM 1.1"
 GMA3150_M        = "Intel(R) GMA 3150 (Pineview Mobile) - Open WDDM 1.1"
 

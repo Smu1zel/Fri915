@@ -21,6 +21,9 @@ Environment:
 #include "bdd.hxx"
 #include "igfx_shared.h"
 #include "intel_render.hxx"
+#include "gen3_exec.hxx"
+#include "gen3_regs.hxx"
+#include "gen3_gdi.hxx"
 
 // VidSch tracks relocations in DMA memory. The full command stays in
 // driver-resident private data so SubmitCommand needs no CPU aperture VA.
@@ -72,8 +75,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
 
     if (pArgs->pAllocationPrivateDriverData == NULL)
     {
-        IGFX_LOG_INFO("GetStandardAllocationDriverData(Type=%d, query size) -> %u",
-                      (int)pArgs->StandardAllocationType, pArgs->AllocationPrivateDriverDataSize);
+        static LONG samples = 0; // Every window resize gets here
+        if (InterlockedIncrement(&samples) <= 8)
+            IGFX_LOG_INFO("GetStandardAllocationDriverData(Type=%d, query size) -> %u",
+                          (int)pArgs->StandardAllocationType, pArgs->AllocationPrivateDriverDataSize);
         return STATUS_SUCCESS;
     }
 
@@ -93,6 +98,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
             Priv->Pitch = AlignUp(Priv->Width * (Priv->BitsPerPixel / 8), 64);
             Priv->Size = AlignUp(Priv->Pitch * Priv->Height, PAGE_SIZE);
             Priv->IsPrimary = 1;
+            Priv->RefreshNumerator = Data->RefreshRate.Numerator;
+            Priv->RefreshDenominator = Data->RefreshRate.Denominator;
             break;
         }
         case D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE:
@@ -124,6 +131,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
         case D3DKMDT_STANDARDALLOCATION_GDISURFACE:
         {
             const D3DKMDT_GDISURFACEDATA* Data = pArgs->pCreateGdiSurfaceData;
+            Priv->GdiType = (UINT32)Data->Type;
             Priv->Width = Data->Width;
             Priv->Height = Data->Height;
             Priv->Format = (UINT32)Data->Format;
@@ -162,7 +170,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
         RtlZeroMemory(Alloc, sizeof(*Alloc));
 
         if ((pInfo->pPrivateDriverData != NULL) &&
-            (pInfo->PrivateDriverDataSize >= sizeof(IGFX_ALLOCATION_PRIVDATA)))
+            (pInfo->PrivateDriverDataSize >= IGFX_ALLOC_PRIVDATA_MIN_SIZE))
         {
             const IGFX_ALLOCATION_PRIVDATA* Priv = (const IGFX_ALLOCATION_PRIVDATA*)pInfo->pPrivateDriverData;
             if (Priv->Magic == IGFX_ALLOC_PRIVDATA_MAGIC)
@@ -174,6 +182,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
                 Alloc->Format = (D3DDDIFORMAT)Priv->Format;
                 Alloc->Size = AlignUp(max(Priv->Size, PAGE_SIZE), PAGE_SIZE);
                 Alloc->IsPrimary = (Priv->IsPrimary != 0);
+                if (pInfo->PrivateDriverDataSize >= sizeof(*Priv)) Alloc->GdiType = Priv->GdiType;
+                if (Alloc->IsPrimary &&
+                    (pInfo->PrivateDriverDataSize >= FIELD_OFFSET(IGFX_ALLOCATION_PRIVDATA, GdiType)))
+                {
+                    Alloc->RefreshRate.Numerator = Priv->RefreshNumerator;
+                    Alloc->RefreshRate.Denominator = Priv->RefreshDenominator;
+                }
             }
         }
 
@@ -202,11 +217,26 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
         pInfo->pAllocationUsageHint = NULL;
         pInfo->Flags.Value = 0;
         pInfo->Flags.CpuVisible = 1;
+        // The CPU reads and writes these all the time. The rest stays write-combined.
+        if (!Alloc->IsPrimary && (Alloc->GdiType == D3DKMDT_GDISURFACE_STAGING_CPUVISIBLE ||
+                                  Alloc->GdiType == D3DKMDT_GDISURFACE_EXISTINGSYSMEM))
+        {
+            pInfo->Flags.Cached = 1;
+            if (Alloc->GdiType == D3DKMDT_GDISURFACE_EXISTINGSYSMEM) pInfo->Flags.ExistingSysMem = 1;
+        }
+        if (Alloc->GdiType)
+        {
+            static LONG samples = 0;
+            if (InterlockedIncrement(&samples) <= 24)
+                IGFX_LOG_INFO("CreateAllocation(GDI type %lu): %lux%lu format=%u pitch=%lu flags=%x", Alloc->GdiType,
+                              Alloc->Width, Alloc->Height, Alloc->Format, Alloc->Pitch, pInfo->Flags.Value);
+        }
 
         if (Alloc->IsPrimary)
         {
-            IGFX_LOG_INFO("CreateAllocation(Primary): %lux%lu pitch=%lu size=%lu",
-                          Alloc->Width, Alloc->Height, Alloc->Pitch, Alloc->Size);
+            IGFX_LOG_INFO("CreateAllocation(Primary): %lux%lu pitch=%lu size=%lu refresh=%u/%u",
+                          Alloc->Width, Alloc->Height, Alloc->Pitch, Alloc->Size,
+                          Alloc->RefreshRate.Numerator, Alloc->RefreshRate.Denominator);
         }
     }
 
@@ -249,8 +279,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::DescribeAllocation(_Inout_ DXGKARG_DESCRIBEALLOCA
     pDescribeAllocation->Format = Alloc->Format;
     pDescribeAllocation->MultisampleMethod.NumSamples = 0;
     pDescribeAllocation->MultisampleMethod.NumQualityLevels = 0;
-    pDescribeAllocation->RefreshRate.Numerator = 60;
-    pDescribeAllocation->RefreshRate.Denominator = 1;
+    // The compositor keeps the current mode, and Windows then wants this exact fraction.
+    pDescribeAllocation->RefreshRate = Alloc->RefreshRate;
+    if (Alloc->RefreshRate.Denominator == 0)
+    {
+        pDescribeAllocation->RefreshRate.Numerator = 60;
+        pDescribeAllocation->RefreshRate.Denominator = 1;
+    }
     pDescribeAllocation->PrivateDriverFormatAttribute = 0;
 
     return STATUS_SUCCESS;
@@ -353,8 +388,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateContext(_In_ HANDLE hDevice, _Inout_ DXGKAR
     pCreateContext->ContextInfo.DmaBufferSize = 64 * 1024;
     pCreateContext->ContextInfo.DmaBufferSegmentSet = 1;
     pCreateContext->ContextInfo.DmaBufferPrivateDataSize = sizeof(INTEL_BLT);
-    pCreateContext->ContextInfo.AllocationListSize = 64;
-    pCreateContext->ContextInfo.PatchLocationListSize = 64;
+    pCreateContext->ContextInfo.AllocationListSize = IGFX_EXEC_MAX_BUFFERS;
+    pCreateContext->ContextInfo.PatchLocationListSize = IGFX_EXEC_MAX_RELOCS;
 
     return STATUS_SUCCESS;
 }
@@ -371,11 +406,17 @@ NTSTATUS BASIC_DISPLAY_DRIVER::DestroyContext(_In_ HANDLE hContext)
     return STATUS_SUCCESS;
 }
 
-static bool DescribeBltSurface(const DXGK_ALLOCATIONLIST& entry, INTEL_BLT_SURFACE& s, ULONG limit)
+static bool DescribeBltSurface(const DXGK_ALLOCATIONLIST& entry, INTEL_BLT_SURFACE& s, ULONG limit, bool source)
 {
     const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)entry.hDeviceSpecificAllocation;
-    if (!a || a->BitsPerPixel != 32 ||
-        (a->Format != D3DDDIFMT_X8R8G8B8 && a->Format != D3DDDIFMT_A8R8G8B8))
+    if (!a) return false;
+    if (source && a->BitsPerPixel == 16 && a->Format == D3DDDIFMT_R5G6B5)
+        s.Map = INTEL_MAP_RGB565;
+    else if (source && a->BitsPerPixel == 16 &&
+             (a->Format == D3DDDIFMT_X1R5G5B5 || a->Format == D3DDDIFMT_A1R5G5B5))
+        s.Map = INTEL_MAP_ARGB1555;
+    else if (a->BitsPerPixel != 32 ||
+             (a->Format != D3DDDIFMT_X8R8G8B8 && a->Format != D3DDDIFMT_A8R8G8B8))
         return false;
     s.Width = a->Width;
     s.Height = a->Height;
@@ -420,19 +461,26 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
     b->Color = p->Color;
     const ULONG limit = m_HwDevice.VidMmApertureSize;
     const DXGK_ALLOCATIONLIST& dst = p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX];
-    if (!DescribeBltSurface(dst, b->Dst, limit))
+    if (!DescribeBltSurface(dst, b->Dst, limit, false))
         return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
     const RECT& d = p->DstRect;
     const RECT& s = p->SrcRect;
     if (b->Copy)
     {
         const DXGK_ALLOCATIONLIST& src = p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX];
-        if (!DescribeBltSurface(src, b->Src, limit))
+        if (!DescribeBltSurface(src, b->Src, limit, true))
             return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
-        if (src.hDeviceSpecificAllocation == dst.hDeviceSpecificAllocation ||
-            (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
-            (LONGLONG)s.bottom - s.top != (LONGLONG)d.bottom - d.top)
+        if (src.hDeviceSpecificAllocation == dst.hDeviceSpecificAllocation)
             return STATUS_ILLEGAL_INSTRUCTION;
+        // The blitter copies 32-bit pixels. Anything else is drawn as a texture.
+        if (b->Src.Map || (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
+            (LONGLONG)s.bottom - s.top != (LONGLONG)d.bottom - d.top)
+        {
+            b->Copy = INTEL_BLT_STRETCH;
+            b->From = s;
+            b->To = d;
+            if (!IntelStretchValid(*b)) return STATUS_ILLEGAL_INSTRUCTION;
+        }
     }
 
     const UINT first = p->MultipassOffset;
@@ -449,7 +497,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
         out.Top = r.top;
         out.Right = r.right;
         out.Bottom = r.bottom;
-        if (b->Copy)
+        if (b->Copy == INTEL_BLT_STRETCH &&
+            (r.left < d.left || r.top < d.top || r.right > d.right || r.bottom > d.bottom))
+            return STATUS_INVALID_PARAMETER;
+        if (b->Copy == INTEL_BLT_COPY)
         {
             LONGLONG x = (LONGLONG)r.left + s.left - d.left;
             LONGLONG y = (LONGLONG)r.top + s.top - d.top;
@@ -524,14 +575,148 @@ static bool PrepareRenderTarget(INTEL_BLT* b, const DXGK_ALLOCATIONLIST& entry, 
                                entry.PhysicalAddress.LowPart, limit) && IntelSubmissionValid(*b, limit);
 }
 
+// GTT address of a relocation, or zero if the allocation is not placed in Segment 1.
+static ULONG ExecAddress(const DXGK_ALLOCATIONLIST& entry, ULONG offset, ULONG base, ULONG limit)
+{
+    const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)entry.hDeviceSpecificAllocation;
+    if (!a || entry.SegmentId != 1 || entry.PhysicalAddress.HighPart ||
+        entry.PhysicalAddress.LowPart > limit || a->Size > limit - entry.PhysicalAddress.LowPart ||
+        offset >= a->Size)
+        return 0;
+    return base + entry.PhysicalAddress.LowPart + offset;
+}
+
+// General command stream. User memory is read exactly once, into a kernel copy.
+// Only that copy is validated and written to the DMA buffer.
+NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
+{
+    PAGED_CODE();
+    IGFX_EXEC_COMMAND head;
+    __try
+    {
+        RtlCopyMemory(&head, p->pCommand, sizeof(head));
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (head.Magic != IGFX_RENDER_MAGIC || head.Version != IGFX_EXEC_VERSION ||
+        !head.WordCount || head.WordCount > IGFX_EXEC_MAX_WORDS || head.RelocCount > IGFX_EXEC_MAX_RELOCS ||
+        !p->AllocationListSize || p->AllocationListSize > IGFX_EXEC_MAX_BUFFERS)
+        return STATUS_INVALID_PARAMETER;
+    const ULONG wordBytes = head.WordCount * sizeof(UINT32);
+    const ULONG relocBytes = head.RelocCount * sizeof(IGFX_EXEC_RELOC);
+    if (p->CommandLength != sizeof(head) + wordBytes + relocBytes) return STATUS_INVALID_PARAMETER;
+
+    // The stream plus MI_BATCH_BUFFER_END, padded to a QWORD.
+    const ULONG batchBytes = (wordBytes + sizeof(UINT32) + 7) & ~7u;
+    if (!p->pDmaBuffer || p->DmaSize < batchBytes || !p->pDmaBufferPrivateData ||
+        p->DmaBufferPrivateDataSize < sizeof(INTEL_BLT) || !p->pPatchLocationListOut ||
+        p->PatchLocationListOutSize < head.RelocCount)
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+
+    const ULONG bufferBytes = p->AllocationListSize * sizeof(GEN3_EXEC_BUFFER);
+    UCHAR* copy = (UCHAR*)ExAllocatePoolWithTag(PagedPool, batchBytes + relocBytes + bufferBytes, 'xEgI');
+    if (!copy) return STATUS_NO_MEMORY;
+    UINT32* words = (UINT32*)copy;
+    IGFX_EXEC_RELOC* relocs = (IGFX_EXEC_RELOC*)(copy + batchBytes);
+    GEN3_EXEC_BUFFER* buffers = (GEN3_EXEC_BUFFER*)(copy + batchBytes + relocBytes);
+    NTSTATUS status = STATUS_SUCCESS;
+    __try
+    {
+        const UCHAR* source = (const UCHAR*)p->pCommand + sizeof(head);
+        RtlCopyMemory(words, source, wordBytes);
+        RtlCopyMemory(relocs, source + wordBytes, relocBytes);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        status = STATUS_INVALID_PARAMETER;
+    }
+    if (NT_SUCCESS(status))
+    {
+        for (UINT i = 0; i < p->AllocationListSize; ++i)
+        {
+            const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)p->pAllocationList[i].hDeviceSpecificAllocation;
+            buffers[i].Size = a ? a->Size : 0;
+            buffers[i].Writable = p->pAllocationList[i].WriteOperation;
+        }
+        UINT32 bad = 0;
+        GEN3_EXEC_VALIDATOR validator;
+        if (!validator.Run(words, head.WordCount, relocs, head.RelocCount, buffers, p->AllocationListSize, &bad))
+        {
+            static LONG samples = 0;
+            if (InterlockedIncrement(&samples) <= 32)
+                IGFX_LOG_ERR("Rejected stream of %u words at word %u: %08X %08X %08X", head.WordCount, bad,
+                             words[bad], bad + 1 < head.WordCount ? words[bad + 1] : 0,
+                             bad + 2 < head.WordCount ? words[bad + 2] : 0);
+            status = STATUS_INVALID_PARAMETER;
+        }
+    }
+    if (NT_SUCCESS(status))
+    {
+        INTEL_BLT* b = (INTEL_BLT*)p->pDmaBufferPrivateData;
+        RtlZeroMemory(b, sizeof(*b));
+        b->Magic = INTEL_BLT_MAGIC;
+        b->RenderOp = INTEL_RENDER_EXEC;
+        b->Count = head.RelocCount;
+        b->ExecBytes = batchBytes;
+
+        D3DDDI_PATCHLOCATIONLIST* patch = p->pPatchLocationListOut;
+        RtlZeroMemory(patch, head.RelocCount * sizeof(*patch));
+        // VidSch skips Patch when every address given here is still current.
+        b->ExecReady = 1;
+        for (UINT i = 0; i < head.RelocCount; ++i)
+        {
+            const IGFX_EXEC_RELOC& reloc = relocs[i];
+            patch[i].AllocationIndex = reloc.Buffer;
+            patch[i].SlotId = i;
+            patch[i].AllocationOffset = reloc.Offset;
+            patch[i].PatchOffset = reloc.Word * sizeof(UINT32);
+            words[reloc.Word] = ExecAddress(p->pAllocationList[reloc.Buffer], reloc.Offset,
+                                            m_HwDevice.VidMmApertureOffset, m_HwDevice.VidMmApertureSize);
+            if (!words[reloc.Word]) b->ExecReady = 0;
+        }
+        words[head.WordCount] = GEN3_MI_BATCH_BUFFER_END;
+        if (batchBytes > wordBytes + sizeof(UINT32)) words[head.WordCount + 1] = GEN3_MI_NOOP;
+        RtlCopyMemory(p->pDmaBuffer, words, batchBytes);
+
+        p->pPatchLocationListOut = patch + head.RelocCount;
+        p->pDmaBuffer = (UCHAR*)p->pDmaBuffer + batchBytes;
+        p->pDmaBufferPrivateData = b + 1;
+        static LONG samples = 0;
+        if (InterlockedIncrement(&samples) <= 8)
+            IGFX_LOG_INFO("Render v4 words=%u relocs=%u buffers=%u", head.WordCount, head.RelocCount,
+                          p->AllocationListSize);
+    }
+    ExFreePoolWithTag(copy, 'xEgI');
+    return status;
+}
+
 NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_RENDER* p)
 {
     PAGED_CODE();
+    // Every format starts with its magic and version. V1..V3 are the fixed probes below.
+    if (hContext && p && p->pCommand && p->CommandLength > sizeof(IGFX_EXEC_COMMAND) &&
+        !p->MultipassOffset && p->pAllocationList && !p->PatchLocationListInSize &&
+        m_HwDevice.ChipInfo && m_HwDevice.ChipInfo->Generation == INTEL_GEN_3)
+    {
+        ULONG version = 0;
+        __try
+        {
+            version = ((const IGFX_EXEC_COMMAND*)p->pCommand)->Version;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+        if (version == IGFX_EXEC_VERSION) return RenderExec(p);
+    }
     if (!hContext || !p || !p->pCommand ||
         (p->CommandLength != sizeof(IGFX_RENDER_COMMAND) && p->CommandLength != IGFX_BATCH_V2_BYTES &&
          p->CommandLength != sizeof(IGFX_BATCH_COMMAND)) ||
         p->MultipassOffset || !p->pAllocationList || p->AllocationListSize != 2 ||
-        p->PatchLocationListInSize || m_HwDevice.DeviceId != PCI_DEVICE_ID_INTEL_915G)
+        p->PatchLocationListInSize || !m_HwDevice.ChipInfo ||
+        m_HwDevice.ChipInfo->Generation != INTEL_GEN_3)
         return STATUS_INVALID_PARAMETER;
     // Validate a single kernel copy, then retain only that copy in private data.
     IGFX_BATCH_COMMAND cmd = {};
@@ -590,6 +775,123 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
     return STATUS_SUCCESS;
 }
 
+// Receives a GDI command stream. It is written straight to the DMA buffer with the
+// addresses known now, and each address is also listed for Patch.
+struct IGFX_GDI_SINK
+{
+    const DXGKARG_RENDER* Args;
+    ULONG Base, Limit;       // Aperture segment in the GTT
+    ULONG* Dma;
+    ULONG MaxWords, Count;
+    D3DDDI_PATCHLOCATIONLIST* Patches;
+    ULONG MaxPatches, PatchCount;
+    ULONG Ready;
+
+    ULONG Words() const { return MaxWords - Count; }
+    ULONG Relocs() const { return MaxPatches - PatchCount; }
+    void Word(ULONG value) { Dma[Count++] = value; }
+
+    void Address(UINT index, ULONG offset, bool)
+    {
+        D3DDDI_PATCHLOCATIONLIST& p = Patches[PatchCount];
+        RtlZeroMemory(&p, sizeof(p));
+        p.AllocationIndex = index;
+        p.SlotId = PatchCount++;
+        p.AllocationOffset = offset;
+        p.PatchOffset = Count * sizeof(ULONG);
+        const ULONG address = ExecAddress(Args->pAllocationList[index], offset, Base, Limit);
+        if (!address) Ready = 0;
+        Word(address);
+    }
+
+    bool Surface(UINT index, GEN3_GDI_SURFACE& s) const
+    {
+        if (index >= Args->AllocationListSize) return false;
+        const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)Args->pAllocationList[index].hDeviceSpecificAllocation;
+        if (!a) return false;
+        s.Width = a->Width;
+        s.Height = a->Height;
+        s.Pitch = a->Pitch;
+        s.Size = a->Size;
+        s.BitsPerPixel = a->BitsPerPixel;
+        s.Identity = (ULONG)(ULONG_PTR)a;
+        s.CallerPitch = a->GdiType == D3DKMDT_GDISURFACE_STAGING_CPUVISIBLE ||
+                        a->GdiType == D3DKMDT_GDISURFACE_EXISTINGSYSMEM;
+        return true;
+    }
+};
+
+// GDI drawing from the canonical display driver, a kernel component. The command
+// buffer is an array of variable-size operations. MultipassOffset holds the DWORD
+// offset of the current operation above its next subrectangle.
+NTSTATUS BASIC_DISPLAY_DRIVER::RenderKm(_Inout_ DXGKARG_RENDER* p)
+{
+    PAGED_CODE();
+    if (!p || !p->pCommand || !p->pAllocationList || !m_HwDevice.ChipInfo ||
+        m_HwDevice.ChipInfo->Generation != INTEL_GEN_3)
+        return STATUS_INVALID_PARAMETER;
+    if (!p->pDmaBuffer || p->DmaSize < 4 * sizeof(ULONG) || !p->pDmaBufferPrivateData ||
+        p->DmaBufferPrivateDataSize < sizeof(INTEL_BLT) || !p->pPatchLocationListOut)
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+
+    // Leave room for the batch end and its padding.
+    IGFX_GDI_SINK sink = { p, m_HwDevice.VidMmApertureOffset, m_HwDevice.VidMmApertureSize,
+                           (ULONG*)p->pDmaBuffer, min(p->DmaSize / 4, IGFX_EXEC_MAX_WORDS) - 2, 0,
+                           p->pPatchLocationListOut, min(p->PatchLocationListOutSize, IGFX_EXEC_MAX_RELOCS), 0, 1 };
+    GEN3_GDI_WRITER<IGFX_GDI_SINK> writer(sink);
+    ULONG at = (p->MultipassOffset >> 16) * sizeof(ULONG), rect = p->MultipassOffset & 0xffff;
+    const ULONG header = FIELD_OFFSET(DXGK_RENDERKM_COMMAND, Command);
+    bool full = false;
+    while (at < p->CommandLength)
+    {
+        const DXGK_RENDERKM_COMMAND* c = (const DXGK_RENDERKM_COMMAND*)((const UCHAR*)p->pCommand + at);
+        if (p->CommandLength - at < header || c->CommandSize < header || (c->CommandSize & 3) ||
+            c->CommandSize > p->CommandLength - at)
+        {
+            IGFX_LOG_ERR("RenderKm: bad command at %lu of %u", at, p->CommandLength);
+            return STATUS_INVALID_PARAMETER;
+        }
+        const GEN3_GDI_RESULT result = writer.Command(*c, rect);
+        if (result == GEN3_GDI_FULL)
+        {
+            if (rect > 0xffff || at / sizeof(ULONG) > 0xffff) return STATUS_INVALID_PARAMETER;
+            full = true;
+            break;
+        }
+        if (result == GEN3_GDI_BAD)
+        {
+            static LONG samples = 0;
+            const ULONG* w = (const ULONG*)&c->Command;
+            if (InterlockedIncrement(&samples) <= 32)
+                IGFX_LOG_ERR("RenderKm: skipped op %u: %x %x %x %x  %x %x %x %x  %x %x %x", c->OpCode,
+                             w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10]);
+        }
+        at += c->CommandSize;
+        rect = 0;
+    }
+    if (full && !sink.Count) return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+
+    sink.Word(GEN3_MI_BATCH_BUFFER_END);
+    if (sink.Count & 1) sink.Word(GEN3_MI_NOOP);
+    INTEL_BLT* b = (INTEL_BLT*)p->pDmaBufferPrivateData;
+    RtlZeroMemory(b, sizeof(*b));
+    b->Magic = INTEL_BLT_MAGIC;
+    b->RenderOp = INTEL_RENDER_EXEC;
+    b->Count = sink.PatchCount;
+    b->ExecBytes = sink.Count * sizeof(ULONG);
+    b->ExecReady = sink.Ready;
+    p->pPatchLocationListOut += sink.PatchCount;
+    p->pDmaBuffer = sink.Dma + sink.Count;
+    p->pDmaBufferPrivateData = b + 1;
+    static LONG samples = 0;
+    if (InterlockedIncrement(&samples) <= 8)
+        IGFX_LOG_INFO("RenderKm %u bytes -> %lu words, %lu relocs, full=%u", p->CommandLength, sink.Count,
+                      sink.PatchCount, full);
+    if (!full) return STATUS_SUCCESS;
+    p->MultipassOffset = (at / sizeof(ULONG)) << 16 | rect;
+    return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+}
+
 NTSTATUS BASIC_DISPLAY_DRIVER::Escape(_In_ CONST DXGKARG_ESCAPE* pEscape)
 {
     PAGED_CODE();
@@ -629,10 +931,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFF
             if (s_MapLogCount < 5)
             {
                 s_MapLogCount++;
-                IGFX_LOG_INFO("BuildPagingBuffer(MAP_APERTURE #%lu): SegPage=%Iu Pages=%Iu",
+                IGFX_LOG_INFO("BuildPagingBuffer(MAP_APERTURE #%lu): SegPage=%Iu Pages=%Iu Coherent=%u",
                               s_MapLogCount,
                               pBuildPagingBuffer->MapApertureSegment.OffsetInPages,
-                              pBuildPagingBuffer->MapApertureSegment.NumberOfPages);
+                              pBuildPagingBuffer->MapApertureSegment.NumberOfPages,
+                              pBuildPagingBuffer->MapApertureSegment.Flags.CacheCoherent);
             }
             const auto& range = pBuildPagingBuffer->MapApertureSegment;
             const ULONG pages = m_HwDevice.VidMmApertureSize >> PAGE_SHIFT;
@@ -644,7 +947,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFF
                                       ByteOffset,
                                       pBuildPagingBuffer->MapApertureSegment.pMdl,
                                       (ULONG)pBuildPagingBuffer->MapApertureSegment.MdlOffset,
-                                      (ULONG)pBuildPagingBuffer->MapApertureSegment.NumberOfPages);
+                                      (ULONG)pBuildPagingBuffer->MapApertureSegment.NumberOfPages,
+                                      pBuildPagingBuffer->MapApertureSegment.Flags.CacheCoherent != 0);
         }
 
         case DXGK_OPERATION_UNMAP_APERTURE_SEGMENT:
@@ -698,6 +1002,35 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* p)
     UINT end = p->DmaBufferSubmissionEndOffset;
     bool validRange = p->pDmaBuffer && start <= end && end <= p->DmaBufferSize &&
                       end - start == sizeof(IGFX_DMA_OFFSETS) && p->pAllocationList;
+    if (b && b->RenderOp == INTEL_RENDER_EXEC)
+    {
+        // A failure leaves ExecReady clear, and SubmitCommand then stops the queue.
+        b->ExecReady = 0;
+        const UINT first = p->PatchLocationListSubmissionStart;
+        const UINT length = p->PatchLocationListSubmissionLength;
+        if (!p->pDmaBuffer || start > end || end > p->DmaBufferSize || end - start != b->ExecBytes ||
+            !p->pAllocationList || length != b->Count || first > p->PatchLocationListSize ||
+            length > p->PatchLocationListSize - first || (length && !p->pPatchLocationList))
+        {
+            IGFX_LOG_ERR("Invalid stream patch range for fence %u", p->SubmissionFenceId);
+            return STATUS_SUCCESS;
+        }
+        for (UINT i = 0; i < length; ++i)
+        {
+            const D3DDDI_PATCHLOCATIONLIST& loc = p->pPatchLocationList[first + i];
+            const ULONG address = loc.AllocationIndex < p->AllocationListSize ?
+                ExecAddress(p->pAllocationList[loc.AllocationIndex], loc.AllocationOffset,
+                            m_HwDevice.VidMmApertureOffset, m_HwDevice.VidMmApertureSize) : 0;
+            if (!address || (loc.PatchOffset & 3) || loc.PatchOffset >= b->ExecBytes - sizeof(ULONG))
+            {
+                IGFX_LOG_ERR("Invalid stream relocation %u for fence %u", i, p->SubmissionFenceId);
+                return STATUS_SUCCESS;
+            }
+            *(volatile ULONG*)((UCHAR*)p->pDmaBuffer + start + loc.PatchOffset) = address;
+        }
+        b->ExecReady = 1;
+        return STATUS_SUCCESS;
+    }
     if (b && b->RenderOp)
     {
         // Render already validated the allocation. Only the placement can change.
@@ -754,15 +1087,33 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
     if (!p->Flags.Paging && !p->Flags.NullRendering && !p->Flags.Flip &&
         p->DmaBufferSubmissionEndOffset != p->DmaBufferSubmissionStartOffset)
     {
-        b = SubmissionRecord(p);
-        if (!b || !IntelSubmissionValid(*b, m_HwDevice.VidMmApertureSize) ||
+        INTEL_BLT* record = SubmissionRecord(p);
+        b = record;
+        const bool exec = b && b->Magic == INTEL_BLT_MAGIC && b->RenderOp == INTEL_RENDER_EXEC;
+        bool valid;
+        if (exec)
+        {
+            const ULONG start = p->DmaBufferSubmissionStartOffset, end = p->DmaBufferSubmissionEndOffset;
+            const ULONG low = p->DmaBufferPhysicalAddress.LowPart;
+            valid = b->ExecReady && start < end && end <= p->DmaBufferSize && end - start == b->ExecBytes &&
+                    p->DmaBufferSegmentId == 1 && !p->DmaBufferPhysicalAddress.HighPart &&
+                    low <= m_HwDevice.VidMmApertureSize && end <= m_HwDevice.VidMmApertureSize - low &&
+                    !((low + start) & 7);
+            record->ExecAddress = m_HwDevice.VidMmApertureOffset + low + start;
+        }
+        else valid = !(!b || !IntelSubmissionValid(*b, m_HwDevice.VidMmApertureSize) ||
             p->DmaBufferSubmissionEndOffset < p->DmaBufferSubmissionStartOffset ||
             p->DmaBufferSubmissionEndOffset > p->DmaBufferSize ||
-            p->DmaBufferSubmissionEndOffset - p->DmaBufferSubmissionStartOffset != sizeof(IGFX_DMA_OFFSETS))
+            p->DmaBufferSubmissionEndOffset - p->DmaBufferSubmissionStartOffset != sizeof(IGFX_DMA_OFFSETS));
+        if (!valid)
         {
             IGFX_LOG_ERR("Invalid submission fence=%u private=%u..%u",
                          p->SubmissionFenceId, p->DmaBufferPrivateDataSubmissionStartOffset,
                          p->DmaBufferPrivateDataSubmissionEndOffset);
+            IGFX_LOG_ERR("  op=%lu ready=%lu bytes=%lu dma=%u..%u of %u at %u:%x flags=%x",
+                         b ? b->RenderOp : 0, b ? b->ExecReady : 0, b ? b->ExecBytes : 0,
+                         p->DmaBufferSubmissionStartOffset, p->DmaBufferSubmissionEndOffset, p->DmaBufferSize,
+                         p->DmaBufferSegmentId, p->DmaBufferPhysicalAddress.LowPart, p->Flags.Value);
             KIRQL irql;
             KeAcquireSpinLock(&m_HwDevice.RingLock, &irql);
             m_HwDevice.SubmissionStopped = TRUE;
@@ -771,7 +1122,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
         }
         static ULONG logged = 0;
         static ULONG renderSamples = 0;
-        if (b->RenderOp && renderSamples++ < 24)
+        if (exec)
+        {
+            static ULONG execSamples = 0;
+            if (execSamples++ < 8)
+                IGFX_LOG_INFO("PRB0 stream GTT=%x bytes=%lu fence=%u", b->ExecAddress, b->ExecBytes,
+                              p->SubmissionFenceId);
+        }
+        else if (b->RenderOp && renderSamples++ < 24)
             IGFX_LOG_INFO("PRB0 Render op=%lu GTT=%x fence=%u", b->RenderOp,
                           m_HwDevice.VidMmApertureOffset + b->Dst.Offset, p->SubmissionFenceId);
         else if (!b->RenderOp && logged++ < 8)
@@ -789,7 +1147,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
 
 NTSTATUS BASIC_DISPLAY_DRIVER::PreemptCommand(_In_ CONST DXGKARG_PREEMPTCOMMAND* pPreemptCommand)
 {
-    UNREFERENCED_PARAMETER(pPreemptCommand);
+    if (!pPreemptCommand) return STATUS_INVALID_PARAMETER;
+    static ULONG logged = 0;
+    if (logged++ < 4) IGFX_LOG_INFO("Preempt request %u", pPreemptCommand->PreemptionFenceId);
+    // Like SubmitCommand, leave a stalled queue to the watchdog.
+    NTSTATUS status = IntelHwPreempt(&m_HwDevice, pPreemptCommand->PreemptionFenceId);
+    if (!NT_SUCCESS(status))
+        IGFX_LOG_ERR("Preemption %u not queued status=%x", pPreemptCommand->PreemptionFenceId, status);
     return STATUS_SUCCESS;
 }
 
@@ -877,6 +1241,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ControlInterrupt(_In_ CONST DXGK_INTERRUPT_TYPE I
     if (InterruptType == DXGK_INTERRUPT_CRTC_VSYNC)
     {
         m_VSyncEnabled = EnableInterrupt;
+        IntelHwEnableVSync(&m_HwDevice, EnableInterrupt);
     }
     return STATUS_SUCCESS;
 }

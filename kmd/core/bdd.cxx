@@ -73,9 +73,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
         return Status;
     }
 
-    // Ignore return value, since it's not the end of the world if we failed to write these values to the registry
-    RegisterHWInfo();
-
     // Initialize generation-agnostic Intel hardware backend (maps MMIO/GTT, logs initial state)
     Status = IntelHwInitialize(&m_HwDevice, &m_DxgkInterface, &m_DeviceInfo);
     if (!NT_SUCCESS(Status))
@@ -83,7 +80,16 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
         return Status;
     }
 
+    // Ignore return value, since it's not the end of the world if we failed to write these values to the registry
+    RegisterHWInfo();
+
     IntelHwDumpState(&m_HwDevice);
+
+    // Read before choosing the initial mode. Missing EDID keeps the fallback table.
+    if (!m_Flags.EDID_Attempted)
+    {
+        GetEdid(0);
+    }
 
     // Initialize initial DispInfo from our preferred fallback mode + VidMm aperture window.
     // In Full WDDM 1.1 mode, VidMm allocates primary surfaces in Segment 1 (GTT Aperture)
@@ -201,7 +207,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildRelations(_Out_writes_bytes_(ChildRelat
     {
         pChildRelations[ChildIndex].ChildDeviceType = TypeVideoOutput;
         pChildRelations[ChildIndex].ChildCapabilities.HpdAwareness = HpdAwarenessInterruptible;
-        pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = D3DKMDT_VOT_HD15;
+        pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.InterfaceTechnology =
+            m_HwDevice.SdvoPort ? D3DKMDT_VOT_DVI : D3DKMDT_VOT_HD15;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
         // TODO: Replace 0 with the actual ACPI ID of the child device, if available
@@ -209,7 +216,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildRelations(_Out_writes_bytes_(ChildRelat
         pChildRelations[ChildIndex].ChildUid = ChildIndex;
     }
 
-    IGFX_LOG_INFO("QueryChildRelations OK: Count=%lu (HD15 CRT)", ChildRelationsCount);
+    IGFX_LOG_INFO("QueryChildRelations OK: Count=%lu (%s)", ChildRelationsCount, m_HwDevice.SdvoPort ? "DVI" : "VGA");
     return STATUS_SUCCESS;
 }
 
@@ -304,7 +311,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             RtlZeroMemory(pDriverCaps, sizeof(DXGK_DRIVERCAPS));
 
             pDriverCaps->HighestAcceptableAddress.QuadPart = 0xFFFFFFFFULL;
-            pDriverCaps->MaxAllocationListSlotId = 64;
+            pDriverCaps->MaxAllocationListSlotId = IGFX_EXEC_MAX_RELOCS;
             pDriverCaps->ApertureSegmentCommitLimit = m_HwDevice.VidMmApertureSize;
             pDriverCaps->MaxPointerWidth = 0;
             pDriverCaps->MaxPointerHeight = 0;
@@ -315,6 +322,18 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->GammaRampCaps.Value = 0;
             pDriverCaps->PresentationCaps.NoScreenToScreenBlt = 1;
             pDriverCaps->PresentationCaps.NoOverlapScreenBlt = 1;
+            // GDI hardware acceleration, which is what makes this a WDDM 1.1 driver.
+            // The 3D pipeline cannot sample the surface it draws to. The blitter can.
+            pDriverCaps->PresentationCaps.SupportKernelModeCommandBuffer = 1;
+            pDriverCaps->PresentationCaps.SupportAllBltRops = 1;
+            pDriverCaps->PresentationCaps.NoSameBitmapAlphaBlend = 1;
+            pDriverCaps->PresentationCaps.NoSameBitmapStretchBlt = 1;
+            pDriverCaps->PresentationCaps.NoSameBitmapTransparentBlt = 1;
+            pDriverCaps->PresentationCaps.NoSameBitmapOverlappedAlphaBlend = 1;
+            pDriverCaps->PresentationCaps.NoSameBitmapOverlappedStretchBlt = 1;
+            pDriverCaps->PresentationCaps.AlignmentShift = 6;        // 64-byte pitches
+            pDriverCaps->PresentationCaps.MaxTextureWidthShift = 0;  // 2048 texels
+            pDriverCaps->PresentationCaps.MaxTextureHeightShift = 0;
             pDriverCaps->MaxQueuedFlipOnVSync = 1;
             pDriverCaps->FlipCaps.FlipOnVSyncMmIo = 1;
             pDriverCaps->FlipCaps.FlipImmediateMmIo = 1;
@@ -322,7 +341,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->MemoryManagementCaps.OutOfOrderLock = 0;
             pDriverCaps->MemoryManagementCaps.DedicatedPagingEngine = 0;
             pDriverCaps->MemoryManagementCaps.PagingEngineCanSwizzle = 0;
-            pDriverCaps->MemoryManagementCaps.SectionBackedPrimary = 0;
             pDriverCaps->MemoryManagementCaps.PagingNode = 0;
             pDriverCaps->GpuEngineTopology.NbAsymetricProcessingNodes = 1;
             pDriverCaps->WDDMVersion = DXGKDDI_WDDMv1;
@@ -366,6 +384,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pOut->pSegmentDescriptor[0].Flags.Value = 0;
             pOut->pSegmentDescriptor[0].Flags.Aperture = 1;
             pOut->pSegmentDescriptor[0].Flags.CpuVisible = 1;
+            pOut->pSegmentDescriptor[0].Flags.CacheCoherent = 1; // Page by page, see MAP_APERTURE_SEGMENT
 
             pOut->NbSegment = 1;
             pOut->PagingBufferSegmentId = 1;
@@ -653,6 +672,20 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetEdid(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId)
 
     m_Flags.EDID_Attempted = TRUE;
 
+    Status = IntelHwReadEdid(&m_HwDevice, m_EDIDs[TargetId]);
+    if (NT_SUCCESS(Status))
+    {
+        m_Flags.EDID_Retrieved = TRUE;
+        m_Flags.EDID_ValidHeader = IsEdidHeaderValid(m_EDIDs[TargetId]);
+        m_Flags.EDID_ValidChecksum = IsEdidChecksumValid(m_EDIDs[TargetId]);
+    }
+    IGFX_LOG_INFO("EDID status=0x%08X header=%u checksum=%u", Status,
+                  m_Flags.EDID_ValidHeader, m_Flags.EDID_ValidChecksum);
+    if (m_Flags.EDID_ValidHeader && m_Flags.EDID_ValidChecksum)
+    {
+        IntelHwAdoptEdidMode(m_EDIDs[TargetId]);
+    }
+
     return Status;
 }
 
@@ -756,11 +789,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RegisterHWInfo()
 
     NTSTATUS Status;
 
-    // TODO: Replace these strings with proper information
-    PCSTR StrHWInfoChipType = "Replace with the chip name";
-    PCSTR StrHWInfoDacType = "Replace with the DAC name or identifier (ID)";
-    PCSTR StrHWInfoAdapterString = "Replace with the name of the adapter";
-    PCSTR StrHWInfoBiosString = "Replace with information about the BIOS";
+    // Shown by dxdiag and the display control panel.
+    PCSTR StrHWInfoChipType = m_HwDevice.ChipInfo->Name;
+    PCSTR StrHWInfoDacType = "Internal";
+    PCSTR StrHWInfoAdapterString = m_HwDevice.ChipInfo->Name;
+    PCSTR StrHWInfoBiosString = "Intel Video BIOS";
 
     HANDLE DevInstRegKeyHandle;
     Status = IoOpenDeviceRegistryKey(m_pPhysicalDevice, PLUGPLAY_REGKEY_DRIVER, KEY_SET_VALUE, &DevInstRegKeyHandle);
@@ -797,7 +830,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RegisterHWInfo()
     // MemorySize is a ULONG, unlike the others which are all strings
     UNICODE_STRING ValueNameMemorySize;
     RtlInitUnicodeString(&ValueNameMemorySize, L"HardwareInformation.MemorySize");
-    DWORD MemorySize = 0; // BDD has no access to video memory
+    DWORD MemorySize = m_HwDevice.VidMmApertureSize;
     Status = ZwSetValueKey(DevInstRegKeyHandle,
                            &ValueNameMemorySize,
                            0,
@@ -848,6 +881,15 @@ VOID BASIC_DISPLAY_DRIVER::DpcRoutine(VOID)
                       IntelRead32(&m_HwDevice, INTEL_REG_PRB0_TAIL));
     }
 
+#if DBG
+    static ULONG s_LateFlips = 0;
+    if (m_HwDevice.LateFlips >= s_LateFlips + (s_LateFlips ? 100 : 1))
+    {
+        s_LateFlips = m_HwDevice.LateFlips;
+        IGFX_LOG_INFO("%lu flips came between a vertical blank and its interrupt", s_LateFlips);
+    }
+#endif
+
     m_DxgkInterface.DxgkCbNotifyDpc((HANDLE)m_DxgkInterface.DeviceHandle);
 }
 
@@ -856,21 +898,48 @@ BOOLEAN BASIC_DISPLAY_DRIVER::InterruptRoutine(_In_  ULONG MessageNumber)
     UNREFERENCED_PARAMETER(MessageNumber);
 
     ULONG CompletedFence = 0;
-    if (!IntelHwHandleInterrupt(&m_HwDevice, &CompletedFence))
+    ULONG Events = 0;
+    if (!IntelHwHandleInterrupt(&m_HwDevice, &Events, &CompletedFence))
     {
         return FALSE;
     }
 
-    m_LastCompletedFence = CompletedFence;
-
     DXGKARGCB_NOTIFY_INTERRUPT_DATA NotifyData;
-    RtlZeroMemory(&NotifyData, sizeof(NotifyData));
-    NotifyData.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
-    NotifyData.DmaCompleted.SubmissionFenceId = CompletedFence;
-    NotifyData.DmaCompleted.NodeOrdinal = 0;
+    if (Events & INTEL_HW_EVENT_FENCE)
+    {
+        m_LastCompletedFence = CompletedFence;
+        RtlZeroMemory(&NotifyData, sizeof(NotifyData));
+        NotifyData.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
+        NotifyData.DmaCompleted.SubmissionFenceId = CompletedFence;
+        NotifyData.DmaCompleted.NodeOrdinal = 0;
+        m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &NotifyData);
+    }
 
-    m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &NotifyData);
-    m_DxgkInterface.DxgkCbQueueDpc(m_DxgkInterface.DeviceHandle);
+    // Completions come first. VidSch resubmits anything after LastCompletedFenceId.
+    if (Events & INTEL_HW_EVENT_PREEMPT)
+    {
+        RtlZeroMemory(&NotifyData, sizeof(NotifyData));
+        NotifyData.InterruptType = DXGK_INTERRUPT_DMA_PREEMPTED;
+        NotifyData.DmaPreempted.PreemptionFenceId = m_HwDevice.ReportedPreempt;
+        NotifyData.DmaPreempted.LastCompletedFenceId = CompletedFence;
+        m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &NotifyData);
+    }
+
+    if (Events & INTEL_HW_EVENT_VSYNC)
+    {
+        // The address tells dxgkrnl which queued flip has reached the screen.
+        RtlZeroMemory(&NotifyData, sizeof(NotifyData));
+        NotifyData.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+        NotifyData.CrtcVsync.VidPnTargetId = 0;
+        NotifyData.CrtcVsync.PhysicalAddress.QuadPart = m_HwDevice.ShownOffset - m_HwDevice.VidMmApertureOffset;
+        NotifyData.CrtcVsync.PhysicalAdapterMask = 1;
+        m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &NotifyData);
+    }
+
+    if (Events)
+    {
+        m_DxgkInterface.DxgkCbQueueDpc(m_DxgkInterface.DeviceHandle);
+    }
 
     return TRUE;
 }

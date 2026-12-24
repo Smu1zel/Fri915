@@ -64,6 +64,7 @@ DriverEntry(
     InitialData.DxgkDdiDestroyContext               = BddDdiDestroyContext;
     InitialData.DxgkDdiPresent                      = BddDdiPresent;
     InitialData.DxgkDdiRender                       = BddDdiRender;
+    InitialData.DxgkDdiRenderKm                     = BddDdiRenderKm;
     InitialData.DxgkDdiPatch                        = BddDdiPatch;
     InitialData.DxgkDdiSubmitCommand                = BddDdiSubmitCommand;
     InitialData.DxgkDdiPreemptCommand               = BddDdiPreemptCommand;
@@ -615,6 +616,13 @@ NTSTATUS APIENTRY BddDdiRender(_In_ CONST HANDLE hContext, _Inout_ DXGKARG_RENDE
     PAGED_CODE();
     IGFX_CONTEXT* Ctx = reinterpret_cast<IGFX_CONTEXT*>(hContext);
     return ((Ctx != NULL) && (Ctx->Device != NULL)) ? Ctx->Device->Adapter->Render(hContext, pRender) : STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS APIENTRY BddDdiRenderKm(_In_ CONST HANDLE hContext, _Inout_ DXGKARG_RENDER* pRender)
+{
+    PAGED_CODE();
+    IGFX_CONTEXT* Ctx = reinterpret_cast<IGFX_CONTEXT*>(hContext);
+    return ((Ctx != NULL) && (Ctx->Device != NULL)) ? Ctx->Device->Adapter->RenderKm(pRender) : STATUS_INVALID_PARAMETER;
 }
 
 NTSTATUS APIENTRY BddDdiEscape(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_ESCAPE* pEscape)

@@ -82,12 +82,21 @@ Environment:
 #define INTEL_REG_VSYNC_B           0x61014
 #define INTEL_REG_PIPEBSRC          0x6101C
 
+// GPIO pair wired to the VGA DDC (EDID) bus
+#define INTEL_REG_GPIOA             0x05010
+// GPIO pair wired to the SDVO encoder control bus
+#define INTEL_REG_GPIOE             0x05020
+#define INTEL_REG_GMBUS0            0x05100
+
 // Common Analog CRT / VGA Display Port Control
 #define INTEL_REG_ADPA              0x61100
+#define INTEL_REG_SDVOB             0x61140
+#define INTEL_REG_SDVOC             0x61160
 
 // Common Pipe Configuration & Scanline Registers
 #define INTEL_REG_PIPEADSL          0x70000
 #define INTEL_REG_PIPEACONF         0x70008
+#define INTEL_REG_PIPEASTAT         0x70024
 #define INTEL_REG_PIPEBDSL          0x71000
 #define INTEL_REG_PIPEBCONF         0x71008
 
@@ -95,6 +104,8 @@ Environment:
 #define INTEL_REG_DSPACNTR          0x70180
 #define INTEL_REG_DSPABASE          0x70184
 #define INTEL_REG_DSPASTRIDE        0x70188
+#define INTEL_REG_DSPAPOS           0x7018C
+#define INTEL_REG_DSPASIZE          0x70190
 #define INTEL_REG_DSPBCNTR          0x71180
 #define INTEL_REG_DSPBBASE          0x71184
 #define INTEL_REG_DSPBSTRIDE        0x71188
