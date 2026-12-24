@@ -63,10 +63,15 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] `gdi-check [off]` compares 106 results on the screen with software GDI, with Aero on and off. `gdi-test` checks the streams on the build PC.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - With Aero off, Windows draws clipped ClearType text twice under its software mouse pointer. The WDDM 1.0 driver shows the same.
-  - [ ] Hardware mouse pointer.
-  - The version is fixed at 8.14.1.1 in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed at 8.14.1.2 in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
+- [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
+  - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
+  - The hardware can XOR the screen with black or white only. Masked pointers with another XOR color get a plain inversion for bright colors. If the driver refuses the shape or does not offer the type, Windows shows the pointer in black and white, which is worse.
+  - [x] Clipped ClearType text is no longer drawn twice under the pointer with Aero off. `gdi-check` keeps the pointer over its text to test this.
+  - [x] `pointer-check show N S` puts a pointer next to the same image drawn by GDI, for a photo or PiKVM: screen captures leave the pointer out. `pointer-check stress` moves it, changes shapes and switches modes (3 us per move, 38 us per shape).
+  - [ ] 915 and 945 read the image through its physical address instead of the GTT. The code is there but has not run on such a chip (SX280).
+  - [ ] The pointer is switched off before a bug check. Not tested.
 
 ### Milestone 3: OpenGL 2.1 via Mesa 25.1 `i915g` (Path A)
 - [x] **3.1 Build Mesa 25.1 for Windows x86** — build `i915g` with `libgl-gdi` (WGL).
