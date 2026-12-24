@@ -663,8 +663,14 @@ int main(int argc, char **argv)
    RegisterClassA(&wc);
    RECT r = {0, 0, SIDE, SIDE};
    AdjustWindowRect(&r, WS_CAPTION, FALSE);
-   window = CreateWindowExA(WS_EX_TOPMOST, "d3d9-check", "d3d9-check", WS_CAPTION | WS_VISIBLE, 60, 60,
+   window = CreateWindowExA(WS_EX_TOPMOST, "d3d9-check", "d3d9-check", WS_CAPTION, 60, 60,
                             r.right - r.left, r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
+   /* Aero fades new windows in, which changes the colors that the present checks read. */
+   HRESULT (WINAPI *set_attribute)(HWND, DWORD, const void *, DWORD) =
+      (void *)GetProcAddress(LoadLibraryA("dwmapi.dll"), "DwmSetWindowAttribute");
+   const BOOL no_transitions = TRUE;
+   if (set_attribute) set_attribute(window, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &no_transitions, sizeof(no_transitions));
+   ShowWindow(window, SW_SHOW);
    pump();
    begin("create device");
    if (SUCCEEDED(open_device())) {

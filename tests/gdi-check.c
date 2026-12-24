@@ -266,8 +266,8 @@ int main(int argc, char** argv)
     window = CreateWindowExA(WS_EX_TOPMOST, "STATIC", "gdi-check", WS_POPUP | WS_VISIBLE, 200, 80, W, H, 0, 0, 0, 0);
     while (PeekMessage(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&m);
     Sleep(600);
-    // With Aero off, Windows draws clipped ClearType text twice under its software pointer.
-    SetCursorPos(1000, 640);
+    // Over the text on purpose: under a software pointer Windows draws clipped ClearType twice.
+    SetCursorPos(300, 120);
     win = GetDC(window);
     mem = bitmap(W, H, &memBits);
     read = bitmap(W, H, &readBits);
