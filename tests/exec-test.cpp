@@ -69,6 +69,17 @@ int main()
     assert(s.ok());
     s.w.back() = 204;
     assert(!s.ok());
+    // Whichever place in the list holds the largest index, it must be found.
+    for (UINT32 count = 1; count <= 9; ++count)
+        for (UINT32 at = 0; at < count; ++at)
+            for (UINT32 index : {203u, 204u})
+            {
+                s = base;
+                s.emit({0x7f820000 | count});
+                for (UINT32 i = 0; i < count; i += 2)
+                    s.emit({(i == at ? index : 0) | (i + 1 == at ? index : 0) << 16});
+                assert(s.ok() == (index == 203));
+            }
     s = base;
     s.emit({0x7f800003, 201});
     assert(s.ok());

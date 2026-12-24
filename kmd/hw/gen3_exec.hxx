@@ -260,11 +260,15 @@ private:
         UINT32 last = 0;
         if (h & (1u << 17))
         {
-            for (UINT32 i = 0; i < count; ++i)
+            // Games send several hundred thousand of these per frame.
+            const UINT32* pair = w + d;
+            for (UINT32 i = count / 2; i; --i, ++pair)
             {
-                const UINT32 index = (w[d + i / 2] >> ((i & 1) * 16)) & 0xffff;
-                if (index > last) last = index;
+                const UINT32 low = *pair & 0xffff, high = *pair >> 16;
+                if (low > last) last = low;
+                if (high > last) last = high;
             }
+            if ((count & 1) && (*pair & 0xffff) > last) last = *pair & 0xffff;
         }
         else
         {

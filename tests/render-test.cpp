@@ -4,6 +4,8 @@
 #include <cstring>
 typedef unsigned long ULONG;
 typedef unsigned int UINT32;
+typedef long LONG;
+struct RECT { LONG left, top, right, bottom; };
 #include "../kmd/hw/intel_render.hxx"
 #include "../kmd/hw/gen3_smoke.hxx"
 
