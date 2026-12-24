@@ -253,6 +253,144 @@ static void single_level(void)
     IDirect3DPixelShader9_Release(ps);
 }
 
+/* A shader that reads all 16 samplers, each with a texture of its own colour */
+static void all_samplers(void)
+{
+#define DCL_SN(n) OP(31u, 2u), 0x90000000u, DST(S, n, XYZW)
+/* Two groups of eight: a texture read into a used register starts a new phase. */
+#define TEX_S(r, n) OP(66u, 3u), DST(R, r, XYZW), SRC(T, 0, SAME), SRC(S, n, SAME)
+#define ADD_S(r, n) MAD(DST(R, 0, XYZW), SRC(R, r, SAME), SRC(C, n, SAME), SRC(R, 0, SAME))
+#define GROUP(n) TEX_S(1, n), TEX_S(2, n + 1), TEX_S(3, n + 2), TEX_S(4, n + 3), \
+                 TEX_S(5, n + 4), TEX_S(6, n + 5), TEX_S(7, n + 6), TEX_S(8, n + 7), \
+                 ADD_S(1, n), ADD_S(2, n + 1), ADD_S(3, n + 2), ADD_S(4, n + 3), \
+                 ADD_S(5, n + 4), ADD_S(6, n + 5), ADD_S(7, n + 6), ADD_S(8, n + 7)
+    static const DWORD code[] = {
+        0xffff0200, DCL_T(0), DCL_SN(0), DCL_SN(1), DCL_SN(2), DCL_SN(3), DCL_SN(4), DCL_SN(5), DCL_SN(6), DCL_SN(7),
+        DCL_SN(8), DCL_SN(9), DCL_SN(10), DCL_SN(11), DCL_SN(12), DCL_SN(13), DCL_SN(14), DCL_SN(15),
+        MOV(DST(R, 0, XYZW), SRC(C, 16, SAME)),
+        GROUP(0), GROUP(8),
+        MOV(DST(OC, 0, XYZW), SRC(R, 0, SAME)), END};
+    struct { float x, y, z, w, t[5][4]; } q[4] = {{0}};
+    IDirect3DTexture9 *tex[16] = {0};
+    IDirect3DPixelShader9 *ps = NULL;
+    D3DLOCKED_RECT lr;
+    what = "16 samplers";
+    IDirect3DDevice9_CreatePixelShader(dev, code, &ps);
+    check(ps != NULL, "create");
+    if (!ps) return;
+    for (int i = 0; i < 16; ++i)
+    {
+        IDirect3DDevice9_CreateTexture(dev, 1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex[i], NULL);
+        IDirect3DTexture9_LockRect(tex[i], 0, &lr, NULL, 0);
+        *(DWORD *)lr.pBits = 0xff000000 | (i * 16 + 8) << 16 | (255 - i * 9) << 8 | (i * 57 & 255);
+        IDirect3DTexture9_UnlockRect(tex[i], 0);
+        IDirect3DDevice9_SetTexture(dev, i, (IDirect3DBaseTexture9 *)tex[i]);
+    }
+    for (int i = 0; i < 4; ++i)
+    {
+        q[i].x = (i & 1 ? SIDE : 0) - 0.5f; q[i].y = (i & 2 ? SIDE : 0) - 0.5f; q[i].w = 1;
+        q[i].t[0][0] = q[i].t[0][1] = 0.5f;
+    }
+    IDirect3DDevice9_SetPixelShader(dev, ps);
+    for (int one = 0; one < 16; ++one)
+    {
+        /* Only one texture has a weight, so a wrong one shows. */
+        float weights[17][4] = {{0}};
+        const DWORD want = 0xff000000 | (one * 16 + 8) << 16 | (255 - one * 9) << 8 | (one * 57 & 255);
+        DWORD got = 0;
+        for (int k = 0; k < 4; ++k) weights[one][k] = 1;
+        IDirect3DDevice9_SetPixelShaderConstantF(dev, 0, weights[0], 17);
+        IDirect3DDevice9_BeginScene(dev);
+        IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(q[0]));
+        IDirect3DDevice9_EndScene(dev);
+        IDirect3DDevice9_GetRenderTargetData(dev, rt, back);
+        if (SUCCEEDED(IDirect3DSurface9_LockRect(back, &lr, NULL, D3DLOCK_READONLY)))
+        {
+            got = ((const DWORD *)((const char *)lr.pBits + 20 * lr.Pitch))[20];
+            IDirect3DSurface9_UnlockRect(back);
+        }
+        if (got != want) printf("  sampler %d gives %08lx instead of %08lx\n", one, got, want);
+        check(got == want, "colour");
+    }
+    for (int i = 0; i < 16; ++i)
+    {
+        IDirect3DDevice9_SetTexture(dev, i, NULL);
+        IDirect3DTexture9_Release(tex[i]);
+    }
+    IDirect3DDevice9_SetPixelShader(dev, NULL);
+    IDirect3DPixelShader9_Release(ps);
+}
+
+/* Fog from the vertex shader next to all eight texture coordinates. The i915
+ * has only eight, so fog must not take one of them. */
+static void fog_and_eight_coords(void)
+{
+    enum { V = 1, RAST = 4, OT = 6 };
+#define DCL_V(usage, n) OP(31u, 2u), 0x80000000u | (usage), DST(V, n, XYZW)
+#define OUT_T(n) MOV(DST(OT, n, XYZW), SRC(C, n, SAME))
+#define ADD_T(n) ADD(DST(R, 0, XYZW), SRC(R, 0, SAME), SRC(T, n, SAME))
+    static const DWORD vs_code[] = {
+        0xfffe0200, DCL_V(0u, 0), DCL_V(5u, 1), MOV(DST(RAST, 0, XYZW), SRC(V, 0, SAME)),
+        MOV(DST(RAST, 1, XYZW), SRC(V, 1, SWZ(0, 0, 0, 0))),
+        OUT_T(0), OUT_T(1), OUT_T(2), OUT_T(3), OUT_T(4), OUT_T(5), OUT_T(6), OUT_T(7), END};
+    static const DWORD ps_code[] = {
+        0xffff0200, DCL_T(0), DCL_T(1), DCL_T(2), DCL_T(3), DCL_T(4), DCL_T(5), DCL_T(6), DCL_T(7),
+        MOV(DST(R, 0, XYZW), SRC(T, 0, SAME)), ADD_T(1),
+        ADD_T(2), ADD_T(3), ADD_T(4), ADD_T(5), ADD_T(6), ADD_T(7), MOV(DST(OC, 0, XYZW), SRC(R, 0, SAME)), END};
+    static const float fog_colour[3] = {0x20 / 255.0f, 0x40 / 255.0f, 0xc0 / 255.0f};
+    /* Clip coordinates and fog: w and fog grow from left to right. */
+    static const float q[4][5] = {{-1, 1, 0, 1, 0}, {4, 4, 0, 4, 1}, {-1, -1, 0, 1, 0}, {4, -4, 0, 4, 1}};
+    float coords[8][4], sum[3] = {0};
+    IDirect3DVertexShader9 *vs = NULL;
+    IDirect3DPixelShader9 *ps = NULL;
+    D3DLOCKED_RECT lr;
+    int wrong = 0;
+    what = "fog and eight coordinates";
+    IDirect3DDevice9_CreateVertexShader(dev, vs_code, &vs);
+    IDirect3DDevice9_CreatePixelShader(dev, ps_code, &ps);
+    check(vs && ps, "create");
+    if (!vs || !ps) return;
+    for (int i = 0; i < 8; ++i)
+    {
+        coords[i][0] = (i + 1) / 64.0f; coords[i][1] = (8 - i) / 48.0f; coords[i][2] = (i & 1) / 16.0f; coords[i][3] = 1;
+        for (int k = 0; k < 3; ++k) sum[k] += coords[i][k];
+    }
+    IDirect3DDevice9_SetVertexShader(dev, vs);
+    IDirect3DDevice9_SetPixelShader(dev, ps);
+    IDirect3DDevice9_SetVertexShaderConstantF(dev, 0, coords[0], 8);
+    IDirect3DDevice9_SetFVF(dev, D3DFVF_XYZW | D3DFVF_TEX1 | D3DFVF_TEXCOORDSIZE1(0));
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_FOGCOLOR, 0xff2040c0);
+    for (int fog = 0; fog < 2; ++fog)
+    {
+        IDirect3DDevice9_SetRenderState(dev, D3DRS_FOGENABLE, fog);
+        IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, 0x12345678, 1, 0);
+        IDirect3DDevice9_BeginScene(dev);
+        check(SUCCEEDED(IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(q[0]))), "draw");
+        IDirect3DDevice9_EndScene(dev);
+        IDirect3DDevice9_GetRenderTargetData(dev, rt, back);
+        if (FAILED(IDirect3DSurface9_LockRect(back, &lr, NULL, D3DLOCK_READONLY))) { check(0, "lock"); break; }
+        wrong = 0;
+        for (int y = 0; y < SIDE; ++y)
+            for (int x = 0; x < SIDE; ++x)
+            {
+                const DWORD got = ((const DWORD *)((const char *)lr.pBits + y * lr.Pitch))[x];
+                const float u = (float)x / SIDE, f = fog ? u / 4 / (1 - u + u / 4) : 1;
+                int bad = 0;
+                for (int k = 0; k < 3; ++k)
+                    if (abs((int)(got >> (16 - 8 * k) & 255) - unorm(f * sum[k] + (1 - f) * fog_colour[k])) > 3) bad = 1;
+                if (bad && ++wrong <= 4) printf("  fog %d: %d,%d is %08lx, factor %.3f\n", fog, x, y, got, f);
+            }
+        IDirect3DSurface9_UnlockRect(back);
+        if (wrong) printf("  %d of %d pixels are wrong\n", wrong, SIDE * SIDE);
+        check(!wrong, fog ? "pixels with fog" : "pixels without fog");
+    }
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_FOGENABLE, FALSE);
+    IDirect3DDevice9_SetVertexShader(dev, NULL);
+    IDirect3DDevice9_SetPixelShader(dev, NULL);
+    IDirect3DVertexShader9_Release(vs);
+    IDirect3DPixelShader9_Release(ps);
+}
+
 int main(int argc, char **argv)
 {
     static DWORD words[4096];
@@ -326,6 +464,8 @@ int main(int argc, char **argv)
         what = "end";
     }
     single_level();
+    all_samplers();
+    fog_and_eight_coords();
     IDirect3DTexture9_Release(tex);
     IDirect3DSurface9_Release(rt);
     IDirect3DSurface9_Release(back);
