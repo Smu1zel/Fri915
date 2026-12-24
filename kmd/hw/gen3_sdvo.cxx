@@ -211,6 +211,13 @@ static VOID SdvoWritePort(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ ULONG
     }
 }
 
+static VOID SdvoDelay(_In_ ULONG Milliseconds)
+{
+    LARGE_INTEGER Interval;
+    Interval.QuadPart = -10000LL * Milliseconds;
+    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+}
+
 static ULONG CountBits(_In_ ULONG Value)
 {
     ULONG n = 0;
@@ -250,6 +257,61 @@ static BOOLEAN SdvoProbe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ UCH
     return TRUE;
 }
 
+// The monitor's EDID over the pins of the analog port, or through the encoder.
+static BOOLEAN ReadEdidOver(_In_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Sdvo, _Out_writes_(128) UCHAR* Edid)
+{
+    static const UCHAR Header[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    const ULONG Gpio = Sdvo ? INTEL_REG_GPIOE : INTEL_REG_GPIOA;
+    const ULONG Saved = IntelRead32(Dev, Gpio) & GEN3_GPIO_PULLUP_DISABLE;
+    BOOLEAN Ok = FALSE;
+    for (ULONG Retry = 0; Retry < 4 && !Ok; ++Retry)
+    {
+        // The encoder forwards only the next transaction to the monitor, so the
+        // switch command must come right before it with no status read between.
+        if (Sdvo && !SdvoSend(Dev, SDVO_SET_CONTROL_BUS_SWITCH, &Dev->SdvoDdcBus, 1)) continue;
+        Ok = I2cReadBlock(Dev, Gpio, 0xA0, 0, Edid, 128) &&
+             RtlCompareMemory(Edid, Header, sizeof(Header)) == sizeof(Header);
+    }
+    IntelWrite32(Dev, Gpio, Saved);
+    IntelPostingRead32(Dev, Gpio);
+    return Ok;
+}
+
+static __inline BOOLEAN EdidIsDigital(_In_reads_(128) const UCHAR* Edid)
+{
+    return (Edid[20] & 0x80) != 0;
+}
+
+NTSTATUS Gen3ReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
+{
+    PAGED_CODE();
+
+    if (Dev->MmioBase == NULL) return STATUS_DEVICE_NOT_READY;
+
+    // Both halves of a DVI-I socket may share either set of pins. Try the usual ones of
+    // this output first and skip a monitor that belongs to the other one.
+    const BOOLEAN Dvi = Dev->SdvoPort != 0;
+    BOOLEAN Ok = FALSE, Sdvo = FALSE;
+    for (ULONG i = 0; i < 2 && !Ok; ++i)
+    {
+        Sdvo = (i == 0) ? Dvi : !Dvi;
+        if (Sdvo && Dev->SdvoDdcBus == 0) continue; // No encoder
+        Ok = ReadEdidOver(Dev, Sdvo, Edid) && EdidIsDigital(Edid) == Dvi;
+    }
+    if (!Ok) RtlZeroMemory(Edid, 128);
+    IGFX_LOG_INFO("EDID for %s: %s", Dvi ? "DVI" : "VGA", !Ok ? "none" : Sdvo ? "through the encoder" : "analog pins");
+    for (ULONG i = 0; Ok && i < 128; i += 16)
+    {
+        const UCHAR* e = Edid + i;
+        IGFX_LOG_INFO("  %02X: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", i,
+                      e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[9], e[10], e[11], e[12], e[13], e[14], e[15]);
+    }
+    return Ok ? STATUS_SUCCESS : STATUS_NO_SUCH_DEVICE;
+}
+
+// DVI needs a monitor with a digital EDID, which the DVI standard demands. Everything
+// else is VGA. On a DVI-I socket the encoder also senses a monitor on the analog pins, and
+// the port registers may hold what this driver wrote before a restart (seen on an SX280).
 VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -260,10 +322,8 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
         { INTEL_REG_SDVOC, 0x72 },
     };
 
-    const ULONG BiosB = IntelRead32(Dev, INTEL_REG_SDVOB);
-    const ULONG BiosC = IntelRead32(Dev, INTEL_REG_SDVOC);
-    IGFX_LOG_INFO("BIOS display: SDVOB=%08X SDVOC=%08X ADPA=%08X PIPEA=%08X PIPEB=%08X DPLLA=%08X DPLLB=%08X",
-                  BiosB, BiosC, IntelRead32(Dev, INTEL_REG_ADPA),
+    IGFX_LOG_INFO("Display before: SDVOB=%08X SDVOC=%08X ADPA=%08X PIPEA=%08X PIPEB=%08X DPLLA=%08X DPLLB=%08X",
+                  IntelRead32(Dev, INTEL_REG_SDVOB), IntelRead32(Dev, INTEL_REG_SDVOC), IntelRead32(Dev, INTEL_REG_ADPA),
                   IntelRead32(Dev, INTEL_REG_PIPEACONF), IntelRead32(Dev, INTEL_REG_PIPEBCONF),
                   IntelRead32(Dev, INTEL_REG_DPLL_A), IntelRead32(Dev, INTEL_REG_DPLL_B));
 
@@ -273,46 +333,20 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
     for (ULONG i = 0; i < RTL_NUMBER_OF(Candidates); ++i)
     {
         BOOLEAN Attached;
-        const ULONG Bios = (Candidates[i].Port == INTEL_REG_SDVOB) ? BiosB : BiosC;
+        UCHAR Edid[128];
         if (!SdvoProbe(Dev, Candidates[i].Port, Candidates[i].Slave, &Attached)) continue;
-        // Trust the BIOS choice when the encoder cannot sense the monitor.
-        if (Attached || (Bios & GEN3_SDVO_ENABLE))
+        // A failed read costs a DVI monitor its picture, so give one that is sensed more time.
+        for (ULONG Try = 0; Try < (Attached ? 3u : 1u); ++Try)
         {
+            if (Try) SdvoDelay(50);
+            if (!NT_SUCCESS(Gen3ReadEdid(Dev, Edid))) continue;
             IGFX_LOG_INFO("Using DVI on SDVO%c", Candidates[i].Port == INTEL_REG_SDVOB ? 'B' : 'C');
             return;
         }
+        Dev->SdvoPort = 0;
     }
 
-    Dev->SdvoPort = 0;
     IGFX_LOG_INFO("Using analog VGA output");
-}
-
-NTSTATUS Gen3ReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
-{
-    PAGED_CODE();
-
-    if (Dev->MmioBase == NULL) return STATUS_DEVICE_NOT_READY;
-
-    const ULONG Gpio = Dev->SdvoPort ? INTEL_REG_GPIOE : INTEL_REG_GPIOA;
-    const ULONG Saved = IntelRead32(Dev, Gpio) & GEN3_GPIO_PULLUP_DISABLE;
-    BOOLEAN Ok = FALSE;
-    for (ULONG Retry = 0; Retry < 4 && !Ok; ++Retry)
-    {
-        // The encoder forwards only the next transaction to the monitor, so the
-        // switch command must come right before it with no status read between.
-        if (Dev->SdvoPort && !SdvoSend(Dev, SDVO_SET_CONTROL_BUS_SWITCH, &Dev->SdvoDdcBus, 1)) continue;
-        Ok = I2cReadBlock(Dev, Gpio, 0xA0, 0, Edid, 128);
-    }
-    IntelWrite32(Dev, Gpio, Saved);
-    IntelPostingRead32(Dev, Gpio);
-    IGFX_LOG_INFO("EDID read over %s: %s", Dev->SdvoPort ? "SDVO" : "VGA", Ok ? "ok" : "no reply");
-    for (ULONG i = 0; Ok && i < 128; i += 16)
-    {
-        const UCHAR* e = Edid + i;
-        IGFX_LOG_INFO("  %02X: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", i,
-                      e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[9], e[10], e[11], e[12], e[13], e[14], e[15]);
-    }
-    return Ok ? STATUS_SUCCESS : STATUS_NO_SUCH_DEVICE;
 }
 
 ULONG Gen3SdvoMultiplier(_In_ ULONG PixelClockKHz)
@@ -402,9 +436,7 @@ VOID Gen3SdvoEnable(_Inout_ INTEL_HW_DEVICE* Dev)
     SdvoWritePort(Dev, Dev->SdvoPort, IntelRead32(Dev, Dev->SdvoPort) | GEN3_SDVO_ENABLE);
 
     // Give the encoder at least two frames to lock to the link.
-    LARGE_INTEGER Interval;
-    Interval.QuadPart = -10000LL * 50;
-    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+    SdvoDelay(50);
 
     UCHAR Trained = 0;
     const BOOLEAN Replied = SdvoCommand(Dev, SDVO_GET_TRAINED_INPUTS, NULL, 0, &Trained, 1);

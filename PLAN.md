@@ -195,6 +195,11 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 - [ ] **5.1 GMA 3150 (Pineview) Support**: Add Pineview PCI IDs, GTT layout differences, and LVDS/VGA display bring-up.
 - [ ] **5.2 Additional Outputs & Real EDID**: Implement I2C/GMBUS EDID reading and SDVO/DVI digital output support.
   - [x] Q35 DVI through its SDVO encoder, with the mode taken from the monitor EDID (1280x720 at 60 Hz).
+  - [x] VGA through a DVI-I socket (8.14.1.12). Since DVI support the SX280 showed a black screen on its VGA TV. Its log explains it: the SDVO encoder reported a monitor (`attached=1`), nothing answered with an EDID, and the driver chose DVI and turned the DAC off. The encoder also senses a monitor on the analog pins of a DVI-I socket, so its word is no proof of DVI. The port registers are none either, they may hold what this driver wrote earlier. Now only a monitor with a digital EDID gets DVI, everything else gets VGA.
+    - [x] Disabling the adapter did not bring the picture back, because the video BIOS that Windows then uses does not touch ADPA (seen on the Q35). With VGA chosen the DAC stays on while the adapter is disabled.
+    - [x] Q35 with DVI: 1280x720 from the EDID as before, also after disabling and enabling the adapter. Q35 with a test build that finds no EDID, the state in the SX280 log: DAC on at 1024x768 with a steady 60 Hz. No VGA monitor was connected.
+    - [ ] Not confirmed on the SX280. If it stays dark, the lines `Display before`, `attached=`, `EDID for` and `Using` in the debug output tell why.
+    - A DVI monitor whose EDID cannot be read now gets no picture.
   - [x] The SDVO pixel multiplier only latches while the DPLL runs, so the DPLL is written twice. Before that, the BIOS value of 4x stayed and modes that need 2x ran at 30 Hz.
   - [x] The second PCI function of the graphics (8086:29B3 on the Q35) no longer appears as another display adapter. `kmd/igfxfn1.inf` tells Windows that it needs no driver and puts it under System devices. Before, Windows put its own WDDM 1.0 driver on it. Install both INF files of the package. Tested on the Q35 without a restart, the other chips are not tested.
 - [ ] **5.3 Stability & Power Management**: Handle display hotplug, TDR recovery, and zero checked-build asserts. Sleep and resume are done, see 2.8.
