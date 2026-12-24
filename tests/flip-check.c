@@ -1,12 +1,16 @@
 // MS-PL. Shows whether a fullscreen program draws into the picture that is still on the screen.
 // Every frame starts red and is green when it is presented, so the monitor may only show green.
 // Software cannot read what the monitor gets: look at it, take photos, or use PiKVM.
-// flip-check [interval: 0 or 1] [back buffers] [seconds] [width] [height]
+// flip-check [interval: 0 or 1] [back buffers] [seconds] [width] [height] [layers]
+// Layers are blended over the whole screen in every frame, so more of them make the GPU slower.
+// Without VSync the frame rate should then fall evenly and not in steps of the refresh rate.
+// flip-check contents: do programs find the right frame in the back buffer and the front buffer?
 // gcc -O2 -Wall -static flip-check.c -o flip-check.exe -ld3d9 -luser32
 #include <windows.h>
 #include <d3d9.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static void finish(IDirect3DDevice9* dev, IDirect3DQuery9* query)
 {
@@ -14,10 +18,108 @@ static void finish(IDirect3DDevice9* dev, IDirect3DQuery9* query)
     while (IDirect3DQuery9_GetData(query, NULL, 0, D3DGETDATA_FLUSH) == S_FALSE) SwitchToThread();
 }
 
+struct vertex { float x, y, z, w; D3DCOLOR color; };
+
+static void blend(IDirect3DDevice9* dev, int layers, float w, float h)
+{
+    const D3DCOLOR c = D3DCOLOR_ARGB(2, 0, 160, 0);
+    const struct vertex quad[4] = {{0, 0, 0, 1, c}, {w, 0, 0, 1, c}, {0, h, 0, 1, c}, {w, h, 0, 1, c}};
+    IDirect3DDevice9_SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_LIGHTING, FALSE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHABLENDENABLE, TRUE);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+    IDirect3DDevice9_SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+    IDirect3DDevice9_BeginScene(dev);
+    while (layers--) IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(quad[0]));
+    IDirect3DDevice9_EndScene(dev);
+}
+
+static D3DCOLOR frame_color(int n) { return 0xff000000 | ((n * 53 + 20) & 255) << 16 | ((n * 97 + 40) & 255) << 8 | ((n * 31 + 60) & 255); }
+
+// With D3DSWAPEFFECT_FLIP and n back buffers, a program finds the frame from n + 1 presents ago.
+static int contents(void)
+{
+    static const struct { int w, h, buffers, interval; } runs[] = {
+        {1024, 768, 1, 0}, {1280, 720, 1, 0}, {1024, 768, 2, 0}, {640, 480, 1, 0}, {1024, 768, 1, 1}};
+    IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    IDirect3DDevice9* dev = NULL;
+    HWND wnd = CreateWindowA("STATIC", "flip-check", WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, NULL, NULL, NULL, NULL);
+    int checks = 0, failures = 0;
+    unsigned i;
+    for (i = 0; i < sizeof(runs) / sizeof(runs[0]); ++i)
+    {
+        D3DPRESENT_PARAMETERS pp = {0};
+        IDirect3DSurface9 *back, *front;
+        D3DLOCKED_RECT r;
+        HRESULT hr;
+        int n;
+        pp.BackBufferWidth = runs[i].w;
+        pp.BackBufferHeight = runs[i].h;
+        pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+        pp.BackBufferCount = runs[i].buffers;
+        pp.SwapEffect = D3DSWAPEFFECT_FLIP;
+        pp.Flags = D3DPRESENTFLAG_LOCKABLE_BACKBUFFER;
+        pp.hDeviceWindow = wnd;
+        pp.PresentationInterval = runs[i].interval ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
+        hr = dev ? IDirect3DDevice9_Reset(dev, &pp)
+                 : IDirect3D9_CreateDevice(d3d, 0, D3DDEVTYPE_HAL, wnd, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &dev);
+        if (FAILED(hr))
+        {
+            printf("FAIL mode %dx%d: %08lx\n", runs[i].w, runs[i].h, hr);
+            return 1;
+        }
+        for (n = 0; n < 40; ++n)
+        {
+            const int old = n - runs[i].buffers - 1;
+            const D3DRECT half = {0, 0, runs[i].w / 2, runs[i].h};
+            IDirect3DDevice9_GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &back);
+            if (FAILED(IDirect3DSurface9_LockRect(back, &r, NULL, 0))) ++failures;
+            else
+            {
+                const DWORD left = *(DWORD*)((char*)r.pBits + 100 * r.Pitch + 40) | 0xff000000;
+                DWORD* right = (DWORD*)((char*)r.pBits + (runs[i].h - 1) * r.Pitch) + runs[i].w - 1;
+                if (old >= 0 && (++checks, left != frame_color(old) || (*right | 0xff000000) != frame_color(old + 1)))
+                {
+                    ++failures;
+                    printf("FAIL run %u frame %d finds %08lx and %08lx, not %08lx and %08lx\n", i, n, left, *right,
+                           frame_color(old), frame_color(old + 1));
+                }
+                *right = 0; // The next clear must cover it
+                IDirect3DSurface9_UnlockRect(back);
+            }
+            IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, frame_color(n + 1), 1, 0);
+            IDirect3DDevice9_Clear(dev, 1, &half, D3DCLEAR_TARGET, frame_color(n), 1, 0);
+            IDirect3DSurface9_Release(back);
+            hr = IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
+            if (FAILED(hr)) ++failures, printf("FAIL present: %08lx\n", hr);
+        }
+        Sleep(100);
+        IDirect3DDevice9_CreateOffscreenPlainSurface(dev, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
+                                                     D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &front, NULL);
+        ++checks;
+        hr = IDirect3DDevice9_GetFrontBufferData(dev, 0, front);
+        if (SUCCEEDED(hr) && SUCCEEDED(IDirect3DSurface9_LockRect(front, &r, NULL, D3DLOCK_READONLY)))
+        {
+            const DWORD seen = *(DWORD*)((char*)r.pBits + 100 * r.Pitch + 40) | 0xff000000;
+            if (seen != frame_color(n - 1)) ++failures, printf("FAIL run %u front buffer %08lx, not %08lx\n", i, seen, frame_color(n - 1));
+            IDirect3DSurface9_UnlockRect(front);
+        }
+        else ++failures, printf("FAIL front buffer: %08lx\n", hr);
+        IDirect3DSurface9_Release(front);
+    }
+    IDirect3DDevice9_Release(dev);
+    IDirect3D9_Release(d3d);
+    DestroyWindow(wnd);
+    printf("contents: %d checks, %d failures\n", checks, failures);
+    return failures != 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "contents")) return contents();
     const int interval = argc > 1 ? atoi(argv[1]) : 0, buffers = argc > 2 ? atoi(argv[2]) : 1;
-    const int seconds = argc > 3 ? atoi(argv[3]) : 5;
+    const int seconds = argc > 3 ? atoi(argv[3]) : 5, layers = argc > 6 ? atoi(argv[6]) : 0;
     D3DPRESENT_PARAMETERS pp = {0};
     IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
     IDirect3DDevice9* dev = NULL;
@@ -49,15 +151,19 @@ int main(int argc, char** argv)
         MSG m;
         while (PeekMessage(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&m);
         IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(255, 0, 0), 1, 0);
-        finish(dev, query);
-        Sleep(4);
+        if (!layers)
+        {
+            finish(dev, query);
+            Sleep(4);
+        }
+        else blend(dev, layers, (float)pp.BackBufferWidth, (float)pp.BackBufferHeight);
         IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 160, 0), 1, 0);
         hr = IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
         if (FAILED(hr)) break;
         ++frames;
     }
-    printf("%s interval %d, %d back buffers: %.1f frames/s, last result %08lx\n", FAILED(hr) ? "FAIL" : "ran ",
-           interval, buffers, frames * 1000.0 / (GetTickCount() - start), hr);
+    printf("%s interval %d, %d back buffers, %d layers: %.1f frames/s, last result %08lx\n", FAILED(hr) ? "FAIL" : "ran ",
+           interval, buffers, layers, frames * 1000.0 / (GetTickCount() - start), hr);
     IDirect3DQuery9_Release(query);
     IDirect3DDevice9_Release(dev);
     IDirect3D9_Release(d3d);
