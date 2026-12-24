@@ -37,7 +37,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 - [x] **1.3 PCI BAR Mapping & Hardware Probe**: Verified on SX280 (`addresses.txt`): BAR 0 MMIO `0xDFF00000` (512 KB), BAR 2 GMADR `0xC0000000` (256 MB), BAR 3 GTT `0xDFEC0000` (256 KB), Pipe A + ADPA active.
 - [x] **1.4 Analog VGA (CRT) Output & EDID-less Fallback**:
   - Reports CRT (`D3DKMDT_VOT_HD15`) in `QueryChildRelations` and handles missing EDID cleanly.
-  - Exposes VESA/CEA 60 Hz fallback modes (`640×480`, `800×600`, `1024×768` Preferred, `1280×720`; any other size comes from the monitor's EDID) in `bdd_dmm.cxx` + `intel_hw.cxx` with KMDOD-compliant `D3DKMDT_FREQUENCY_NOTSPECIFIED`.
+  - Without an EDID, offers 16 VESA/CEA modes at 60 Hz from `640×480` to `1920×1200`, with `1024×768` Preferred (`g_StandardModes` in `intel_hw.cxx`, added through `bdd_dmm.cxx` with KMDOD-compliant `D3DKMDT_FREQUENCY_NOTSPECIFIED`). With an EDID only the first four accompany the mode of the monitor.
 - [x] **1.5 Native Modesetting (Pipe A, DPLL, ADPA, Plane A, GTT FB)**:
   - Allocates an 8 MB write-combined framebuffer mapped into 915G BAR 3 GTT at `Aperture+0x00800000` (above BIOS stolen memory).
   - Implemented 915G DPLL solver (`Gen3FindBestPll`), Pipe A timings, `ADPA` polarities, and Plane A programming in `hw/gen3_hw.cxx`, wired into `CommitVidPn`.
@@ -198,8 +198,12 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] VGA through a DVI-I socket (8.14.1.12). Since DVI support the SX280 showed a black screen on its VGA TV. Its log explains it: the SDVO encoder reported a monitor (`attached=1`), nothing answered with an EDID, and the driver chose DVI and turned the DAC off. The encoder also senses a monitor on the analog pins of a DVI-I socket, so its word is no proof of DVI. The port registers are none either, they may hold what this driver wrote earlier. Now only a monitor with a digital EDID gets DVI, everything else gets VGA.
     - [x] Disabling the adapter did not bring the picture back, because the video BIOS that Windows then uses does not touch ADPA (seen on the Q35). With VGA chosen the DAC stays on while the adapter is disabled.
     - [x] Q35 with DVI: 1280x720 from the EDID as before, also after disabling and enabling the adapter. Q35 with a test build that finds no EDID, the state in the SX280 log: DAC on at 1024x768 with a steady 60 Hz. No VGA monitor was connected.
-    - [ ] Not confirmed on the SX280. If it stays dark, the lines `Display before`, `attached=`, `EDID for` and `Using` in the debug output tell why.
+    - [x] Confirmed on the SX280 with its VGA TV. For other displays that stay dark, the lines `Display before`, `attached=`, `EDID for` and `Using` in the debug output tell why.
     - A DVI monitor whose EDID cannot be read now gets no picture.
+  - [x] Full mode list without an EDID (8.14.1.13). The TV of the SX280 shifts the picture left at 1024x768 and is only right at 1360x768, which had been dropped together with the old default. `mode-check` sets every mode on offer and measures its refresh rate.
+    - [x] Q35 with a test build that finds no EDID: all 16 modes run at 59.8 to 60.3 Hz without display FIFO underruns on an idle desktop. A stored 1360x768 is still set after a restart. No VGA monitor was connected.
+    - [ ] 1360x768 not yet tried on the SX280 with this version.
+    - Fullscreen programs at another size still arrive shifted on that TV. That would take scaling to one fixed mode in the driver. Linux uses the panel fitter only for laptop panels, so the 3D engine would probably have to do it.
   - [x] The SDVO pixel multiplier only latches while the DPLL runs, so the DPLL is written twice. Before that, the BIOS value of 4x stayed and modes that need 2x ran at 30 Hz.
   - [x] The second PCI function of the graphics (8086:29B3 on the Q35) no longer appears as another display adapter. `kmd/igfxfn1.inf` tells Windows that it needs no driver and puts it under System devices. Before, Windows put its own WDDM 1.0 driver on it. Install both INF files of the package. Tested on the Q35 without a restart, the other chips are not tested.
 - [ ] **5.3 Stability & Power Management**: Handle display hotplug, TDR recovery, and zero checked-build asserts. Sleep and resume are done, see 2.8.

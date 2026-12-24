@@ -678,10 +678,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetEdid(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId)
     }
     IGFX_LOG_INFO("EDID status=0x%08X header=%u checksum=%u", Status,
                   m_Flags.EDID_ValidHeader, m_Flags.EDID_ValidChecksum);
-    if (m_Flags.EDID_ValidHeader && m_Flags.EDID_ValidChecksum)
-    {
-        IntelHwAdoptEdidMode(m_EDIDs[TargetId]);
-    }
+    IntelHwSetupModes((m_Flags.EDID_ValidHeader && m_Flags.EDID_ValidChecksum) ? m_EDIDs[TargetId] : NULL);
 
     return Status;
 }

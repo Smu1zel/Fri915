@@ -46,21 +46,35 @@ static const INTEL_CHIP_INFO g_IntelChipTable[] =
     { PCI_DEVICE_ID_INTEL_PNV_M,  INTEL_GEN_3, TRUE,  TRUE,  TRUE, TRUE,  TRUE,  "Intel GMA 3150 (Pineview Mobile)" },
 };
 
-// Standard VESA DMT / CEA 60 Hz fallback modes for EDID-less analog VGA displays.
-// 1024x768 is preferred until an EDID names the monitor's own mode.
-#define INTEL_FALLBACK_MODES 4
+// Standard VESA DMT / CEA modes at 60 Hz. A display without an EDID is offered all of them,
+// because some TVs take only one: the user picks it once and Windows remembers it.
+// 1024x768 stays the default. With an EDID only the first few accompany the monitor's own mode.
+#define INTEL_COMMON_MODES 4
 
-// One spare slot receives the monitor's native timing when EDID supplies one.
-static INTEL_DISPLAY_TIMING g_Modes[INTEL_FALLBACK_MODES + 1] =
+static const INTEL_DISPLAY_TIMING g_StandardModes[] =
 {
-    // PixelClk, HAct, HSyncS, HSyncE, HTot, VAct, VSyncS, VSyncE, VTot, HPos,  VPos,  Pref,  Pitch, Bpp, FbOff
-    {  25175,     640,   656,    752,   800,  480,   490,    492,   525, FALSE, FALSE, FALSE,  640 * 4, 32, 0 },
-    {  40000,     800,   840,    968,  1056,  600,   601,    605,   628, TRUE,  TRUE,  FALSE,  800 * 4, 32, 0 },
-    {  65000,    1024,  1048,   1184,  1344,  768,   771,    777,   806, FALSE, FALSE, TRUE,  1024 * 4 + 64, 32, 0 },
-    {  74250,    1280,  1390,   1430,  1650,  720,   725,    730,   750, TRUE,  TRUE,  FALSE, 1280 * 4, 32, 0 },
+    // PixelClk, HAct, HSyncS, HSyncE, HTot, VAct, VSyncS, VSyncE, VTot, HPos,  VPos,  Pref
+    {  25175,     640,   656,    752,   800,  480,   490,    492,   525, FALSE, FALSE, FALSE },
+    {  40000,     800,   840,    968,  1056,  600,   601,    605,   628, TRUE,  TRUE,  FALSE },
+    {  65000,    1024,  1048,   1184,  1344,  768,   771,    777,   806, FALSE, FALSE, TRUE  },
+    {  74250,    1280,  1390,   1430,  1650,  720,   725,    730,   750, TRUE,  TRUE,  FALSE },
+    {  79500,    1280,  1344,   1472,  1664,  768,   771,    778,   798, FALSE, TRUE,  FALSE },
+    {  83500,    1280,  1352,   1480,  1680,  800,   803,    809,   831, FALSE, TRUE,  FALSE },
+    { 108000,    1280,  1376,   1488,  1800,  960,   961,    964,  1000, TRUE,  TRUE,  FALSE },
+    { 108000,    1280,  1328,   1440,  1688, 1024,  1025,   1028,  1066, TRUE,  TRUE,  FALSE },
+    {  85500,    1360,  1424,   1536,  1792,  768,   771,    777,   795, TRUE,  TRUE,  FALSE },
+    { 121750,    1400,  1488,   1632,  1864, 1050,  1053,   1057,  1089, FALSE, TRUE,  FALSE },
+    { 106500,    1440,  1520,   1672,  1904,  900,   903,    909,   934, FALSE, TRUE,  FALSE },
+    { 108000,    1600,  1624,   1704,  1800,  900,   901,    904,  1000, TRUE,  TRUE,  FALSE },
+    { 162000,    1600,  1664,   1856,  2160, 1200,  1201,   1204,  1250, TRUE,  TRUE,  FALSE },
+    { 146250,    1680,  1784,   1960,  2240, 1050,  1053,   1059,  1089, FALSE, TRUE,  FALSE },
+    { 148500,    1920,  2008,   2052,  2200, 1080,  1084,   1089,  1125, TRUE,  TRUE,  FALSE },
+    { 154000,    1920,  1968,   2000,  2080, 1200,  1203,   1209,  1235, TRUE,  FALSE, FALSE },
 };
 
-static ULONG g_ModeCount = INTEL_FALLBACK_MODES;
+// The modes on offer, with one spare slot for the monitor's own mode
+static INTEL_DISPLAY_TIMING g_Modes[RTL_NUMBER_OF(g_StandardModes) + 1];
+static ULONG g_ModeCount = 0;
 
 const INTEL_DISPLAY_TIMING* IntelHwGetFallbackModes(_Out_ ULONG* Count)
 {
@@ -114,7 +128,7 @@ NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* 
     return Dev->Ops->ReadEdid(Dev, Edid);
 }
 
-VOID IntelHwAdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
+static VOID AdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
 {
     PAGED_CODE();
 
@@ -150,15 +164,30 @@ VOID IntelHwAdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
         return;
     }
 
-    ULONG slot = INTEL_FALLBACK_MODES;
-    for (ULONG i = 0; i < INTEL_FALLBACK_MODES; ++i)
+    ULONG slot = g_ModeCount;
+    for (ULONG i = 0; i < g_ModeCount; ++i)
     {
         g_Modes[i].Preferred = FALSE;
         if ((g_Modes[i].HActive == m.HActive) && (g_Modes[i].VActive == m.VActive)) slot = i;
     }
     g_Modes[slot] = m;
-    g_ModeCount = INTEL_FALLBACK_MODES + (slot == INTEL_FALLBACK_MODES ? 1 : 0);
+    if (slot == g_ModeCount) ++g_ModeCount;
     IGFX_LOG_INFO("EDID preferred mode %lux%lu @ %lu kHz", m.HActive, m.VActive, m.PixelClockKHz);
+}
+
+VOID IntelHwSetupModes(_In_reads_opt_(128) const UCHAR* Edid)
+{
+    PAGED_CODE();
+
+    g_ModeCount = Edid ? INTEL_COMMON_MODES : RTL_NUMBER_OF(g_StandardModes);
+    for (ULONG i = 0; i < g_ModeCount; ++i)
+    {
+        g_Modes[i] = g_StandardModes[i];
+        g_Modes[i].Pitch = IgfxPitch(g_Modes[i].HActive * 4);
+        g_Modes[i].BitsPerPixel = 32;
+    }
+    if (Edid) AdoptEdidMode(Edid);
+    IGFX_LOG_INFO("%lu display modes, %s EDID", g_ModeCount, Edid ? "with" : "without");
 }
 
 const INTEL_CHIP_INFO* IntelHwLookupChip(_In_ USHORT DeviceId)

@@ -290,8 +290,8 @@ VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN
 // Signal to the monitor. Setting a mode turns it on.
 VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
 
-// Adopt the first detailed timing of a validated EDID as the preferred mode.
-VOID IntelHwAdoptEdidMode(_In_reads_(128) const UCHAR* Edid);
+// Fill the mode list. The first detailed timing of a validated EDID becomes the preferred mode.
+VOID IntelHwSetupModes(_In_reads_opt_(128) const UCHAR* Edid);
 
 ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev);
 
