@@ -132,7 +132,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 - [x] **4.3 Shader & Fixed-Function Translation**: Adapt Mesa 25.1's `nine_shader.c` (SM 1.x/2.0 bytecode → TGSI/NIR) and `nine_ff.c` (fixed-function pipeline) to feed `i915g` (with `draw` handling CPU vertex shading).
 - [x] **4.4 Pipeline State & Drawing**: Implement `SetRenderState`, `SetSamplerState`, `SetTexture`, `SetStreamSource`, `SetVertexDecl`, `SetPixelShader`/`SetVertexShader`, constants, and `DrawPrimitive` / `DrawIndexedPrimitive`.
 - [ ] **4.5 D3D9 & DWM / FL 9_1 Bring-up**:
-  - [x] Pixel tests in `tests/` pass: `d3d9-check` (about 1,440 checks; rarely one pixel is off while its window still fades in), `d3d9ex-check` (2,420, with shared surfaces and fullscreen flips), `d3d8-check` (26), `d3d7-check` (35) and `d3d11-check` (392, feature level 9_1, with a fullscreen swap chain). `umd-check` tests the driver without Windows' runtime on the build PC.
+  - [x] Pixel tests in `tests/` pass: `d3d9-check` (about 4,000 checks; rarely one pixel is off while its window still fades in), `d3d9ex-check` (2,420, with shared surfaces and fullscreen flips), `d3d8-check` (26), `d3d7-check` (35) and `d3d11-check` (392, feature level 9_1, with a fullscreen swap chain). `umd-check` tests the driver without Windows' runtime on the build PC.
   - [x] Synchronized fullscreen flips run at 60 per second at 640x480, 1024x768 and 1280x720.
   - [x] **Aero runs on Windows 7** (Q35, 1280x720): glass, taskbar thumbnails and Flip 3D at 60 frames per second. `aero-check` (51 checks) moves, resizes and stacks windows and looks at the blur.
     - [x] The mode list and the primary surface must report the same refresh fraction (74250000/1237500). `SetDisplayMode` compares it exactly, and the compositor gives up if it differs.
@@ -142,7 +142,22 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - [x] An OpenGL window keeps drawing while composition is switched off and on, while the screen is off, and when it is maximized or minimized. Aero also starts by itself in the normal boot entry.
     - [x] GPU Caps Viewer under Aero at 600x600: Cel-Shading 183 FPS, Soft Shadows 7.
   - Tests under Aero: new windows fade in for a moment, so wait before reading the screen. With Aero off, Windows shows layered windows such as balloons through a presented window that is in front of them.
-  - [ ] Real games and programs.
+  - [x] Games on the Q35 (8.14.1.5, 1280x720 with Aero, 2026-12-24): Chess Titans 48 frames per second (14 before), Angry Birds menu 60 (16), Bad Piggies and Tinker 60. Purble Place, Mahjong, Solitaire, Minesweeper and Hold 'Em draw correctly.
+    - [x] **Row pitch.** If the pitch is a multiple of 2048 bytes, all rows of a surface share a few lines of the render cache. At 1024 pixels, fills went from 89 to 523 Mpixels/s, blending from 12 to 343 and depth from 16 to 262 once the pitch got 64 bytes more (`IgfxPitch` in `common/igfx_shared.h`). The kernel driver, `igfxumd32.dll` and the winsys must all use the same rule.
+    - [x] **Never use that rule for GDI staging buffers.** `cdd.dll` wants their pitch to be exactly the row size. It refuses any other, but has freed the old buffer by then and goes on using it: bug check 0x50 in `cdd!CopyBitsNonTemporal32_32` at the next mode change. `gdi-check` now draws bitmaps up to 2560 pixels wide to test this.
+    - [x] The display uses the pitch of the surface that it is given (`hAllocation` in `SetVidPnSourceAddress`), not the pitch of the mode.
+    - [x] i915g copies vertices into buffers instead of into the command stream, and Draw works on larger pieces. `I915_DEBUG=inline` selects the old way.
+    - [x] Vertex offsets that are not a whole number of vertices are accepted. Tinker lost over 40,000 draws in one level, so objects vanished at random.
+    - [x] i915g reuses temporary registers whose value is no longer needed. A Halo 2 shader ran out of them ("i915_get_temp: out of temporaries").
+    - [x] OpenGL programs with VSync wait for the real vertical blank.
+  - Chess Titans sends about 290,000 triangles per frame, and the processor transforms all of them. That is what limits it now.
+  - Halo 2 cannot run: it needs a floating-point render target (`R32F`), which Gen 3 does not have.
+  - "Non-zero reference count" is a message of apitrace's `d3dretrace.exe`, not of the driver.
+  - `FRI915_UMD_LOG=file` logs refused calls. `FRI915_UMD_STATS=1` adds frame times, and `FRI915_ICD_STATS` does so for OpenGL.
+  - The screen is black for about a quarter of a second when Aero is switched on again.
+  - [ ] White textures that flash in some games: not reproduced. The refused draws above may have been the cause.
+  - [ ] Give `igfxumd32.dll` a version resource. Programs see driver version 0 (`GetAdapterIdentifier`).
+  - [ ] More games and programs.
   - [ ] Enable hardware-accelerated Windows 8.1 DWM (`d3d10level9` FL 9_1) and Direct2D/DirectWrite.
 
 ### Milestone 5: Broadening Hardware & Polish
@@ -157,5 +172,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). The SX280 has not been tested since Milestone 3.3c.
-- **Next action** is testing real games and programs (4.5).
+- **Next action** is testing more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.
