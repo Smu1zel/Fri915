@@ -87,7 +87,7 @@ typedef struct _INTEL_HW_OPS
     VOID     (*Cleanup)(_Inout_ INTEL_HW_DEVICE* Dev);
     VOID     (*DumpState)(_In_ INTEL_HW_DEVICE* Dev);
     NTSTATUS (*SetMode)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const INTEL_DISPLAY_TIMING* Timing);
-    NTSTATUS (*SetPrimarySurface)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Offset, _In_ ULONG Pitch);
+    NTSTATUS (*SetPrimarySurface)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Offset, _In_ ULONG Pitch, _In_ BOOLEAN Immediate);
     VOID     (*ShowPrimary)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible);
     NTSTATUS (*GttMapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ PMDL Mdl, _In_ ULONG MdlPageOffset, _In_ ULONG PageCount, _In_ BOOLEAN Snooped);
     NTSTATUS (*GttUnmapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ ULONG PageCount);
@@ -171,7 +171,15 @@ typedef struct _INTEL_HW_DEVICE
     volatile ULONG         PrimaryOffset;   // Last aperture offset written to DSPABASE
     volatile ULONG         ShownOffset;     // The one on screen as of the last interrupt
     BOOLEAN                FlipLate;
+    ULONG                  LateShown;       // On screen while FlipLate is set
     ULONG                  LateFlips;
+    // The address never changes before vertical blank, but after an immediate flip
+    // Windows goes on at once. Work that draws into the visible surface then stays in
+    // the ring, with all that follows it, until the interrupt moves the tail.
+    ULONG                  FlipWatch;       // Interrupts to keep on for, after an immediate flip
+    BOOLEAN                RingHeld;
+    ULONG                  RingReady;       // Tail to write then
+    ULONG                  RingHolds;
     ULONG                  HActive;
     ULONG                  VActive;
     LONGLONG               VBlankTicks;     // Length of vertical blank, performance counter
@@ -215,10 +223,12 @@ NTSTATUS IntelHwSetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                         _In_    ULONG                       Pipe,
                         _In_    const INTEL_DISPLAY_TIMING* Timing);
 
+// Immediate: Windows will not wait for the switch before it reuses the old surface.
 NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
                                   _In_    ULONG            Pipe,
                                   _In_    ULONG            Offset,
-                                  _In_    ULONG            Pitch);
+                                  _In_    ULONG            Pitch,
+                                  _In_    BOOLEAN          Immediate);
 
 // A hidden primary shows black. Its memory belongs to Windows and stays as it is.
 VOID IntelHwShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible);

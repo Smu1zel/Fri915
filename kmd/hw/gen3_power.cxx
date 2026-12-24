@@ -142,6 +142,7 @@ static VOID DisplayOff(_Inout_ INTEL_HW_DEVICE* Dev)
     {
         IntelWrite32(Dev, INTEL_REG_PIPEACONF, Value & ~GEN3_PIPECONF_ENABLE);
         IntelPostingRead32(Dev, INTEL_REG_PIPEACONF);
+        Gen3ReleaseRing(Dev);
         PowerSleepMs(20);
     }
     IntelWrite32(Dev, INTEL_REG_DPLL_A, IntelRead32(Dev, INTEL_REG_DPLL_A) & ~GEN3_DPLL_VCO_ENABLE);
@@ -217,6 +218,7 @@ static VOID PowerUp(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->OutputOn = FALSE;
     Dev->Powered = TRUE;
     Gen3ProgramRing(Dev);
+    Dev->FlipWatch = 0; // The interrupt source is off now
     Gen3EnableVSync(Dev, Dev->VSyncEnabled);
     Dev->SubmissionStopped = FALSE;
 }

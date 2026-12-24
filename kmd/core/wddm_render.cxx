@@ -1009,6 +1009,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* p)
     {
         // A failure leaves ExecReady clear, and SubmitCommand then stops the queue.
         b->ExecReady = 0;
+        b->WriteCount = 0;
         const UINT first = p->PatchLocationListSubmissionStart;
         const UINT length = p->PatchLocationListSubmissionLength;
         if (!p->pDmaBuffer || start > end || end > p->DmaBufferSize || end - start != b->ExecBytes ||
@@ -1030,6 +1031,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* p)
                 return STATUS_SUCCESS;
             }
             *(volatile ULONG*)((UCHAR*)p->pDmaBuffer + start + loc.PatchOffset) = address;
+            const DXGK_ALLOCATIONLIST& entry = p->pAllocationList[loc.AllocationIndex];
+            if (entry.WriteOperation) IntelBltAddWrite(*b, entry.PhysicalAddress.LowPart);
         }
         b->ExecReady = 1;
         return STATUS_SUCCESS;
@@ -1219,7 +1222,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceAddress(_In_ CONST DXGKARG_SETVIDPN
                       Pitch);
     }
 
-    return IntelHwSetPrimarySurface(&m_HwDevice, pSetVidPnSourceAddress->VidPnSourceId, ApertureOffset, Pitch);
+    return IntelHwSetPrimarySurface(&m_HwDevice, pSetVidPnSourceAddress->VidPnSourceId, ApertureOffset, Pitch,
+                                    pSetVidPnSourceAddress->Flags.FlipImmediate != 0);
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::GetScanLine(_Inout_ DXGKARG_GETSCANLINE* pGetScanLine)

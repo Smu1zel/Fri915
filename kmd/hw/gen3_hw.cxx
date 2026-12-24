@@ -313,6 +313,7 @@ VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelWrite32(Dev, INTEL_REG_IMR, 0xFFFFFFFFu);
     IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
+    Gen3ReleaseRing(Dev); // The ring is off. This only forgets the held tail.
     Dev->RingTail = 0;
     IntelWrite32(Dev, INTEL_REG_PRB0_HEAD, 0);
     IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, 0);
@@ -708,6 +709,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     {
         IntelWrite32(Dev, INTEL_REG_PIPEACONF, PipeConf & ~GEN3_PIPECONF_ENABLE);
         IntelPostingRead32(Dev, INTEL_REG_PIPEACONF);
+        Gen3ReleaseRing(Dev);
         Gen3SleepMs(20);
     }
 
@@ -833,10 +835,46 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 #pragma code_seg()
 // Non-paged Gen 3 hardware ops
 
+// The interrupt handler takes this lock as well.
+static KIRQL Gen3LockFlip(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    KIRQL OldIrql;
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+    KeAcquireSpinLockAtDpcLevel(&Dev->FlipLock);
+    return OldIrql;
+}
+
+static VOID Gen3UnlockFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ KIRQL OldIrql)
+{
+    KeReleaseSpinLockFromDpcLevel(&Dev->FlipLock);
+    KeLowerIrql(OldIrql);
+}
+
+static __inline BOOLEAN Gen3VBlankWanted(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->VSyncEnabled || Dev->FlipWatch;
+}
+
+// With FlipLock held. The commands themselves are already in memory.
+static VOID Gen3StartRing(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    Dev->RingHeld = FALSE;
+    IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, Dev->RingReady & GEN3_RING_TAIL_ADDR_MASK);
+    IntelPostingRead32(Dev, INTEL_REG_PRB0_TAIL);
+}
+
+VOID Gen3ReleaseRing(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    const KIRQL OldIrql = Gen3LockFlip(Dev);
+    if (Dev->RingHeld) Gen3StartRing(Dev);
+    Gen3UnlockFlip(Dev, OldIrql);
+}
+
 static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
                                       _In_    ULONG            Pipe,
                                       _In_    ULONG            Offset,
-                                      _In_    ULONG            Pitch)
+                                      _In_    ULONG            Pitch,
+                                      _In_    BOOLEAN          Immediate)
 {
     if ((Dev->MmioBase == NULL) || (Pipe != 0))
     {
@@ -847,10 +885,21 @@ static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
     {
         IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Pitch);
     }
-    KIRQL OldIrql;
-    KeRaiseIrql(HIGH_LEVEL, &OldIrql); // The interrupt handler takes this lock as well
-    KeAcquireSpinLockAtDpcLevel(&Dev->FlipLock);
+    const KIRQL OldIrql = Gen3LockFlip(Dev);
+    if (Immediate)
+    {
+        if (!Gen3VBlankWanted(Dev))
+        {
+            // Nobody followed the flips until now. The last one is on the screen.
+            Dev->ShownOffset = Dev->PrimaryOffset;
+            Dev->FlipLate = FALSE;
+            IntelWrite32(Dev, INTEL_REG_PIPEASTAT, GEN3_PIPESTAT_VBLANK_ENABLE | GEN3_PIPESTAT_VBLANK_STATUS);
+            IntelPostingRead32(Dev, INTEL_REG_PIPEASTAT);
+        }
+        Dev->FlipWatch = 120;
+    }
     const ULONG Before = IntelRead32(Dev, INTEL_REG_PIPEADSL) & GEN3_PIPEDSL_LINE_MASK;
+    const ULONG Previous = Dev->PrimaryOffset;
     Dev->PrimaryOffset = Offset;
     IntelWrite32(Dev, INTEL_REG_DSPABASE, Offset);
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
@@ -860,13 +909,13 @@ static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
     BOOLEAN Late = (IntelRead32(Dev, INTEL_REG_PIPEASTAT) & GEN3_PIPESTAT_VBLANK_STATUS) != 0;
     if (!Late && (After + 1 >= Dev->VActive || After < Before))
         Late = KeQueryPerformanceCounter(NULL).QuadPart - Dev->VSyncTime > Dev->VBlankTicks;
-    if (Late && Dev->VSyncEnabled)
+    if (Late && Gen3VBlankWanted(Dev))
     {
+        if (!Dev->FlipLate) Dev->LateShown = Previous;
         Dev->FlipLate = TRUE;
         Dev->LateFlips++;
     }
-    KeReleaseSpinLockFromDpcLevel(&Dev->FlipLock);
-    KeLowerIrql(OldIrql);
+    Gen3UnlockFlip(Dev, OldIrql);
 
     return STATUS_SUCCESS;
 }
@@ -1010,6 +1059,11 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
         head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
         if (head < GEN3_RING_SIZE && Gen3FreeBytes(head, Dev->RingTail) >= bytes + pad)
             break;
+        if (spin == 1000 && Dev->RingHeld)
+        {
+            Gen3ReleaseRing(Dev); // Held work fills the ring. Better a flash than a stop.
+            spin = 0;
+        }
         if (spin == 1000)
         {
             Dev->SubmissionStopped = TRUE;
@@ -1092,8 +1146,17 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
     // Flush WriteCombined ringbuffer writes before advancing PRB0_TAIL
     KeMemoryBarrier();
     if (Dev->ChipsetFlushPage != NULL) WRITE_REGISTER_ULONG(Dev->ChipsetFlushPage, 1);
-    IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, Dev->RingTail & GEN3_RING_TAIL_ADDR_MASK);
-    IntelPostingRead32(Dev, INTEL_REG_PRB0_TAIL);
+    const KIRQL flipIrql = Gen3LockFlip(Dev);
+    Dev->RingReady = Dev->RingTail;
+    if (!Dev->RingHeld && Dev->FlipWatch && Dev->PrimaryOffset != Dev->ShownOffset && Blt &&
+        IntelBltWrites(*Blt, Dev->ShownOffset - Dev->VidMmApertureOffset) &&
+        (IntelRead32(Dev, INTEL_REG_PIPEACONF) & GEN3_PIPECONF_ENABLE))
+    {
+        Dev->RingHeld = TRUE;
+        Dev->RingHolds++;
+    }
+    if (!Dev->RingHeld) Gen3StartRing(Dev);
+    Gen3UnlockFlip(Dev, flipIrql);
     KeReleaseSpinLock(&Dev->RingLock, oldIrql);
 
     return STATUS_SUCCESS;
@@ -1152,12 +1215,18 @@ static NTSTATUS Gen3Smoke(INTEL_HW_DEVICE* Dev, ULONG op, UINT32* pixels, UINT32
 VOID Gen3EnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable)
 {
     if (Dev->MmioBase == NULL) return;
+    const KIRQL OldIrql = Gen3LockFlip(Dev);
     Dev->VSyncEnabled = Enable;
-    if (!Dev->Powered) return; // Set on the way up
-    // Also clears any status latched while the source was off.
-    IntelWrite32(Dev, INTEL_REG_PIPEASTAT,
-                 (Enable ? GEN3_PIPESTAT_VBLANK_ENABLE : 0) | GEN3_PIPESTAT_VBLANK_STATUS);
-    IntelPostingRead32(Dev, INTEL_REG_PIPEASTAT);
+    // While immediate flips are watched the source is on already, and a status must not get
+    // lost. Without power it is set on the way up.
+    if (Dev->Powered && !Dev->FlipWatch)
+    {
+        // Also clears any status latched while the source was off.
+        IntelWrite32(Dev, INTEL_REG_PIPEASTAT,
+                     (Enable ? GEN3_PIPESTAT_VBLANK_ENABLE : 0) | GEN3_PIPESTAT_VBLANK_STATUS);
+        IntelPostingRead32(Dev, INTEL_REG_PIPEASTAT);
+    }
+    Gen3UnlockFlip(Dev, OldIrql);
 }
 
 static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEvents,
@@ -1184,16 +1253,20 @@ static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
     {
         KeAcquireSpinLockAtDpcLevel(&Dev->FlipLock);
         const ULONG Stat = IntelRead32(Dev, INTEL_REG_PIPEASTAT) & GEN3_PIPESTAT_STATUS_MASK;
-        IntelWrite32(Dev, INTEL_REG_PIPEASTAT,
-                     (Dev->VSyncEnabled ? GEN3_PIPESTAT_VBLANK_ENABLE : 0) | Stat);
-        IntelPostingRead32(Dev, INTEL_REG_PIPEASTAT);
-        if ((Stat & GEN3_PIPESTAT_VBLANK_STATUS) && Dev->VSyncEnabled)
+        const BOOLEAN VBlank = (Stat & GEN3_PIPESTAT_VBLANK_STATUS) && Gen3VBlankWanted(Dev);
+        if (VBlank)
         {
-            *OutEvents |= INTEL_HW_EVENT_VSYNC;
-            if (Dev->FlipLate) Dev->FlipLate = FALSE; // It reaches the screen with the next one
-            else Dev->ShownOffset = Dev->PrimaryOffset;
+            if (Dev->VSyncEnabled) *OutEvents |= INTEL_HW_EVENT_VSYNC;
+            // A late one reaches the screen with the next interrupt.
+            Dev->ShownOffset = Dev->FlipLate ? Dev->LateShown : Dev->PrimaryOffset;
+            Dev->FlipLate = FALSE;
             Dev->VSyncTime = KeQueryPerformanceCounter(NULL).QuadPart;
+            if (Dev->RingHeld && Dev->ShownOffset == Dev->PrimaryOffset) Gen3StartRing(Dev);
+            if (Dev->FlipWatch) Dev->FlipWatch--;
         }
+        IntelWrite32(Dev, INTEL_REG_PIPEASTAT,
+                     (Gen3VBlankWanted(Dev) ? GEN3_PIPESTAT_VBLANK_ENABLE : 0) | Stat);
+        IntelPostingRead32(Dev, INTEL_REG_PIPEASTAT);
         KeReleaseSpinLockFromDpcLevel(&Dev->FlipLock);
     }
 

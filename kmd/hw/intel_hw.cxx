@@ -330,14 +330,15 @@ VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
 NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
                                   _In_    ULONG            Pipe,
                                   _In_    ULONG            Offset,
-                                  _In_    ULONG            Pitch)
+                                  _In_    ULONG            Pitch,
+                                  _In_    BOOLEAN          Immediate)
 {
     if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetPrimarySurface == NULL))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
-    return Dev->Ops->SetPrimarySurface(Dev, Pipe, Offset, Pitch);
+    return Dev->Ops->SetPrimarySurface(Dev, Pipe, Offset, Pitch, Immediate);
 }
 
 VOID IntelHwShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible)

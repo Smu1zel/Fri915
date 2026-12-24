@@ -153,8 +153,31 @@ static void checkCapture(const char* path)
     puts("PASS Mesa capture, relocation and invalid packet rejection");
 }
 
+// Decides what has to wait until a flipped-out surface has left the screen.
+static void checkWrites()
+{
+    INTEL_BLT b = {};
+    assert(!IntelBltWrites(b, 0));
+    b.Count = 1;
+    b.Dst.Offset = 0x1000;
+    assert(IntelBltWrites(b, 0x1000) && !IntelBltWrites(b, 0));
+    b = {};
+    b.RenderOp = INTEL_RENDER_EXEC;
+    b.Count = 5; // Relocations
+    assert(!IntelBltWrites(b, 0));
+    for (ULONG i = 0; i < INTEL_BLT_MAX_WRITES; ++i)
+        for (int again = 0; again < 3; ++again) IntelBltAddWrite(b, i * 4096);
+    assert(b.WriteCount == INTEL_BLT_MAX_WRITES);
+    for (ULONG i = 0; i < INTEL_BLT_MAX_WRITES; ++i) assert(IntelBltWrites(b, i * 4096));
+    assert(!IntelBltWrites(b, 0x100000));
+    for (ULONG i = 0; i < 3; ++i) IntelBltAddWrite(b, 0x200000 + i * 4096);
+    assert(IntelBltWrites(b, 0x100000) && b.WriteCount == INTEL_BLT_MAX_WRITES + 1);
+    puts("PASS written surfaces");
+}
+
 int main(int argc, char** argv)
 {
+    checkWrites();
     static_assert(sizeof(IGFX_BATCH_COMMAND) == 492, "Batch ABI mismatch");
     assert(IntelCoordLimit(1) == 0x3f800000 && IntelCoordLimit(321) == 0x43a08000 &&
            IntelCoordLimit(1024) == 0x44800000);
