@@ -40,7 +40,6 @@
   <ItemGroup>
     <None Include="build-icd.ps1" />
     <None Include="setup.ps1" />
-    <None Include="prepare-llvm.ps1" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

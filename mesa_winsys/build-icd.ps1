@@ -2,24 +2,21 @@
 # Direct3D driver (igfxumd32.dll), which is Gallium Nine behind the D3DDDI interface.
 # All land in mesa_winsys\out, where kmd\igfxkmd.vcxproj picks them up for the package.
 #
-# setup.ps1 downloads the compiler, LLVM and Mesa's Python modules at the first run. Still
+# setup.ps1 downloads the compiler and Mesa's Python modules at the first run. Still
 # needed on the PC: MSYS2 with bison and flex, Python 3.9 or later, Visual Studio 2019 and the
 # Windows 10 2004 SDK and WDK (19041). The bridge and the headers of Direct3D come from those.
-# Vertex shaders run on the CPU and need LLVM to be fast. -NoLlvm builds the slow interpreter
-# instead, which makes the file about 60 MB smaller.
+# Vertex shaders run on the CPU. Mesa's draw_vs_sse.c compiles them, without LLVM.
 # Every change of the settings here starts the Mesa build over by itself.
 param(
     [string]$Msys = 'C:\msys64',
     [string]$Mesa,
     [string]$Build,
     [string]$Mingw,
-    [string]$Llvm,
     # From the Pentium M of the first 915GM laptops to the Atom of Pineview. Programs call the
     # drivers with a stack that is aligned to 4 bytes only, hence the last one.
     [string[]]$Flags = @('-march=pentium-m', '-mtune=generic', '-mfpmath=sse', '-mstackrealign'),
     [string]$Kit = "${env:ProgramFiles(x86)}\Windows Kits\10\Include\10.0.19041.0",
     [string]$FlagList, # The same separated by commas, from mesa.vcxproj
-    [switch]$NoLlvm,
     [switch]$Rebuild,
     [switch]$Clean,
     [int]$Jobs = [Math]::Max(2, [Environment]::ProcessorCount - 2)
@@ -30,7 +27,6 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (!$Mesa) { $Mesa = Join-Path $here '..\..\mesa-fri915' }
 if (!$Build) { $Build = Join-Path $here 'build' }
 if (!$Mingw) { $Mingw = Join-Path $here 'toolchain\mingw32' }
-if (!$Llvm) { $Llvm = Join-Path $here 'llvm\mingw32' }
 if (!(Test-Path "$Mesa\src\gallium\targets\d3d9umd")) { throw "No mesa-fri915 in $Mesa. Clone it next to Fri915 or pass -Mesa." }
 $Mesa = (Resolve-Path $Mesa).Path
 if ($FlagList) { $Flags = $FlagList -split ',' }
@@ -40,11 +36,12 @@ if ($Clean) {
         Where-Object { Test-Path $_ } | Remove-Item
     return
 }
-& (Join-Path $here 'setup.ps1') -Msys $Msys -NoLlvm:$NoLlvm
+& (Join-Path $here 'setup.ps1') -Msys $Msys
 $root = (Resolve-Path (Join-Path $here '..')).Path
 $out = Join-Path $here 'out'
 New-Item -ItemType Directory -Force $out, $Build | Out-Null
 $path = $env:Path
+$arch = $env:PROCESSOR_ARCHITECTURE, $env:PROCESSOR_ARCHITEW6432
 $ninja = @("$Msys\mingw64\bin\ninja.exe", "$Msys\ucrt64\bin\ninja.exe") + @(Get-Command ninja.exe -ErrorAction SilentlyContinue |
     ForEach-Object { $_.Definition }) | Where-Object { Test-Path $_ } | Select-Object -First 1
 # Not Python for the MSYS shell in usr\bin: it does not take Windows paths.
@@ -53,20 +50,15 @@ $python = @("$Msys\mingw64\bin\python.exe", "$Msys\ucrt64\bin\python.exe") + @(G
         (Test-Path $_) -and $_ -notmatch 'WindowsApps|\\usr\\bin\\' -and
         (& $_ -c 'import sys; print(sys.version_info >= (3, 9))') -eq 'True' } | Select-Object -First 1
 if (!$python) { throw 'Python 3.9 or later is missing (https://www.python.org)' }
-$llvmOptions = @('-Dllvm=disabled')
-if (!$NoLlvm) {
-    if (!(Test-Path "$Llvm\lib\libLLVMFri915Once.a")) { throw "No prepared LLVM in $Llvm. Run setup.ps1 or pass -NoLlvm." }
-    $dir = (Resolve-Path $Llvm).Path.Replace('\', '/')
-    # Meson would rather take the 64-bit LLVM of MSYS2 if there is one.
-    $llvmOptions = @('--force-fallback-for=llvm', '-Dllvm=enabled', '-Dshared-llvm=disabled',
-        '-Ddraw-use-llvm=true', "-Dllvm:llvm-dir=$dir")
-}
 
 try {
     # Meson and Python are 64-bit. The compiler and the libraries are 32-bit.
     $env:Path = "$Mingw\bin;$(Split-Path $python);$Msys\usr\bin;$env:SystemRoot\System32"
     $env:PKG_CONFIG_LIBDIR = "$Mingw\lib\pkgconfig"
     $env:PYTHONPATH = Join-Path $here 'toolchain\python'
+    # Meson takes the processor from here, and a 64-bit shell would make it build for x64.
+    $env:PROCESSOR_ARCHITECTURE = 'x86'
+    $env:PROCESSOR_ARCHITEW6432 = $null
     if ((& "$Mingw\bin\gcc.exe" -dumpmachine) -ne 'i686-w64-mingw32') { throw 'Expected MinGW i686' }
 
     if (!(Test-Path "$Kit\um\d3dumddi.h")) { throw "No WDK headers in $Kit" }
@@ -88,7 +80,7 @@ try {
     $options = @('-Dgallium-nine=true', "-Dgallium-d3d9umd-kmd-include=$common",
         "-Dgallium-d3d9umd-kit-include=['$k/um','$k/shared']",
         '--buildtype=release', '-Db_ndebug=true', '-Dprefer_static=true', '--wrap-mode=nodownload',
-        '-Dplatforms=windows', '-Dgallium-drivers=i915,softpipe', '-Dvulkan-drivers=[]') + $llvmOptions + @(
+        '-Dplatforms=windows', '-Dgallium-drivers=i915,softpipe', '-Dvulkan-drivers=[]', '-Dllvm=disabled',
         '-Dmin-windows-version=7', '-Dglx=disabled', '-Degl=disabled', '-Dgles1=disabled', '-Dgles2=disabled',
         '-Dxmlconfig=disabled', '-Dzstd=disabled', '-Dshared-glapi=enabled', '-Dlibunwind=disabled',
         '-Dgallium-extra-hud=false', "-Dc_args=$compile", "-Dcpp_args=$compile", "-Dc_link_args=$link", "-Dcpp_link_args=$link")
@@ -98,9 +90,12 @@ try {
     $same = !$Rebuild -and (Test-Path "$Build\build.ninja") -and (Test-Path $stamp) -and ([IO.File]::ReadAllText($stamp) -eq $settings)
     if (!$same) {
         [IO.File]::WriteAllText("$Build.ini", ($machine -join "`n") + "`n")
-        $again = @() # Wiping empties the build folder, so the file with the tools lies next to it
-        if (Test-Path "$Build\meson-private\coredata.dat") { $again += '--wipe' }
-        & $python -m mesonbuild.mesonmain setup @again $Build $Mesa --native-file "$Build.ini" @options
+        # Start over in an empty folder. Meson's --wipe would keep the options of the last time.
+        if (Test-Path "$Build\meson-private") {
+            Remove-Item -Recurse -Force $Build
+            New-Item -ItemType Directory $Build | Out-Null
+        }
+        & $python -m mesonbuild.mesonmain setup $Build $Mesa --native-file "$Build.ini" @options
         if ($LASTEXITCODE) { throw 'Mesa configuration failed' }
         [IO.File]::WriteAllText($stamp, $settings)
     }
@@ -116,6 +111,7 @@ try {
 } finally {
     $env:Path = $path
     $env:PKG_CONFIG_LIBDIR = $env:PYTHONPATH = $null
+    $env:PROCESSOR_ARCHITECTURE, $env:PROCESSOR_ARCHITEW6432 = $arch
 }
 
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -version '[16,17)' -property installationPath

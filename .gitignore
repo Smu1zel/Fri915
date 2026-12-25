@@ -5,7 +5,7 @@
 /mesa_winsys/build.ini
 /mesa_winsys/out/
 
-# LLVM libraries unpacked by mesa_winsys/prepare-llvm.ps1
+# LLVM, which versions before 8.14.1.24 needed
 /mesa_winsys/llvm/
 
 # Compiler and Python modules downloaded by mesa_winsys/setup.ps1

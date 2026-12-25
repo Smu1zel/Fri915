@@ -1,12 +1,11 @@
-# Get what build-icd.ps1 needs, once: 32-bit GCC, the Python modules of Mesa and LLVM.
-# Everything lands in mesa_winsys\toolchain and mesa_winsys\llvm, which Git ignores.
+# Get what build-icd.ps1 needs, once: 32-bit GCC and the Python modules of Mesa.
+# Everything lands in mesa_winsys\toolchain, which Git ignores.
 # Nothing on the PC is changed. build-icd.ps1 runs this by itself.
 #
 # MSYS2 dropped its 32-bit compiler, but its server still has the old packages. These fit
-# together and are checked against their SHA-256. LLVM 20 was built with this GCC.
+# together and are checked against their SHA-256.
 param(
-    [string]$Msys = 'C:\msys64',
-    [switch]$NoLlvm
+    [string]$Msys = 'C:\msys64'
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path # Windows 7 has no $PSScriptRoot in scripts
@@ -41,7 +40,6 @@ $compiler = @(
     @('libtre-git-r177.07e66d0-2', '1696426f6ffecd239e4664c0f64b460144a90da440cf680e9bc32f32b71ceafb'),
     @('windows-default-manifest-6.4-4', 'd17fe93371dde88f46ccdee399320b9e5b4d9a9dcc5f090d1e333d2d6989b105')
 )
-$llvm = @('llvm-20.1.8-2', '37d141fde9fdfc1be0df2fb95cfdc850d11bdb40c9ab4f4b41b45da9f951a297')
 # All of them run without a compiled part, so any Python from 3.9 on will do.
 $pypi = 'https://files.pythonhosted.org/packages/'
 $modules = @(
@@ -94,11 +92,6 @@ try {
             if ($LASTEXITCODE) { throw "Unpacking $file failed" }
         }
         Set-Content "$root\python.ok" 'ok'
-    }
-    if (!$NoLlvm -and !(Test-Path "$here\llvm\mingw32\lib\libLLVMFri915Once.a")) {
-        Write-Host 'Getting LLVM'
-        $file = Get-Package ($mingw -f $llvm[0]) $llvm[1]
-        & (Join-Path $here 'prepare-llvm.ps1') -Package $file -Msys $Msys -Mingw "$root\mingw32"
     }
 } finally {
     $env:Path = $path
