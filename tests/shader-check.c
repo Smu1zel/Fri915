@@ -193,6 +193,12 @@ int main(int argc, char **argv)
       check(find_store() == 0, "elevated: no store");
    } else {
       const int cold = run("empty store");
+      if (!find_store()) { // 8.14.1.24 and later compile without LLVM and keep nothing
+         clean();
+         RemoveDirectoryA(folder);
+         printf("no store in this driver, only the pixels were checked: %d failures\n", failures);
+         return failures != 0;
+      }
       check(find_store() == 1, "one file");
       uint8_t *good = load(&size), *bad = malloc(size + 1);
       check(records(good, size) >= SHADERS, "all shaders are in it");

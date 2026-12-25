@@ -448,6 +448,15 @@ static const DWORD ps_code[] = {
     0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff,       // mov oC0, r0
 };
 
+static const DWORD vs_relative_code[] = {
+    0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000,       // vs_2_0, dcl_position v0
+    0x0200001f, 0x80000005, 0x900f0001,                   // dcl_texcoord v1
+    0x0200002e, 0xb0010000, 0x90000001,                   // mova a0.x, v1.x
+    0x02000001, 0xc00f0000, 0x90e40000,                   // mov oPos, v0
+    0x03000001, 0xd00f0000, 0xa0e42001, 0xb0000000,       // mov oD0, c1[a0.x]
+    0x0000ffff,
+};
+
 static void scenes()
 {
     const UINT RT = FLAG(RenderTarget), TEX = FLAG(Texture);
@@ -671,6 +680,30 @@ static void scenes()
     um(quad, sizeof(Vertex));
     draw(D3DPT_TRIANGLESTRIP, 2);
     is(rt, 50, 32, 0x008000);
+
+    // A bone number that does not exist must not be read from behind the constants. Unused
+    // vertices at the end of a group of four have any number.
+    step = "relative constants";
+    D3DDDIARG_CREATEVERTEXSHADERFUNC cr = {sizeof(vs_relative_code), NULL};
+    OK(f.pfnCreateVertexShaderFunc(dev, &cr, (const UINT*)vs_relative_code));
+    OK(f.pfnSetVertexShaderFunc(dev, cr.ShaderHandle));
+    OK(f.pfnSetPixelShaderConst(dev, &pk, pc));
+    const float bone[4] = {0, 0.5f, 1, 1};
+    const D3DDDIARG_SETVERTEXSHADERCONST bk = {3, 1};
+    OK(f.pfnSetVertexShaderConst(dev, &bk, bone));
+    for (const float number : {2.0f, 30000.0f, 900000.0f, 5e8f, -30000.0f, -5e8f, 2.0f})
+    {
+        const Vertex v[5] = {{-1, 1, 0.5f, 1, 0, number, 0}, {1, 1, 0.5f, 1, 0, number, 0},
+                             {-1, -1, 0.5f, 1, 0, number, 0}, {1, -1, 0.5f, 1, 0, number, 0},
+                             {1, -1, 0.5f, 1, 0, number, 0}};
+        clear(0xff400000);
+        um(v, sizeof(Vertex));
+        draw(D3DPT_TRIANGLESTRIP, 3);
+        is(rt, 32, 32, number == 2.0f ? 0x0080ff : 0);
+    }
+    OK(f.pfnSetVertexShaderFunc(dev, cv.ShaderHandle));
+    OK(f.pfnSetPixelShaderConst(dev, &pk, pc2));
+    OK(f.pfnDeleteVertexShaderFunc(dev, cr.ShaderHandle));
 
     step = "state sets";
     D3DDDIARG_STATESET st = {};
