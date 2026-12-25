@@ -504,7 +504,26 @@ static void scenes()
     rect(0, 0, 64, 64, 0.75f, 0xff0000ff);
     is(rt, 10, 30, 0xff0000);
     is(rt, 50, 30, 0x0000ff);
+
+    // Chess Titans writes the text of its balloon this way. The tests have to pass.
+    step = "depth and stencil test without a depth buffer";
+    const D3DDDIARG_SETDEPTHSTENCIL none = {NULL};
+    OK(f.pfnSetDepthStencil(dev, &none));
+    HANDLE text = create(D3DFMT_A8R8G8B8, 0, RT | TEX, {surf(SIDE, SIDE)});
+    target(text);
+    clear(0);
+    rect(0, 0, 32, 64, 0.5f, 0xffffff00);
+    is(text, 10, 30, 0xffff00);
+    is(text, 50, 30, 0);
     rs(D3DRS_ZENABLE, FALSE);
+    rs(D3DRS_STENCILENABLE, TRUE);
+    rs(D3DRS_STENCILFUNC, D3DCMP_ALWAYS);
+    rect(32, 0, 64, 64, 0.5f, 0xff00ffff);
+    is(text, 50, 30, 0x00ffff);
+    rs(D3DRS_STENCILENABLE, FALSE);
+    target(rt);
+    OK(f.pfnSetDepthStencil(dev, &ds));
+    destroy(text);
 
     step = "blending";
     clear(0xff0000ff);
