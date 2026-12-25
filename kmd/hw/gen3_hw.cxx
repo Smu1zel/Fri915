@@ -382,6 +382,21 @@ static VOID Gen3InitChipsetFlush(_Inout_ INTEL_HW_DEVICE* Dev)
         IGFX_LOG_ERR("The BIOS has set up no chipset flush page. The GPU may miss the latest writes");
 }
 
+// Pipe A sends at most 90 % of this many pixels per second one by one, else in pairs.
+static VOID Gen3InitCoreClock(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (IntelIs915Mobile(Dev))
+    {
+        // Set by the BIOS, in the configuration space of the graphics (GCFGC)
+        Dev->CoreClockKHz = Dev->Gcfgc & 0x80 ? 133000 : (Dev->Gcfgc & 0x70) == 0x40 ? 333000 : 190000;
+    }
+    else if (!Dev->ChipInfo->HasDpllMultiplier) Dev->CoreClockKHz = 333000;
+    else Dev->CoreClockKHz = Dev->ChipInfo->IsMobile ? 200000 : 400000;
+    IGFX_LOG_INFO("Display core clock %lu MHz", Dev->CoreClockKHz / 1000);
+}
+
 static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo)
 {
     PAGED_CODE();
@@ -470,6 +485,7 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
     }
 
     Gen3InitChipsetFlush(Dev);
+    Gen3InitCoreClock(Dev);
     Gen3DetectOutput(Dev);
     Gen3CursorInit(Dev);
     Gen3GammaLinear(Dev->Gamma);
@@ -780,7 +796,8 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     if (Dev->SdvoPort) Gen3SdvoProgram(Dev, Timing, Multiplier);
 
     // 7. Enable Pipe A
-    IntelWrite32(Dev, INTEL_REG_PIPEACONF, GEN3_PIPECONF_ENABLE);
+    const BOOLEAN DoubleWide = Timing->PixelClockKHz > Dev->CoreClockKHz * 9 / 10;
+    IntelWrite32(Dev, INTEL_REG_PIPEACONF, GEN3_PIPECONF_ENABLE | (DoubleWide ? GEN3_PIPECONF_DOUBLE_WIDE : 0));
     IntelPostingRead32(Dev, INTEL_REG_PIPEACONF);
     Gen3SleepMs(5);
     Gen3SetGamma(Dev, Dev->Gamma);

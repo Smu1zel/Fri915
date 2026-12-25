@@ -107,7 +107,7 @@ Environment:
 
 // PIPEACONF / PIPEBCONF bits
 #define GEN3_PIPECONF_ENABLE            (1u << 31)
-#define GEN3_PIPECONF_STATE             (1u << 30)
+#define GEN3_PIPECONF_DOUBLE_WIDE       (1u << 30)  // Two pixels per clock, pipe A only
 
 // DSPACNTR / DSPBCNTR bits
 #define GEN3_DISPPLANE_ENABLE           (1u << 31)

@@ -244,6 +244,10 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
     Dev->RevisionId = PciHeader.RevisionID;
     Dev->SubsysId   = ((ULONG)PciHeader.u.type0.SubSystemID << 16) | PciHeader.u.type0.SubVendorID;
 
+    if (!NT_SUCCESS(DxgkInterface->DxgkCbReadDeviceSpace(DxgkInterface->DeviceHandle, DXGK_WHICHSPACE_CONFIG,
+                                                         &Dev->Gcfgc, 0xF0, sizeof(Dev->Gcfgc), &BytesRead)) ||
+        BytesRead < sizeof(Dev->Gcfgc)) Dev->Gcfgc = 0;
+
     IGFX_LOG_INFO("Probed PCI device VEN_%04X&DEV_%04X (Rev 0x%02X, Subsys 0x%08X)",
                   Dev->VendorId, Dev->DeviceId, Dev->RevisionId, Dev->SubsysId);
 

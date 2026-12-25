@@ -181,6 +181,8 @@ typedef struct _INTEL_HW_DEVICE
     USHORT                 SdvoOutput;
     UCHAR                  SdvoSlave;
     UCHAR                  SdvoDdcBus;
+    USHORT                 Gcfgc;           // Clock settings in the configuration space
+    ULONG                  CoreClockKHz;    // Of the display engine
     // Flip tracking, see gen3_flip.hxx. Work that must wait stays in the ring, with all
     // that follows it, until the interrupt moves the tail.
     KSPIN_LOCK             FlipLock;        // Taken at HIGH_LEVEL outside the interrupt handler, after RingLock
@@ -319,6 +321,11 @@ ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev);
 const INTEL_DISPLAY_TIMING* IntelHwGetFallbackModes(_Out_ ULONG* Count);
 const INTEL_DISPLAY_TIMING* IntelHwFindFallbackMode(_In_ ULONG Width, _In_ ULONG Height);
 const INTEL_DISPLAY_TIMING* IntelHwGetPreferredFallbackMode(VOID);
+
+static __inline bool IntelIs915Mobile(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->ChipInfo->IsMobile && !Dev->ChipInfo->HasDpllMultiplier;
+}
 
 // MMIO helpers (valid when Dev->MmioBase != NULL)
 static __inline ULONG IntelRead32(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG RegOffset)
