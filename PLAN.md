@@ -94,7 +94,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] The palette of pipe A has 256 entries with 8 bits per color. The picture and the pointer go through it in all modes. Every mode change writes it again. The default is exactly linear, so colors stay the same.
   - [x] Ramps from `SetDeviceGammaRamp`, from Direct3D 9 in full screen and from the logon fade reach the chip, and the old ramp is back afterwards. The palette is also right after the monitor was off, after 16-bit modes and after one sleep. This was read back from the chip with a test build.
   - [x] `gamma-check` sets ramps, `gamma-test` checks the conversion on the build PC. Windows remembers a ramp even if the driver refuses it, so `gamma-check` alone proves nothing: look at the screen (`gamma-check show 60 5`).
-  - [ ] Look at the colors of a 16-bit mode on a display. The capture device was stuck when this was tested.
+  - [x] Watched through PiKVM: the welcome screen fades to black and the desktop fades in. Color bars in a 16-bit mode look like those with 32 bits, and white stays full white. Light grays look slightly green, because green has one bit more and rounds up there.
   - [ ] SX280 not tested.
 
 ### Milestone 3: OpenGL 2.1 via Mesa 25.1 `i915g` (Path A)
