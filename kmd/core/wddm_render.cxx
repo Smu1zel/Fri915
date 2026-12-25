@@ -58,6 +58,9 @@ static ULONG GetBppForD3dFormat(_In_ D3DDDIFORMAT Format)
     }
 }
 
+// Largest side of a surface. Keeps the size of one with 32 bits per pixel below 4 GB.
+#define IGFX_MAX_SIDE 32767u
+
 #pragma code_seg("PAGE")
 
 NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
@@ -91,6 +94,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
         case D3DKMDT_STANDARDALLOCATION_SHAREDPRIMARYSURFACE:
         {
             const D3DKMDT_SHAREDPRIMARYSURFACEDATA* Data = pArgs->pCreateSharedPrimarySurfaceData;
+            if (Data->Width > IGFX_MAX_SIDE || Data->Height > IGFX_MAX_SIDE) return STATUS_INVALID_PARAMETER;
             Priv->Width = Data->Width;
             Priv->Height = Data->Height;
             Priv->Format = (UINT32)Data->Format;
@@ -105,6 +109,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
         case D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE:
         {
             const D3DKMDT_SHADOWSURFACEDATA* Data = pArgs->pCreateShadowSurfaceData;
+            if (Data->Width > IGFX_MAX_SIDE || Data->Height > IGFX_MAX_SIDE) return STATUS_INVALID_PARAMETER;
             Priv->Width = Data->Width;
             Priv->Height = Data->Height;
             Priv->Format = (UINT32)Data->Format;
@@ -118,6 +123,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
         case D3DKMDT_STANDARDALLOCATION_STAGINGSURFACE:
         {
             const D3DKMDT_STAGINGSURFACEDATA* Data = pArgs->pCreateStagingSurfaceData;
+            if (Data->Width > IGFX_MAX_SIDE || Data->Height > IGFX_MAX_SIDE) return STATUS_INVALID_PARAMETER;
             Priv->Width = Data->Width;
             Priv->Height = Data->Height;
             Priv->Format = (UINT32)D3DDDIFMT_X8R8G8B8;
@@ -131,6 +137,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
         case D3DKMDT_STANDARDALLOCATION_GDISURFACE:
         {
             const D3DKMDT_GDISURFACEDATA* Data = pArgs->pCreateGdiSurfaceData;
+            if (Data->Width > IGFX_MAX_SIDE || Data->Height > IGFX_MAX_SIDE) return STATUS_INVALID_PARAMETER;
             Priv->GdiType = (UINT32)Data->Type;
             Priv->Width = Data->Width;
             Priv->Height = Data->Height;
