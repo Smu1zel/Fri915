@@ -78,7 +78,7 @@ typedef struct _INTEL_DISPLAY_TIMING
 #define INTEL_POINTER_SIDE 64u
 
 // Room for the registers that are kept during sleep
-#define INTEL_SAVED_REGS 48u
+#define INTEL_SAVED_REGS 56u
 
 typedef struct _INTEL_HW_DEVICE INTEL_HW_DEVICE;
 
@@ -321,6 +321,11 @@ ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev);
 const INTEL_DISPLAY_TIMING* IntelHwGetFallbackModes(_Out_ ULONG* Count);
 const INTEL_DISPLAY_TIMING* IntelHwFindFallbackMode(_In_ ULONG Width, _In_ ULONG Height);
 const INTEL_DISPLAY_TIMING* IntelHwGetPreferredFallbackMode(VOID);
+
+static __inline bool IntelIs945(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->ChipInfo->HasDpllMultiplier && !Dev->ChipInfo->NeedsGfxHws;
+}
 
 static __inline bool IntelIs915Mobile(_In_ const INTEL_HW_DEVICE* Dev)
 {

@@ -655,6 +655,28 @@ static VOID Gen3SetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(GEN3_GAMMA_ENT
     IntelPostingRead32(Dev, INTEL_REG_PALETTE_A);
 }
 
+// How early the display asks for memory. The BIOS set this up for its own mode, and too late
+// a request makes the picture flicker. Memory self refresh was tuned for that mode as well.
+static VOID Gen3SetFifo(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG ClockKHz, _In_ ULONG BytesPerPixel)
+{
+    PAGED_CODE();
+
+    if (Dev->ChipInfo->IsPineview)
+    {
+        // Has a much larger FIFO, whose levels do not depend on the mode.
+        IntelWrite32(Dev, INTEL_REG_DSPFW3, IntelRead32(Dev, INTEL_REG_DSPFW3) & ~GEN3_DSPFW3_SELF_REFRESH);
+        return;
+    }
+    if (IntelIs945(Dev)) IntelWrite32(Dev, INTEL_REG_FW_BLC_SELF, GEN3_FW_BLC_SELF_ENABLE_MASK);
+    else if (IntelIs915Mobile(Dev)) IntelWrite32(Dev, INTEL_REG_INSTPM, GEN3_INSTPM_SELF_REFRESH << GEN3_MASK_SHIFT);
+    const ULONG Split = IntelRead32(Dev, INTEL_REG_DSPARB), Before = IntelRead32(Dev, INTEL_REG_FW_BLC);
+    const ULONG Levels = Gen3FifoLevels(Split, ClockKHz, BytesPerPixel);
+    IntelWrite32(Dev, INTEL_REG_FW_BLC, Levels);
+    IntelWrite32(Dev, INTEL_REG_FW_BLC2, GEN3_FW_BLC2_CURSOR);
+    IntelPostingRead32(Dev, INTEL_REG_FW_BLC2);
+    IGFX_LOG_INFO("Display FIFO: DSPARB=%08X FW_BLC=%08X, was %08X", Split, Levels, Before);
+}
+
 static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                             _In_    ULONG                       Pipe,
                             _In_    const INTEL_DISPLAY_TIMING* Timing)
@@ -794,6 +816,8 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     // The encoder needs its timings before the link starts.
     if (Dev->SdvoPort) Gen3SdvoProgram(Dev, Timing, Multiplier);
+
+    Gen3SetFifo(Dev, Timing->PixelClockKHz, Timing->BitsPerPixel / 8);
 
     // 7. Enable Pipe A
     const BOOLEAN DoubleWide = Timing->PixelClockKHz > Dev->CoreClockKHz * 9 / 10;

@@ -59,6 +59,7 @@ Environment:
 #define INTEL_REG_ACTHD             0x020C8
 #define INTEL_REG_FW_BLC            0x020D8
 #define INTEL_REG_FW_BLC2           0x020DC
+#define INTEL_REG_FW_BLC_SELF       0x020E0
 #define INTEL_REG_MI_ARB_STATE      0x020E4
 #define INTEL_REG_CACHE_MODE_0      0x02120
 
@@ -115,6 +116,9 @@ Environment:
 
 // Common Primary Plane A / B Registers
 #define INTEL_REG_DSPARB            0x70030
+#define INTEL_REG_DSPFW1            0x70034 // Pineview
+#define INTEL_REG_DSPFW2            0x70038
+#define INTEL_REG_DSPFW3            0x7003C
 #define INTEL_REG_CURACNTR          0x70080
 #define INTEL_REG_CURABASE          0x70084
 #define INTEL_REG_CURAPOS           0x70088

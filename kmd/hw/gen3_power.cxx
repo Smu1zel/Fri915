@@ -28,9 +28,9 @@ Environment:
 
 #pragma code_seg("PAGE")
 
-// Set up by the BIOS and never touched by this driver. The upper half of a masked
+// Set up by the BIOS and hardly touched by this driver. The upper half of a masked
 // register selects the bits that a write changes.
-static const struct { ULONG Reg; BOOLEAN Masked; } g_BiosRegs[] =
+static const struct { ULONG Reg; BOOLEAN Masked; BOOLEAN PineviewOnly; } g_BiosRegs[] =
 {
     { INTEL_REG_INSTPM,        TRUE  },
     { INTEL_REG_MI_ARB_STATE,  TRUE  },
@@ -42,6 +42,9 @@ static const struct { ULONG Reg; BOOLEAN Masked; } g_BiosRegs[] =
     { INTEL_REG_DSPCLK_GATE_D, FALSE },
     { INTEL_REG_RENCLK_GATE_D1, FALSE },
     { INTEL_REG_RENCLK_GATE_D2, FALSE },
+    { INTEL_REG_DSPFW1,        FALSE, TRUE },
+    { INTEL_REG_DSPFW2,        FALSE, TRUE },
+    { INTEL_REG_DSPFW3,        FALSE, TRUE },
 };
 // Scratch registers that the video BIOS keeps its own state in
 static const struct { ULONG Reg; ULONG Count; } g_BiosScratch[] =
@@ -91,12 +94,17 @@ VOID Gen3PowerCleanup(_Inout_ INTEL_HW_DEVICE* Dev)
     }
 }
 
+static BOOLEAN ChipHasReg(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG i)
+{
+    return !g_BiosRegs[i].PineviewOnly || Dev->ChipInfo->IsPineview;
+}
+
 static VOID SaveBiosRegs(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     ULONG n = 0;
     for (ULONG i = 0; i < RTL_NUMBER_OF(g_BiosRegs); ++i)
     {
-        Dev->SavedRegs[n++] = IntelRead32(Dev, g_BiosRegs[i].Reg);
+        Dev->SavedRegs[n++] = ChipHasReg(Dev, i) ? IntelRead32(Dev, g_BiosRegs[i].Reg) : 0;
     }
     for (ULONG i = 0; i < RTL_NUMBER_OF(g_BiosScratch); ++i)
     {
@@ -112,6 +120,7 @@ static VOID RestoreBiosRegs(_Inout_ INTEL_HW_DEVICE* Dev)
     ULONG n = 0;
     for (ULONG i = 0; i < RTL_NUMBER_OF(g_BiosRegs); ++i, ++n)
     {
+        if (!ChipHasReg(Dev, i)) continue;
         const ULONG Now = IntelRead32(Dev, g_BiosRegs[i].Reg);
         if (Now == Dev->SavedRegs[n]) continue;
         IGFX_LOG_INFO("  %05X: %08X after sleep, was %08X", g_BiosRegs[i].Reg, Now, Dev->SavedRegs[n]);

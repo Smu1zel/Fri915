@@ -1,4 +1,4 @@
-// MS-PL. Display clocks of Gen 3. No hardware access and no floating point, so
+// MS-PL. Display clocks and FIFO levels of Gen 3. No hardware access and no floating point, so
 // tests/timing-test.cpp can check every chip on the build PC.
 // The limits and formulas are those of Linux 2.6.39.
 #pragma once
@@ -79,4 +79,20 @@ inline BOOLEAN Gen3FindPll(const GEN3_PLL_LIMITS& l, ULONG TargetKHz, GEN3_PLL* 
 inline ULONG Gen3PllDivisors(BOOLEAN Pineview, const GEN3_PLL& p)
 {
     return (Pineview ? 1u << p.N : p.N) << 16 | p.M1 << 8 | p.M2;
+}
+
+// Entries of 64 bytes left in a display FIFO when it asks for more. Memory may take 5 us.
+inline ULONG Gen3FifoLevel(ULONG Entries, ULONG ClockKHz, ULONG BytesPerPixel)
+{
+    const ULONG Needed = (ClockKHz / 1000 * BytesPerPixel * 5 + 63) / 64 + 2;
+    if (Entries <= Needed) return 1;
+    return Entries - Needed > 0x3F ? 0x3F : Entries - Needed;
+}
+
+// Low half: plane A, high half: plane B, both with bursts of 8. This driver uses plane A only.
+inline ULONG Gen3FifoLevels(ULONG Dsparb, ULONG ClockKHz, ULONG BytesPerPixel)
+{
+    const ULONG A = Dsparb & 0x7F, C = Dsparb >> 7 & 0x7F;
+    const ULONG B = C > A + 2 ? C - A - 2 : 1;
+    return 1u << 24 | 1u << 8 | (B > 0x3F ? 0x3Fu : B) << 16 | Gen3FifoLevel(A, ClockKHz, BytesPerPixel);
 }

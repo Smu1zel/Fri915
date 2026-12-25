@@ -1,4 +1,5 @@
-// Checks kmd/hw/gen3_timing.hxx on the build PC: the clock of every mode on every chip.
+// Checks kmd/hw/gen3_timing.hxx on the build PC: the clock of every mode on every chip and the
+// FIFO levels.
 // cl /nologo /W4 /O2 /EHsc timing-test.cpp
 #include <windows.h>
 #include <math.h>
@@ -47,6 +48,15 @@ int main()
         }
     GEN3_PLL none;
     Check(!Gen3FindPll(Gen3PllLimits(FALSE, 1000), 1000, &none), "too slow a clock", 0, 0, 0);
+
+    for (ULONG split = 0; split <= 127; ++split)
+        for (ULONG khz = 25000; khz <= 210000; khz += 5000)
+            for (ULONG bytes = 2; bytes <= 4; bytes += 2)
+            {
+                const ULONG v = Gen3FifoLevels(127u << 7 | split, khz, bytes), a = v & 0x3f, b = v >> 16 & 0x3f;
+                Check(a >= 1 && b >= 1 && (v & ~0x3f003fu) == 0x01000100, "FIFO register", v, split, khz);
+                Check(a == 1 || (split - a) * 64.0 >= khz / 1000 * bytes * 5.0, "FIFO too late", split, khz, a);
+            }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

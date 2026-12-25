@@ -51,9 +51,13 @@ Environment:
 #define GEN3_IRQ_PIPE_A_EVENT           (1u << 6)
 
 // INSTPM and MI_ARB_STATE: the high half selects the bits that a write changes
+#define GEN3_INSTPM_SELF_REFRESH        (1u << 12)  // 915GM only
 #define GEN3_INSTPM_AGPBUSY_DISABLE     (1u << 11)
 #define GEN3_MI_ARB_C3_WRITES           (1u << 11)
 #define GEN3_MASK_SHIFT                 16
+#define GEN3_FW_BLC_SELF_ENABLE_MASK    (1u << 31)  // 945: selects bit 15, the enable
+#define GEN3_FW_BLC2_CURSOR             0x00000102u // Level 2, bursts of 8
+#define GEN3_DSPFW3_SELF_REFRESH        (1u << 30)  // Pineview
 
 // PIPEASTAT: enables in the high half, write-one-to-clear status in the low half
 #define GEN3_PIPESTAT_VBLANK_ENABLE     (1u << 17)
