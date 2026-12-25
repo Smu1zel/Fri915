@@ -24,8 +24,9 @@ param(
 $ErrorActionPreference = 'Stop'
 trap { Write-Host "error : $_"; exit 1 } # The PowerShell of Windows 7 would report success
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+# Another Mesa gets a build folder of its own, so that changing between two is quick.
+if (!$Build) { $Build = Join-Path $here $(if ($Mesa) { "build-$(Split-Path -Leaf $Mesa)" } else { 'build' }) }
 if (!$Mesa) { $Mesa = Join-Path $here '..\..\mesa-fri915' }
-if (!$Build) { $Build = Join-Path $here 'build' }
 if (!$Mingw) { $Mingw = Join-Path $here 'toolchain\mingw32' }
 if (!(Test-Path "$Mesa\src\gallium\targets\d3d9umd")) { throw "No mesa-fri915 in $Mesa. Clone it next to Fri915 or pass -Mesa." }
 $Mesa = (Resolve-Path $Mesa).Path

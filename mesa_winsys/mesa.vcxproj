@@ -30,6 +30,8 @@
     <!-- Flags of the compiler. Another set here rebuilds Mesa. -->
     <MesaFlags>-march=pentium-m,-mtune=generic,-mfpmath=sse,-mstackrealign</MesaFlags>
     <MesaBuild>powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)build-icd.ps1" -FlagList "$(MesaFlags)"</MesaBuild>
+    <!-- Second argument of build.cmd -->
+    <MesaBuild Condition="'$(MesaSource)'!=''">$(MesaBuild) -Mesa "$(MesaSource)"</MesaBuild>
     <!-- PowerShell of Windows 7 waits for the end of an open input -->
     <NoInput>&lt;nul</NoInput>
     <NMakeBuildCommandLine>$(MesaBuild) $(NoInput)</NMakeBuildCommandLine>

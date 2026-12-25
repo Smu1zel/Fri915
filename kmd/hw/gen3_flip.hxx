@@ -11,6 +11,11 @@
 // program gets its pictures copied into two private surfaces, and only those are shown.
 // One picture per refresh is enough. The others are never copied, except the last one.
 // A copy takes milliseconds, so programs that would not have to wait do not get any.
+//
+// With one back buffer igfxumd32.dll draws each picture elsewhere and then copies it into the
+// surface of Windows (hide_buffer). While the private surfaces are shown nobody looks at that
+// one, so the copy is left out, and the private surface is filled from the original. See
+// GEN3_TWIN. An original stays whole until the frame after the next one is drawn.
 #pragma once
 
 #define GEN3_FLIP_WATCH 120u // Refreshes to follow the screen after an immediate flip
@@ -27,6 +32,16 @@ struct GEN3_PICTURE
     ULONG Number;  // Counts the flips
     ULONG Pitch;
 };
+
+// The surface of Windows has an old picture. The current one is in the original.
+struct GEN3_TWIN
+{
+    ULONG Surface; // Of Windows, zero if this entry is free
+    ULONG Source;  // The original, zero if it is gone
+    ULONG Layout;  // Its pitch, and GEN3_TWIN_TILED
+    BOOLEAN Ready; // Windows has flipped to it since
+};
+#define GEN3_TWIN_TILED 0x80000000u
 
 struct GEN3_FLIP
 {
@@ -48,6 +63,9 @@ struct GEN3_FLIP
     BOOLEAN ShadowWanted; // They would have helped
     BOOLEAN CopyWanted;   // The front should be copied before the program draws again
     GEN3_PICTURE Copy;    // Being copied. Offset is zero if nothing is.
+    GEN3_TWIN CopyFrom;   // Where the last copy comes from
+    ULONG CopyTo;
+    GEN3_TWIN Twins[2];
     // Work that waits, and the surface that must leave the screen first
     BOOLEAN Held;
     ULONG HeldFor;
@@ -72,6 +90,46 @@ inline ULONG Gen3FreeShadow(const GEN3_FLIP& f)
     return 0;
 }
 
+inline GEN3_TWIN* Gen3FlipTwin(GEN3_FLIP& f, ULONG surface)
+{
+    for (ULONG i = 0; i < 2; ++i)
+        if (f.Twins[i].Surface == surface) return &f.Twins[i];
+    return 0;
+}
+
+// The front has neither its picture nor an original of it.
+inline bool Gen3FlipLost(GEN3_FLIP& f)
+{
+    const GEN3_TWIN* t = Gen3FlipTwin(f, f.Front.Surface);
+    return t && !(t->Ready && t->Source);
+}
+
+// A program is about to copy a finished picture into this surface, for the next flip to it.
+// Returns true if that is not needed.
+inline bool Gen3FlipSkip(GEN3_FLIP& f, ULONG surface, ULONG source, ULONG layout, bool copyable)
+{
+    GEN3_TWIN* t = Gen3FlipTwin(f, surface);
+    if (!copyable || !f.Fast || !f.Shadow[0])
+    {
+        if (t) t->Surface = 0;
+        return false;
+    }
+    if (!t) t = Gen3FlipTwin(f, 0);
+    if (!t) return false;
+    t->Surface = surface;
+    t->Source = source;
+    t->Layout = layout;
+    t->Ready = FALSE;
+    return true;
+}
+
+// Something draws into this original, or its memory goes away.
+inline void Gen3FlipSpoil(GEN3_FLIP& f, ULONG source)
+{
+    for (ULONG i = 0; i < 2; ++i)
+        if (f.Twins[i].Surface && f.Twins[i].Source == source) f.Twins[i].Source = 0;
+}
+
 // The pipe was off. This is what it starts with.
 inline void Gen3FlipReset(GEN3_FLIP& f, ULONG offset, ULONG pitch)
 {
@@ -81,6 +139,7 @@ inline void Gen3FlipReset(GEN3_FLIP& f, ULONG offset, ULONG pitch)
     f.Direct = offset;
     f.Fast = f.Waits = f.Flips = f.Idle = 0;
     f.Copy.Offset = 0;
+    f.Twins[0].Surface = f.Twins[1].Surface = 0;
 }
 
 // Returns true if the register must get the new front now. Else the front is copied when
@@ -91,6 +150,8 @@ inline bool Gen3FlipTo(GEN3_FLIP& f, ULONG offset, ULONG pitch, bool immediate, 
     f.Front.Offset = f.Front.Surface = offset;
     f.Front.Number++;
     f.Idle = 0;
+    GEN3_TWIN* t = Gen3FlipTwin(f, offset);
+    if (t) t->Ready = TRUE;
     if (immediate)
     {
         f.Watch = GEN3_FLIP_WATCH;
@@ -102,9 +163,10 @@ inline bool Gen3FlipTo(GEN3_FLIP& f, ULONG offset, ULONG pitch, bool immediate, 
         return false;
     }
     if (!immediate) f.Fast = 0;
-    f.CopyWanted = FALSE;
     f.Copy.Offset = 0; // An older picture must not replace this one
-    return true;
+    f.CopyWanted = t && t->Source && f.Shadow[0];
+    if (f.CopyWanted) f.Watch = GEN3_FLIP_WATCH;
+    return !f.CopyWanted;
 }
 
 // The pitch to write right before the address of p, zero to leave that register alone.
@@ -125,16 +187,42 @@ inline void Gen3FlipWritten(GEN3_FLIP& f, const GEN3_PICTURE& p, bool late)
     f.Primary = p;
 }
 
-// Returns true if the front is to be copied to f.Copy.Offset now. Never behind held work,
+inline void Gen3FlipStartCopy(GEN3_FLIP& f, ULONG to)
+{
+    GEN3_TWIN* t = Gen3FlipTwin(f, f.Front.Surface);
+    f.CopyWanted = FALSE;
+    f.Copy = f.Front;
+    f.Copy.Offset = f.CopyTo = to;
+    f.CopyFrom.Surface = f.CopyFrom.Source = f.Front.Surface;
+    f.CopyFrom.Layout = f.Front.Pitch;
+    if (!t) return;
+    f.CopyFrom = *t;
+    if (to == t->Surface) t->Surface = 0; // It has its picture back
+}
+
+// Returns true if f.CopyFrom is to be copied to f.CopyTo now. Never behind held work,
 // which may be waiting for that very copy.
 inline bool Gen3FlipCopy(GEN3_FLIP& f)
 {
     if (!f.CopyWanted || f.Copy.Offset || f.Held) return false;
-    const ULONG to = Gen3FreeShadow(f);
+    if (Gen3FlipLost(f))
+    {
+        f.CopyWanted = FALSE;
+        return false;
+    }
+    ULONG to = Gen3FreeShadow(f);
+    // The picture is on the screen already. Now the surface of Windows gets it.
+    if (f.Primary.Number == f.Front.Number) to = Gen3OnDisplay(f, f.Front.Surface) ? 0 : f.Front.Surface;
     if (!to) return false;
-    f.CopyWanted = FALSE;
-    f.Copy = f.Front;
-    f.Copy.Offset = to;
+    Gen3FlipStartCopy(f, to);
+    return true;
+}
+
+// The original or the private surfaces go away. The same as above, but at once.
+inline bool Gen3FlipRestore(GEN3_FLIP& f)
+{
+    if (f.Held || !Gen3FlipTwin(f, f.Front.Surface) || Gen3FlipLost(f)) return false;
+    Gen3FlipStartCopy(f, f.Front.Surface);
     return true;
 }
 
@@ -188,10 +276,21 @@ inline GEN3_FLIP_ACTION Gen3FlipVBlank(GEN3_FLIP& f, bool reached)
     }
     f.Direct = f.Front.Offset;
     f.WouldWait = FALSE;
-    if (f.Primary.Offset == f.Front.Offset || f.Copy.Offset) return GEN3_FLIP_NOTHING;
+    const bool twin = Gen3FlipTwin(f, f.Front.Surface) != 0;
+    if ((!twin && f.Primary.Offset == f.Front.Offset) || f.Copy.Offset) return GEN3_FLIP_NOTHING;
     // A copy would queue up behind the held work, which waits for this surface to go.
-    if (f.Held && f.Primary.Offset == f.HeldFor) return GEN3_FLIP_SHOW;
-    if (f.Idle >= GEN3_FLIP_IDLE) return GEN3_FLIP_SHOW;
+    if (f.Held && f.Primary.Offset == f.HeldFor)
+    {
+        if (!twin) return GEN3_FLIP_SHOW;
+        f.HeldFor = f.Front.Offset; // Better a flash than an old picture
+        return GEN3_FLIP_NOTHING;
+    }
+    if (Gen3FlipLost(f)) return GEN3_FLIP_NOTHING;
+    if (f.Idle >= GEN3_FLIP_IDLE)
+    {
+        if (!twin) return GEN3_FLIP_SHOW;
+        f.CopyWanted = TRUE;
+    }
     if (f.Idle && f.Primary.Number != f.Front.Number) f.CopyWanted = TRUE;
     return f.CopyWanted ? GEN3_FLIP_COPY : GEN3_FLIP_NOTHING;
 }

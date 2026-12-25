@@ -87,6 +87,17 @@ typedef struct _IGFX_EXEC_RELOC
     UINT32 Word, Buffer, Offset, Flags;
 } IGFX_EXEC_RELOC;
 
+// V5 is a V4 stream that does nothing but copy a finished picture into a primary, right
+// before a flip to it. This record follows the relocations. The kernel may leave the
+// stream out and take the picture from the original later, until something draws into that.
+// The original has the size and the format of the primary. Needs IGFX_FEATURE_PICTURES.
+#define IGFX_EXEC_PICTURE_VERSION 5u
+typedef struct _IGFX_EXEC_PICTURE
+{
+    UINT32 Original, Primary; // In the allocation list
+    UINT32 Pitch, Tiled;      // Of the original. Tiled is 1 for X tiles.
+} IGFX_EXEC_PICTURE;
+
 typedef struct _IGFX_SMOKE
 {
     UINT32 Magic;
@@ -115,6 +126,7 @@ typedef struct _IGFX_ADAPTER_STATS
 } IGFX_ADAPTER_STATS;
 // Command streams may name tiled render targets, depth buffers and textures
 #define IGFX_FEATURE_TILES 1u
+#define IGFX_FEATURE_PICTURES 2u // Knows IGFX_EXEC_PICTURE
 
 typedef struct _IGFX_ALLOCATION_PRIVDATA
 {

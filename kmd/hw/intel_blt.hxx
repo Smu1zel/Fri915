@@ -26,6 +26,16 @@ struct INTEL_BLT_RECT
     ULONG Left, Top, Right, Bottom, SrcX, SrcY;
 };
 
+// The stream only copies a finished picture into a primary, see IGFX_EXEC_PICTURE.
+struct INTEL_BLT_PICTURE
+{
+    ULONG Set;
+    ULONG Original, Primary;             // In the allocation list
+    ULONG OriginalOffset, PrimaryOffset; // Valid with ExecReady
+    ULONG Layout;                        // Pitch of the original, and GEN3_TWIN_TILED
+    ULONG Width, Height, Pitch, Bits;    // Of the primary
+};
+
 struct INTEL_BLT
 {
     ULONG Magic, Copy, Color, Count;
@@ -35,6 +45,7 @@ struct INTEL_BLT
     ULONG ExecBytes, ExecReady, ExecAddress;
     // Render and Patch also list the surfaces that the stream writes. A count past the limit means any.
     ULONG WriteCount, Writes[INTEL_BLT_MAX_WRITES];
+    INTEL_BLT_PICTURE Picture;
     INTEL_BLT_SURFACE Dst, Src;
     RECT From, To; // INTEL_BLT_STRETCH maps From in Src to To in Dst. Rects clip To.
     union {

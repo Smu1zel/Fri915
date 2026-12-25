@@ -57,6 +57,8 @@ struct Allocation { std::vector<BYTE> Data; HANDLE Resource; bool Locked; bool O
 static std::vector<Allocation*> table(1);
 static unsigned live, streams, refused, presents, denied;
 static D3DKMT_HANDLE presented;
+static unsigned pictures;         // Streams that say they only copy a finished picture
+static D3DKMT_HANDLE picture_to;  // The surface of the last one
 static BYTE commands[256 * 1024];
 static D3DDDI_ALLOCATIONLIST list[512];
 static D3DDDI_PATCHLOCATIONLIST patches[1024];
@@ -134,8 +136,10 @@ static HRESULT APIENTRY cbRender(HANDLE, D3DDDICB_RENDER* a)
     const UINT32* words = (const UINT32*)(h + 1);
     GEN3_EXEC_BUFFER buffers[IGFX_EXEC_MAX_BUFFERS + 1] = {};
     ++streams;
-    bool ok = h->Magic == IGFX_RENDER_MAGIC && h->Version == IGFX_EXEC_VERSION &&
-              a->CommandLength == sizeof(*h) + h->WordCount * 4 + h->RelocCount * sizeof(IGFX_EXEC_RELOC) &&
+    const bool picture = h->Version == IGFX_EXEC_PICTURE_VERSION && tiles;
+    bool ok = h->Magic == IGFX_RENDER_MAGIC && (h->Version == IGFX_EXEC_VERSION || picture) &&
+              a->CommandLength == sizeof(*h) + h->WordCount * 4 + h->RelocCount * sizeof(IGFX_EXEC_RELOC) +
+                                  (picture ? sizeof(IGFX_EXEC_PICTURE) : 0) &&
               a->NumAllocations <= IGFX_EXEC_MAX_BUFFERS && a->hContext == (HANDLE)0x77;
     for (UINT i = 0; ok && i < a->NumAllocations; ++i)
     {
@@ -151,6 +155,15 @@ static HRESULT APIENTRY cbRender(HANDLE, D3DDDICB_RENDER* a)
         v.Tiles = tiles;
         ok = v.Run(words, h->WordCount, (const IGFX_EXEC_RELOC*)(words + h->WordCount), h->RelocCount,
                    buffers, a->NumAllocations, &bad);
+    }
+    if (ok && picture)
+    {
+        const IGFX_EXEC_PICTURE* c = (const IGFX_EXEC_PICTURE*)(words + h->WordCount + h->RelocCount * 4);
+        ++pictures;
+        ok = c->Original < a->NumAllocations && c->Primary < a->NumAllocations && c->Original != c->Primary &&
+             !buffers[c->Original].Writable && buffers[c->Primary].Writable &&
+             c->Pitch && c->Tiled <= 1 && c->Pitch * 480 <= buffers[c->Original].Size;
+        if (ok) picture_to = list[c->Primary].hAllocation;
     }
     if (!ok && ++refused <= 5)
     {
@@ -177,7 +190,7 @@ static HRESULT APIENTRY cbPresent(HANDLE, const D3DDDICB_PRESENT* p)
 static HRESULT APIENTRY cbSetDisplayMode(HANDLE, const D3DDDICB_SETDISPLAYMODE*) { return S_OK; }
 static HRESULT APIENTRY cbQuery(HANDLE, const D3DDDICB_QUERYADAPTERINFO* q)
 {
-    IGFX_ADAPTER_INFO info = {0x8086, 0x29b2, 2, 3, 247u << 20, IGFX_FEATURE_TILES};
+    IGFX_ADAPTER_INFO info = {0x8086, 0x29b2, 2, 3, 247u << 20, IGFX_FEATURE_TILES | IGFX_FEATURE_PICTURES};
     memcpy(q->pPrivateDriverData, &info, tiles ? sizeof(info) : IGFX_ADAPTER_INFO_MIN_SIZE);
     return S_OK;
 }
@@ -546,10 +559,10 @@ static void scenes()
     rs(D3DRS_SCISSORTESTENABLE, FALSE);
 
     step = "texture upload";
-    DWORD image[16 * 16], small[8 * 8];
+    DWORD image[16 * 16], level1[8 * 8];
     for (int i = 0; i < 256; ++i) image[i] = i % 16 < 8 ? 0xffff0000 : 0xff00ff00;
-    for (DWORD& p : small) p = 0xff123456;
-    HANDLE sys = create(D3DFMT_A8R8G8B8, 1, TEX, {surf(16, 16, 0, image, 64), surf(8, 8, 0, small, 32)}, 2);
+    for (DWORD& p : level1) p = 0xff123456;
+    HANDLE sys = create(D3DFMT_A8R8G8B8, 1, TEX, {surf(16, 16, 0, image, 64), surf(8, 8, 0, level1, 32)}, 2);
     HANDLE tex = create(D3DFMT_A8R8G8B8, 0, TEX, {surf(16, 16), surf(8, 8)}, 2);
     D3DDDIARG_TEXBLT tb = {};
     tb.hDstResource = tex;
@@ -975,6 +988,73 @@ static void scenes()
         const unsigned before = live;
         destroy(oa.hResource); // Still bound
         expect(live == before - 1, "opened surface not closed");
+
+        // One back buffer without VSync: the driver draws elsewhere, and tells the kernel
+        // driver which stream only copies the result.
+        step = "fullscreen flips";
+        HANDLE screen = create(D3DFMT_X8R8G8B8, 0, RT | FLAG(Primary), {surf(640, 480)});
+        p = {};
+        p.hSrcResource = screen;
+        p.Flags.Flip = 1;
+        p.FlipInterval = D3DDDI_FLIPINTERVAL_IMMEDIATE;
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            const unsigned old = pictures;
+            target(screen);
+            rect(0, 0, 64, 64, 0, 0xffffffff);
+            OK(f.pfnPresent(dev, &p));
+            expect(pictures == old + (tiles && i), "flip %u: %u streams copy the picture", i, pictures - old);
+            expect(!i || !tiles || picture_to == presented, "the picture goes to another surface");
+        }
+        const unsigned old = pictures;
+        p.Flags.Value = 0;
+        p.Flags.Blt = 1;
+        rect(0, 0, 64, 64, 0, 0xffffffff);
+        OK(f.pfnPresent(dev, &p));
+        expect(pictures == old, "not a flip, but %u streams", pictures - old);
+        target(rt);
+        destroy(screen);
+
+        // The program fills buffers while another thread of the runtime draws.
+        step = "buffers of two threads";
+        HANDLE dynamic = create((D3DFORMAT)100, 0, FLAG(VertexBuffer) | FLAG(Dynamic), {surf(256, 1)});
+        void* seen[20];
+        HANDLE cookie[20];
+        unsigned got = 0;
+        for (; got < 20; ++got)
+        {
+            D3DDDIARG_LOCKASYNC la = {};
+            la.hResource = dynamic;
+            la.Flags.Discard = 1;
+            const HRESULT hr = f.pfnLockAsync(dev, &la);
+            if (hr == (HRESULT)0x8876021cL) break; // Still drawing: no memory left until Rename
+            OK(hr);
+            if (FAILED(hr)) break;
+            for (unsigned i = 0; i < got; ++i) expect(seen[i] != la.pSurfData, "two locks share their memory");
+            seen[got] = la.pSurfData;
+            cookie[got] = la.hCookie;
+            memset(la.pSurfData, got + 1, 256);
+            D3DDDIARG_UNLOCKASYNC ua = {};
+            ua.hResource = dynamic;
+            OK(f.pfnUnlockAsync(dev, &ua));
+        }
+        expect(got >= 8 && got < 20, "%u pending locks", got);
+        for (unsigned i = 0; i < got; ++i)
+        {
+            const D3DDDIARG_RENAME rn = {dynamic, 0, cookie[i]};
+            OK(f.pfnRename(dev, &rn));
+            D3DDDIARG_LOCKASYNC la = {};
+            la.hResource = dynamic;
+            la.Flags.NoOverwrite = 1;
+            OK(f.pfnLockAsync(dev, &la));
+            expect(la.pSurfData == seen[got - 1], "adds to lock %u", i); // Not to what is drawn now
+        }
+        expect((pixel(dynamic, 5, 0) & 255) == got, "contents of the last lock"); // The runtime waits before it calls Lock
+        D3DDDIARG_LOCKASYNC la = {};
+        la.hResource = dynamic;
+        la.Flags.Discard = 1;
+        OK(f.pfnLockAsync(dev, &la)); // Rename gave the memory back
+        destroy(dynamic);
     }
 
     step = "destroy bound resources";
@@ -1157,8 +1237,8 @@ int main(int argc, char** argv)
     cb.pfnCreateContextCb = cbCreateContext;
     cb.pfnDestroyContextCb = cbDestroyContext;
     cb.pfnRenderCb = cbRender;
-    cb.pfnPresentCb = cbPresent;
-    cb.pfnSetDisplayModeCb = cbSetDisplayMode;
+    cb.pfnPresentCb = (PFND3DDDI_PRESENTCB)cbPresent; // Only some versions of the header say const
+    cb.pfnSetDisplayModeCb = (PFND3DDDI_SETDISPLAYMODECB)cbSetDisplayMode;
     if (threads)
     {
         const bool leave = argc > 3 && !strcmp(argv[3], "exit");

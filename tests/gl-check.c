@@ -1,6 +1,7 @@
 // MS-PL. OpenGL feature check through the public WGL interface.
 //   gl-check            every test once, comparing pixels
 //   gl-check offline    same drawing without comparisons (see exec-offline.cpp)
+//   gl-check gl3        also what needs OpenGL 3
 //   gl-check spin 10    lit, textured, depth-tested mesh for ten seconds
 #define _WIN32_WINNT 0x0601
 #include <windows.h>
@@ -449,6 +450,201 @@ static void draw_mesh(float angle, int step)
     glDisableClientState(GL_VERTEX_ARRAY);
 }
 
+// Vertex shaders that read textures. Each strip gets the color that its vertices read.
+static void strip(int n, float s, float t, float r, float q)
+{
+    glTexCoord4f(s, t, r, q);
+    glVertex2f(n * 20.f, 0); glVertex2f(n * 20.f + 20, 0); glVertex2f(n * 20.f + 20, 200); glVertex2f(n * 20.f, 200);
+}
+
+static GLuint vertex_reader(const char* declaration, const char* expression)
+{
+    char vs[600];
+    sprintf(vs, "%s varying vec4 c; void main() { vec4 v = gl_MultiTexCoord0; c = %s; gl_Position = ftransform(); }",
+            declaration, expression);
+    return program(vs, "varying vec4 c; void main() { gl_FragColor = c; }");
+}
+
+static void test_vertex_textures(void)
+{
+    static const unsigned four[4] = {0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff}; // Red, green, blue, white
+    static const float border[4] = {1, 0, 1, 1};
+    unsigned big[16], depth[2] = {0x40000000u, 0xc0000000u};
+    GLint units = 0;
+    GLuint t, fb;
+    int i;
+
+    glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &units);
+    printf("vertex texture units: %d\n", units);
+    if (!units && strstr((const char*)glGetString(GL_VERSION), "Mesa 25.1")) { puts("skipped: branch 25.1 has none"); return; }
+    if (units < 4) { puts("FAIL no vertex textures"); ++failures; return; }
+
+    reset();
+    t = texture(GL_TEXTURE_2D, GL_NEAREST_MIPMAP_LINEAR);
+    for (i = 0; i < 16; ++i) big[i] = four[(i & 2) / 2 + (i & 8) / 4];
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, big);
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, solid(4, 0xff00ffff));
+    glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, solid(1, 0xffffff00));
+    vertex_reader("uniform sampler2D t;", "texture2DLod(t, v.xy, v.z)");
+    glBegin(GL_QUADS);
+    strip(0, .1f, .1f, 0, 1); strip(1, .9f, .1f, 0, 1); strip(2, .1f, .9f, 0, 1); strip(3, .9f, .9f, 0, 1);
+    strip(4, .5f, .5f, 1, 1); strip(5, .5f, .5f, 2, 1); strip(6, .5f, .5f, 9, 1); strip(7, .1f, .1f, .5f, 1);
+    strip(8, 7.f, -7.f, 0, 1); strip(9, .1f, .1f, -3, 1);
+    glEnd();
+    CHECK("vertex texture, nearest and levels", 1, {10, 100, 0xff0000}, {30, 100, 0x00ff00}, {50, 100, 0x0000ff},
+          {70, 100, 0xffffff}, {90, 100, 0xffff00}, {110, 100, 0x00ffff}, {130, 100, 0x00ffff}, {150, 100, 0xff8000},
+          {170, 100, 0x00ff00}, {190, 100, 0xff0000});
+
+    // The same texture after the processor has changed a part of it, and then the graphics chip
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, solid(1, 0xff204060));
+    glBegin(GL_QUADS); strip(0, .1f, .1f, 0, 1); strip(1, .4f, .1f, 0, 1); glEnd();
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, solid(1, 0xff608010));
+    glBegin(GL_QUADS); strip(2, .1f, .1f, 0, 1); strip(3, .4f, .1f, 0, 1); glEnd();
+    CHECK("vertex texture after updates", 1, {10, 100, 0x604020}, {30, 100, 0xff0000}, {50, 100, 0x604020},
+          {70, 100, 0x108060});
+    t = texture(GL_TEXTURE_2D, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, solid(64 * 64, 0xff0000ff));
+    vertex_reader("uniform sampler2D t;", "texture2DLod(t, v.xy, 0.0)");
+    glBegin(GL_QUADS); strip(0, .2f, .5f, 0, 1); strip(1, .8f, .5f, 0, 1); glEnd();
+    p_glGenFramebuffersEXT(1, &fb);
+    p_glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fb);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    p_glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, t, 0);
+    glClearColor(0, 1, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    p_glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glBegin(GL_QUADS); strip(2, .2f, .5f, 0, 1); strip(3, .8f, .5f, 0, 1); glEnd();
+    {
+        GLint now;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &now);
+        p_glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fb);
+        p_glUseProgram(0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glViewport(0, 0, 64, 64);
+        glColor3f(0, 0, 1); rect(W / 2, 0, W, H, 0);
+        glViewport(0, 0, W, H);
+        p_glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+        glBindTexture(GL_TEXTURE_2D, t);
+        p_glUseProgram(now);
+    }
+    glBegin(GL_QUADS); strip(4, .2f, .5f, 0, 1); strip(5, .8f, .5f, 0, 1); glEnd();
+    CHECK("vertex texture after rendering into it", 1, {10, 100, 0xff0000}, {30, 100, 0xff0000}, {50, 100, 0x00ff00},
+          {70, 100, 0x00ff00}, {90, 100, 0x00ff00}, {110, 100, 0x0000ff});
+
+    reset();
+    texture(GL_TEXTURE_2D, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, four); // Red, green
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
+    vertex_reader("uniform sampler2D t;", "texture2DLod(t, v.xy, 0.0)");
+#define WRAP(first, mode) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, mode); glBegin(GL_QUADS); \
+    strip(first, .375f, .5f, 0, 1); strip(first + 1, 0, .5f, 0, 1); strip(first + 2, 1.5f, .5f, 0, 1); glEnd()
+    WRAP(0, GL_CLAMP_TO_EDGE); WRAP(3, GL_REPEAT); WRAP(6, GL_MIRRORED_REPEAT); WRAP(9, GL_CLAMP_TO_BORDER);
+    CHECK("vertex texture, linear and wrapping", 2, {10, 100, 0xbf4000}, {30, 100, 0xff0000}, {50, 100, 0x00ff00},
+          {70, 100, 0xbf4000}, {90, 100, 0x808000}, {110, 100, 0x808000},
+          {130, 100, 0xbf4000}, {150, 100, 0xff0000}, {170, 100, 0x808000},
+          {190, 100, 0xbf4000}, {210, 100, 0xff0080}, {230, 100, 0xff00ff});
+
+    reset();
+    texture(GL_TEXTURE_2D, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE8_ALPHA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, solid(16, 0x80c08040));
+    vertex_reader("uniform sampler2D t;", "texture2DLod(t, v.xy, 0.0).rgab");
+    glBegin(GL_QUADS); strip(0, .5f, .5f, 0, 1); glEnd();
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB5, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, solid(16, 0xff00ff00));
+    glBegin(GL_QUADS); strip(1, .5f, .5f, 0, 1); glEnd();
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 solid(16, 0xffff0000));
+    glBegin(GL_QUADS); strip(2, .5f, .5f, 0, 1); glEnd();
+    CHECK("vertex texture, other formats", 1, {10, 100, 0x404080}, {30, 100, 0x00ffff}, {50, 100, 0x0000ff});
+
+    reset();
+    texture(GL_TEXTURE_3D, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    p_glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 1, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, four);
+    vertex_reader("uniform sampler3D t;", "texture3DLod(t, v.xyz, 0.0)");
+    glBegin(GL_QUADS);
+    strip(0, 0, 0, 0, 1); strip(1, 0, 1, 0, 1); strip(2, 0, 0, 1, 1); strip(3, 0, 1, 1, 1);
+    glEnd();
+    texture(GL_TEXTURE_CUBE_MAP, GL_NEAREST);
+    for (i = 0; i < 6; ++i)
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     solid(16, 0xff000000u | (i + 1) * 0x20));
+    vertex_reader("uniform samplerCube t;", "textureCubeLod(t, v.xyz, 0.0)");
+    glBegin(GL_QUADS);
+    strip(4, 1, .2f, 0, 1); strip(5, -1, .2f, 0, 1); strip(6, 0, 3, 0, 1); strip(7, 0, -3, 0, 1);
+    strip(8, .1f, .1f, 1, 1); strip(9, .1f, .1f, -1, 1);
+    glEnd();
+    CHECK("vertex texture, 3D and cube", 1, {10, 100, 0xff0000}, {30, 100, 0x00ff00}, {50, 100, 0x0000ff},
+          {70, 100, 0xffffff}, {90, 100, 0x200000}, {110, 100, 0x400000}, {130, 100, 0x600000}, {150, 100, 0x800000},
+          {170, 100, 0xa00000}, {190, 100, 0xc00000});
+
+    reset();
+    texture(GL_TEXTURE_2D, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 2, 1, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, depth);
+    vertex_reader("uniform sampler2DShadow t;", "vec4(shadow2DLod(t, v.xyz, 0.0).x, 1.0, 0.0, 1.0)");
+    glBegin(GL_QUADS); strip(0, 0, .5f, .5f, 1); strip(1, 1, .5f, .5f, 1); glEnd();
+    CHECK("vertex texture, shadow", 1, {10, 100, 0x00ff00}, {30, 100, 0xffff00});
+
+    // Inside a condition and a loop that depend on the vertex
+    reset();
+    texture(GL_TEXTURE_2D, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, four);
+    program("uniform sampler2D t; varying vec4 c; void main() { c = vec4(0.0, 0.0, 0.0, 1.0);"
+            "for (int i = 0; i < int(gl_MultiTexCoord0.z); i++) c += texture2DLod(t, vec2(0.75, float(i)), 0.0) * 0.25;"
+            "if (gl_MultiTexCoord0.x > 0.5) c.xyz = texture2DLod(t, gl_MultiTexCoord0.yx, 0.0).xyz;"
+            "gl_Position = ftransform(); }", "varying vec4 c; void main() { gl_FragColor = c; }");
+    glBegin(GL_QUADS); strip(0, 0, 0, 0, 1); strip(1, 0, 0, 1, 1); strip(2, 0, 0, 2, 1); strip(3, 1, 0, 2, 1); glEnd();
+    CHECK("vertex texture in branches", 2, {10, 100, 0}, {30, 100, 0x004000}, {50, 100, 0x408040}, {70, 100, 0x0000ff});
+}
+
+// Needs MESA_GL_VERSION_OVERRIDE=3.0 and MESA_GLSL_VERSION_OVERRIDE=130. Minecraft 1.17 reads its light like this.
+static void test_gl3(void)
+{
+    static const short light[4][2] = {{0, 0}, {240, 0}, {0, 240}, {240, 240}};
+    static short corners[16][2];
+    unsigned map[256];
+    GLuint p, t;
+    int i;
+    PFNGLVERTEXATTRIBIPOINTERPROC attribute = (PFNGLVERTEXATTRIBIPOINTERPROC)(void*)wglGetProcAddress("glVertexAttribIPointer");
+    PFNGLENABLEVERTEXATTRIBARRAYPROC enable = (PFNGLENABLEVERTEXATTRIBARRAYPROC)(void*)wglGetProcAddress("glEnableVertexAttribArray");
+    PFNGLBINDATTRIBLOCATIONPROC bind = (PFNGLBINDATTRIBLOCATIONPROC)(void*)wglGetProcAddress("glBindAttribLocation");
+    printf("OpenGL %s, GLSL %s\n", glGetString(GL_VERSION), glGetString(GL_SHADING_LANGUAGE_VERSION));
+    if (!attribute || !enable || !bind) { puts("FAIL no OpenGL 3"); ++failures; return; }
+
+    reset();
+    for (i = 0; i < 256; ++i) map[i] = 0xff000000u | (i & 15) * 17 | (i >> 4) * 17 << 8;
+    t = texture(GL_TEXTURE_2D, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, map);
+    (void)t;
+    p = program("#version 130\nin ivec2 uv; in vec4 at; uniform sampler2D t; out vec4 c; void main() {"
+                "c = texelFetch(t, uv / 16, 0) + vec4(0.0, 0.0, float(textureSize(t, 0).x) / 32.0, 0.0);"
+                "gl_Position = vec4(at.xy / vec2(160.0, 120.0) - 1.0, 0.0, 1.0); }",
+                "#version 130\nin vec4 c; out vec4 color; void main() { color = c; }");
+    bind(p, 0, "at"); bind(p, 1, "uv");
+    p_glLinkProgram(p); p_glUseProgram(p);
+    for (i = 0; i < 4; ++i)
+    {
+        static short uv[16][2];
+        int j;
+        for (j = 0; j < 4; ++j)
+        {
+            corners[i * 4 + j][0] = i * 20 + (j == 1 || j == 2 ? 20 : 0);
+            corners[i * 4 + j][1] = j > 1 ? 200 : 0;
+            uv[i * 4 + j][0] = light[i][0]; uv[i * 4 + j][1] = light[i][1];
+        }
+        attribute(1, 2, GL_SHORT, 0, uv);
+    }
+    ((PFNGLVERTEXATTRIBPOINTERPROC)(void*)wglGetProcAddress("glVertexAttribPointer"))(0, 2, GL_SHORT, 0, 0, corners);
+    enable(0); enable(1);
+    glDrawArrays(GL_QUADS, 0, 16);
+    CHECK("texelFetch with whole numbers", 1, {10, 100, 0x000080}, {30, 100, 0xff0080}, {50, 100, 0x00ff80},
+          {70, 100, 0xffff80});
+    ((PFNGLDISABLEVERTEXATTRIBARRAYPROC)(void*)wglGetProcAddress("glDisableVertexAttribArray"))(0);
+    ((PFNGLDISABLEVERTEXATTRIBARRAYPROC)(void*)wglGetProcAddress("glDisableVertexAttribArray"))(1);
+}
+
 static void test_mesh(void)
 {
     int x, y, covered = 0;
@@ -554,6 +750,8 @@ int main(int argc, char** argv)
         test_textures();
         test_shaders();
         test_targets();
+        test_vertex_textures();
+        if (argc > 1 && !strcmp(argv[1], "gl3")) test_gl3();
         test_mesh();
         if (offline) spin(5);
         // The window itself, after a final swap

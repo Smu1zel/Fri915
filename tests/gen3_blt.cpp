@@ -91,6 +91,25 @@ static void CheckStretch()
     assert(!IntelBltValid(b, limit));
 }
 
+// The picture from a tiled original, texel by texel
+static void CheckTwin()
+{
+    ULONG w[GEN3_TWIN_WORDS];
+    Gen3EncodeTwin(0x8000000, 4160, 0x1000000, 4096, true, 1024, 768, false, w);
+    ULONG at = 0;
+    while (w[at] != 0x7d000003) ++at;
+    assert(w[at + 2] == 0x1000000 && w[at + 3] == (767u << 21 | 1023u << 10 | INTEL_MAP_ARGB8888 | 2u));
+    assert(w[at + 4] == 1023u << 21 && w[at + 7] == 0);
+    while (w[at] != 0x7d8e0001) --at;
+    assert(w[at + 1] == (0x03000000u | 4160) && w[at + 2] == 0x8000000);
+    const ULONG* r = w + GEN3_STRETCH_STATE;
+    assert(AsFloat(r[1]) == 1024 && AsFloat(r[2]) == 768 && AsFloat(r[3]) == 1 && AsFloat(r[4]) == 1);
+    assert(!r[9] && !r[10] && !r[11] && !r[12]);
+    Gen3EncodeTwin(0x8000000, 2112, 0x1000000, 2112, false, 1024, 768, true, w);
+    for (at = 0; w[at] != 0x7d000003; ++at) {}
+    assert(w[at + 3] == (767u << 21 | 1023u << 10 | INTEL_MAP_RGB565));
+}
+
 // The copies for the screen are ordinary copies of a whole surface.
 static void CheckPicture()
 {
@@ -191,6 +210,7 @@ int main()
     assert(Gen3WrapBytes(65512, 24) == 0);
     assert(Gen3WrapBytes(65520, 24) == 16);
     CheckStretch();
+    CheckTwin();
     Check16();
     CheckPicture();
     puts("Gen3 packet, bounds and ring checks passed");

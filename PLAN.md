@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.27) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.28) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -149,13 +149,34 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Whole programs gain nothing that stands out from the spread between runs, because most scenes wait for the graphics chip. Half-Life 2: 53.3 and 53.8 frames per second, with 8.14.1.26 in between 53.8 and 54.8.
     - 144,000 random shaders with conditions, loops and indirect constants gave the same bits as the compiler of 8.14.1.25. The one that differed uses the sign of NaN.
     - `light-check` draws 400 random scenes with up to eight lights and compares the pixels with the software of the Direct3D 9 runtime. The largest difference is 3 of 255, the same as with 8.14.1.25.
-  - Shaders with textures, subroutines or indirect temporaries still go to the interpreter.
+  - Shaders with subroutines or indirect temporaries still go to the interpreter, and on branch 25.1 those with textures too.
   - The rest of 3.5 and the notes on LLVM in 4.5 describe the versions before that. Draw compiled vertex shaders with a statically linked LLVM 20.1.8. MSYS2 dropped 32-bit LLVM from its database, but repo.msys2.org still has the old packages. The driver grew from 20 to 79 MB.
   - [x] Q35, 10,000 triangle torus at 320x240, VSync off: 97 FPS with the interpreter, 537 with LLVM. `DRAW_USE_LLVM=false` selects the interpreter. All of `tests/gl-check.c` passes.
   - [x] GPU Caps Viewer at 600x600: Simple Mesh 21 to 85 FPS, Cel-Shading 57 to 95. Soft Shadows (6), Furry Cube (2 to 3) and Point Sprite Particles (15 to 53) did not get faster; pixel work limits them.
   - Tests: never leave a copy of `igfxicd32.dll` next to a test program. Windows loads it instead of the installed driver. `gl-check` prints the file it uses.
   - A display that is turned off makes presents fail with `STATUS_GRAPHICS_PRESENT_OCCLUDED` (c01e0006). This is harmless.
-  - [ ] Offer vertex texture units through Draw. The GPU Caps Vertex Displacement demo needs one.
+  - [x] Vertex textures for OpenGL, on Mesa's branch 26.3 only (see 3.7). The GPU Caps Vertex Displacement demo needs one, but has not been tried with it.
+- [x] **3.6 Frame rate of OpenGL games** (8.14.1.28). Minecraft 1.2.5 on the Q35, looking straight up: 51 frames per second before, 80 now right after the world is loaded and 62 to 75 later. Intel's driver: 70 to 79, later 40 to 63.
+  - [x] Two things made the processor wait for the GPU at each frame. Mesa's WGL code waited for the frame that it had just sent. It now waits for the one before.
+  - [x] Windows' `opengl32.dll` also calls `glFinish` before each `SwapBuffers`, unless bit 1 (value 2) of `OpenGLFlags` is set in the registry. Intel's INF has 3 there, ours had 1. Now it is 3. Windows reads it only when the display driver starts.
+  - [x] A clear before the first draw of a context crashed. `gl-check` covers it.
+- [x] **3.7 Mesa 26.3 and vertex textures** (branch `26.3` of mesa-fri915, from Mesa 26.3.3). Branch 25.1 stays the default. To build the other one, put it in a folder of its own (`git worktree add ..\mesa-fri915-26 26.3`) and run `build.cmd Release ..\mesa-fri915-26`. The package has the same version number.
+  - [x] Speed on the Q35, Mesa 26.3 and 25.1 in turns: Half-Life 2 at the sky 225 to 227 and 227 to 228 frames per second, driving at the canals 62.0 / 62.7 and 62.3 / 62.9, 3DMark 2001 SE 7179 and 7222, Minecraft 1.2.5 at the sky about 78 and 80. Drawing takes up to 10 % more processor time at the sky.
+  - [x] All tests in `tests/` pass on the Q35 with both packages, and so does `umd-check` on the build PC.
+  - The branch has its own `AGENTS.md` from Mesa: code that an AI wrote has no comments there, commits carry a `Generated-by` trailer, and some folders are off limits. That is why the design is explained here.
+  - Mesa removed Nine in 25.2. The branch carries our copy, adapted to the new interfaces. It also brings back the TGSI opcodes LIT, EXP, LOG and DST, which Nine needs.
+  - [x] Mesa 26.3.3 has a bug in `nir_opt_group_loads.c`: it returns the texture number as a pointer, so texture 0 looks like no texture and its reads are never grouped. Shaders with 8 to 12 reads did not fit into the 4 phases of the hardware, which broke Aero's glass. Fixed on the branch.
+  - [x] **A picture without red proves nothing for OpenGL.** Mesa does not draw red there if a pixel shader does not fit. It rejects the shader when the program is linked and leaves the rest to the game, on both branches. The objects are then missing or wrong. Direct3D still draws red, because Nine does not ask for the error.
+    - `MESA_LOG_FILE=file` lists all of them with the reason: `rejected` for OpenGL, `drawing red` for Direct3D. Mesa ignored that variable on Windows, and shaders with loops left no line. Both are fixed on both branches. Look into that file before calling a program fine. With Mesa 26.3 it stayed empty for 3DMark 2001 SE, 3DMark03, Half-Life 2 (one place) and Minecraft 1.2.5.
+    - `ps-check file` with a shader that cannot fit shows that the log works for Direct3D, and Minecraft 1.17 does so for OpenGL.
+  - [x] **Vertex textures** (`i915_vs_texture.c`). Vertex shaders run on the processor, so it needs the texels. Each texture that a vertex shader reads gets a copy in memory with the same layout. It is filled before the draw and written along when the processor changes the texture. Drawing, clearing or copying into the texture makes it invalid. Shared textures are read again each time.
+    - The compiled shaders call a function for each read. `prepare_fast` picks a short SSE2 path for the common case: 2D, 32 bits, linear, no levels to choose from.
+    - There are 16 units with all formats, filters and wrap modes that i915g offers. Shaders have no whole numbers, so `texelFetch` gets its coordinates as floats, and integer vertex attributes are converted.
+    - Direct3D does not offer them. They belong to shader model 3.0, and this hardware has 2.0.
+    - [x] `gl-check` has 8 cases for them, `gl-check gl3` adds `texelFetch` and `glVertexAttribIPointer`. It needs `MESA_GL_VERSION_OVERRIDE=3.0` and `MESA_GLSL_VERSION_OVERRIDE=130`. Both pass, compiled and with the interpreter.
+  - [x] **Minecraft 1.17** has its text again. It reads the light of each vertex from a texture. 22 of its programs did not link without vertex textures, those for text among them. Now 3 do not link: end portal and end gateway (22 temporaries of 16) and the blur (a loop whose length is not constant), which draws the outline of glowing creatures.
+    - It asks for OpenGL 3.2, which Gen 3 does not have. The instance sets `MESA_GL_VERSION_OVERRIDE=3.2` and `MESA_GLSL_VERSION_OVERRIDE=150`. The driver itself still reports 2.1.
+    - A forest at the default settings runs at 6 to 8 frames per second at 854x480 on the Q35 (2 to 5 before the short path). The processor is the limit: it transforms every vertex, and the game keeps the other cores busy.
 
 ### Milestone 4: Direct3D 9 WDDM UMD on Mesa `i915g` (Path B)
 > Decision (2026-12-23): `igfxumd32.dll` uses all of Gallium Nine from Mesa 25.1, not only `nine_shader.c` and `nine_ff.c`. A thin layer translates `D3DDDI` calls to Nine objects. It shares the i915 winsys, the kernel command ABI and compiled vertex shaders with OpenGL. Mesa removed Nine in 25.2, so this copy is ours to maintain.
@@ -193,7 +214,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - Chess Titans sends about 290,000 triangles per frame, and the processor transforms all of them. That is what limits it now.
   - Halo 2 cannot run: it needs a floating-point render target (`R32F`), which Gen 3 does not have.
   - "Non-zero reference count" is a message of apitrace's `d3dretrace.exe`, not of the driver.
-  - `FRI915_UMD_LOG=file` logs refused calls. `FRI915_UMD_STATS=1` adds frame times, and `FRI915_ICD_STATS` does so for OpenGL.
+  - `FRI915_UMD_LOG=file` logs refused calls. `FRI915_UMD_STATS=1` adds frame times, and `FRI915_ICD_STATS=file` does so for OpenGL.
   - The screen is black for about a quarter of a second when Aero is switched on again.
   - [x] **Flashes in fullscreen games without VSync** (Half-Life 2, 8.14.1.6). Gen 3 changes the picture only at the next vertical blank, but the driver tells Windows that it can do so at once. The game then drew its next frame into the picture that was still visible. Such work, with all that follows it, now stays in the ring until the vertical blank interrupt starts it (`Gen3MustHold` in `kmd/hw/gen3_hw.cxx`).
     - [x] `flip-check` starts each frame red and presents it green. PiKVM showed red in 10 of 10 pictures before the fix and in none of 12 after it.
@@ -202,7 +223,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - [x] `flip-check 0 1 3 1024 768 N` at 8, 12, 16 and 20 layers: 31, 30, 21 and 21 frames per second before, 51, 35, 27 and 22 after. Half-Life 2 at the canals dam: 29.9 before, 32.6 after; the GPU needs about 31 ms for that frame. PiKVM showed no red in 12 pictures.
     - [x] `flip-check contents` checks that a program still finds the right frame in the back and front buffers, also after a mode change. The old and the new driver pass.
   - [x] **Fullscreen games without VSync run faster than the screen** (8.14.1.16). The waiting above cost one refresh per back buffer, so nothing got past 60 frames per second with one and 120 with two. When a program keeps waiting for the screen, the kernel driver now copies its finished frames into two private surfaces and shows only those. The program's own surfaces are then free at once. One copy per refresh is enough. The frames between them are never shown.
-    - The rules are in `kmd/hw/gen3_flip.hxx`, without any hardware access. `tests/flip-test.cpp` runs them against a simulated screen, GPU and Windows: 1260 runs of 1500 frames in which nothing may draw into the visible picture, no older frame may follow a newer one, and the last frame must arrive.
+    - The rules are in `kmd/hw/gen3_flip.hxx`, without any hardware access. `tests/flip-test.cpp` runs them against a simulated screen, GPU and Windows: 1740 runs of 1500 frames in which nothing may draw into the visible picture, no older frame may follow a newer one, and the last frame must arrive.
     - A copy of 1024x768 takes about 2.5 ms, so copying starts only when waits come close together and the GPU has nothing else to do. Programs below the refresh rate get no copies. In a narrow band, such as 90 frames per second with two back buffers, the simulation is 6 % slower than without copies.
     - When a program stops flipping, its own surface is shown again after eight refreshes, so drawing into the front buffer still shows. VSync flips never use the copies.
     - The last 20 MB of the aperture belong to the private surfaces, which leaves Windows 227 MB of 247. Memory for them is allocated for the first program that needs it and freed with its surfaces. An aperture below 256 MB has none, and there everything stays as before.
@@ -210,7 +231,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - [x] PiKVM showed no red in 22 pictures of `flip-check` with one, two and three back buffers. A DirectDraw program that flips 750 times per second and then fills the front surface shows that color. Programs that were killed while their copies were on the screen left nothing behind. These pictures were not enough, see the next point.
     - [x] **The screen stuck on one old surface** (8.14.1.20). 3DMark 2000 showed half-drawn pictures in its bump mapping tests at 300 frames per second. The driver also wrote the pitch (DSPASTRIDE) at every flip. If that happens before the vertical blank, Gen 3 forgets the new address in DSPABASE, even if the pitch stays the same. With several flips per refresh it never took another one, and the screen stayed on whatever it had last: a private surface, or one that the program was drawing into. The register still reads back the new address. The pitch is now written only if it changes, right before the address (Gen3FlipPitch).
       - [x] Shown with a test build that marks the private surfaces and turns the pitch writes on and off while a program runs. Without them the screen changes surfaces again. The contents of the private surfaces were always right.
-      - [x] lip-check ddraw flips about 290 times per second and gives each buffer its own color. PiKVM showed red or a stuck surface in all runs before, and 13 whole pictures out of 13 after, in 16 and 32 bits. lip-test simulates the register and fails with the old behavior.
+      - [x] `flip-check ddraw` flips about 290 times per second and gives each buffer its own color. PiKVM showed red or a stuck surface in all runs before, and 13 whole pictures out of 13 after, in 16 and 32 bits. flip-test simulates the register and fails with the old behavior.
     - [x] 3DMark 2000 rose by 8 % and 3DMark 2001 SE by 18 % (table below). Half-Life 2 at the canals dam: 62.3 frames per second instead of 59.8. There the GPU is the limit now.
     - [x] Sleep while such a program runs (see 2.8). `flip-check` now goes on after it lost the screen. It did so at 713 frames per second after Ctrl+Alt+Del. During the sleep test it still quit at that point.
     - [ ] Not tested: the 915 and 945.
@@ -232,6 +253,14 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
       - [x] **Locked compressed textures had wrong rows.** Direct3D ignores the pitch of the driver for them and uses the packed one. Dynamic DXT textures now lock a packed copy (`needs_copy` in `umd.c`).
       - [x] `texture-check pixels` changes textures between draws at random (2D, cube, volume; five formats; five ways). Each draw must show the texture of its moment.
       - [ ] Replace whole textures by a new buffer instead of a copy.
+  - [x] **Sky of Half-Life 2** (8.14.1.28). Looking up at the sky from the user's autosave, 1024x768, on the Q35: about 105 frames per second with 8.14.1.27, 225 now, Intel's driver 186 to 189.
+    - [x] **Locks no longer wait for the thread that draws.** Windows' runtime can draw on a second thread, but had to stop it for each lock of a vertex or index buffer. The driver now offers `pfnLockAsync`, `pfnUnlockAsync` and `pfnRename`: a buffer whose contents the program throws away continues in other memory. `umd-check threads` covers it.
+    - [x] **Copies that nobody sees are left out.** With one back buffer `igfxumd32.dll` draws elsewhere and copies the finished picture into the surface of Windows (see above). While the kernel driver shows its private surfaces, nobody looks at that one. `igfxumd32.dll` marks such a copy (`IGFX_EXEC_PICTURE`), and the kernel driver leaves it out and fills the private surface from the original (`GEN3_TWIN` in `kmd/hw/gen3_flip.hxx`). The surface of Windows gets its picture as soon as something needs it.
+    - [x] Driving at the canals: 62.3 and 62.9 frames per second, with 8.14.1.27 53.3 and 53.8.
+    - [x] A depth buffer that still holds nothing but the last clear is not cleared again.
+    - [x] **Shorter pixel shaders** (`i915_fpc_optimize.c`): copies are read at their origin, 0 and 1 need no register, results nothing reads are left out, and four powers share one multiplication.
+    - [x] **Shaders without fog.** If the fog of all vertices of a draw is 1, a shorter version of the pixel shader runs.
+    - [x] 0 times infinity is 0 in pixel shaders, as Direct3D 9 wants it. The hardware does that by itself.
   - [x] **Low frame rate** (8.14.1.10): the GPU limited Half-Life 2, because all render targets and depth buffers were linear and Gen 3 is made for tiled ones. Both are X-tiled now on chips that need no fence for it (G33, Q33, Q35, Pineview). The 915 and 945 stay linear.
     - [x] Half-Life 2 at the canals dam, 1024x768: 32.9 frames per second before, 59.8 after, which is the limit of the screen. With only the depth buffer tiled it was 35.4. A picture taken on the PC shows the same scene as before.
     - [x] `flip-check 0 1 3 1024 768 N` at 8, 12 and 16 layers: 60, 59 and 52 frames per second, instead of 51, 35 and 27.
@@ -260,8 +289,8 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     | 3DMark 99 Max | 800x600x32 | 6157 | CPU 81394 | | |
     | 3DMark 2000 | 1024x768x16 | 6239 | Helicopter 111 / 81 / 38, Adventure 106 / 100 / 85, CPU 656 | 6064, games only 6199 | 6294. 8.14.1.26: 6411 |
     | 3DMark 2000 | 1024x768x32 | 5211 | Helicopter 89 / 69 / 30, Adventure 86 / 82 / 77 | | |
-    | 3DMark 2001 SE | 1024x768x32 | 5988 | Car Chase 70.1 / 36.9, Dragothic 91.5 / 58.9, Lobby 90.7 / 55.4, Nature 22.0 | 5975 | 5821: 59.9 / 31.9, 96.5 / 51.1, 94.6 / 59.7, 22.9. 8.14.1.26: 6590: 93.5 / 52.8, 98.5 / 56.6, 88.2 / 57.6, 22.4. 8.14.1.27: 6713: 90.1 / 52.5, 100.7 / 58.1, 95.8 / 59.0, 22.7 |
-    | 3DMark03 | 1024x768 | 1608 | 48.1, 10.3, 8.9, 11.8 | 1716: 59.0, 10.2, 9.4, 12.0 | 1696: 59.0, 10.1, 9.3, 11.7. 8.14.1.26: 1745: 62.8, 10.1, 9.5, 12.1. 8.14.1.27: 1763: 63.0, 10.3, 9.5, 12.3 |
+    | 3DMark 2001 SE | 1024x768x32 | 5988 | Car Chase 70.1 / 36.9, Dragothic 91.5 / 58.9, Lobby 90.7 / 55.4, Nature 22.0 | 5975 | 5821: 59.9 / 31.9, 96.5 / 51.1, 94.6 / 59.7, 22.9. 8.14.1.26: 6590: 93.5 / 52.8, 98.5 / 56.6, 88.2 / 57.6, 22.4. 8.14.1.27: 6713: 90.1 / 52.5, 100.7 / 58.1, 95.8 / 59.0, 22.7. 8.14.1.28: 7222. With Mesa 26.3: 7179: 106.3 / 53.1, 107.0 / 58.3, 111.3 / 62.6, 22.8 |
+    | 3DMark03 | 1024x768 | 1608 | 48.1, 10.3, 8.9, 11.8 | 1716: 59.0, 10.2, 9.4, 12.0 | 1696: 59.0, 10.1, 9.3, 11.7. 8.14.1.26: 1745: 62.8, 10.1, 9.5, 12.1. 8.14.1.27: 1763: 63.0, 10.3, 9.5, 12.3. 8.14.1.28 with Mesa 26.3: 1808 |
     | 3DMark05 | 1024x768 | 824 | 4.0, 2.4, 3.8 | 825: 4.0, 2.4, 3.8 | 823: 3.9, 2.4, 3.8. 8.14.1.26: 831: 4.0, 2.4, 3.8 |
     | 3DMark06 | 1280x720 | 239 | 0.95, 0.86 | 242: 0.97, 0.86 | 241: 0.96, 0.86. 8.14.1.26: 240 |
 
@@ -276,7 +305,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Up to 8.14.1.15, many tests of 3DMark 2000 and 2001 SE stopped at 120 or 60 frames per second (see "Fullscreen games without VSync"). In 2000 the texture tests went from 120 to between 222 and 254.
     - The picture around the 3DMark splash screens is black. Their window covers the whole screen and only draws the logo, and at the same time Windows switches Aero off for them. A small program that does the same looks the same.
     - `FRI915_UMD_TRACE=shaders` with `FRI915_UMD_LOG` writes only the shaders of a program.
-  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.27, and so do the host tests of Mesa. `sleep-check` was last run with 8.14.1.16. `shader-check` only checks pixels in versions without a shader store. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
+  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.28, and so do the host tests of Mesa. `sleep-check` was last run with 8.14.1.16. `shader-check` only checks pixels in versions without a shader store. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
   - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. On 2026-12-24 it also scrambled whole pictures after changes of the mode. Two pictures of the same still desktop differed. That is the capture and not the driver: reset its stream. Once everything was pure white, also the BIOS screens, until the signal had been off for 20 seconds. A screen capture on the PC itself shows the real picture.
   - [x] Errors found by reading the code (8.14.1.22). Each was reproduced on the build PC with the old `igfxumd32.dll` and is gone with the new one.
     - Lost drawing: cube faces and mip levels with a depth buffer (the kernel refused the stream), everything after one failed vertex buffer, clears that start left of or above the target.
@@ -323,5 +352,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is running 8.14.1.27 on other chips (5.1), then more games and programs (4.5).
+- **Next action** is running 8.14.1.28 on other chips (5.1), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.

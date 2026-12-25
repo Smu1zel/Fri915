@@ -65,7 +65,8 @@ HKR,, VgaCompatible,           %REG_DWORD%,    0
 ; Windows reads these when the adapter starts, so a change needs a restart.
 HKR,, OpenGLDriverName,        %REG_MULTI_SZ%, igfxicd32.dll
 HKR,, OpenGLVersion,           %REG_DWORD%,    1
-HKR,, OpenGLFlags,             %REG_DWORD%,    1
+; 2 = the driver finishes its frames itself, so Windows calls no glFinish before each swap
+HKR,, OpenGLFlags,             %REG_DWORD%,    3
 
 [IgfxKmd_Inst.Services]
 AddService = igfxkmd,0x00000002,IgfxKmd_Service_Inst,IgfxKmd_EventLog_Inst

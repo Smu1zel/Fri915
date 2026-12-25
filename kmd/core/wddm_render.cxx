@@ -618,6 +618,44 @@ static ULONG ExecAddress(const DXGK_ALLOCATIONLIST& entry, ULONG offset, ULONG b
     return base + entry.PhysicalAddress.LowPart + offset;
 }
 
+// Checks what a stream says about the picture that it copies, see IGFX_EXEC_PICTURE. The
+// validator does not look at that, because the kernel may do the copy without the stream.
+static bool DescribePicture(const IGFX_EXEC_PICTURE& from, const DXGKARG_RENDER* p, INTEL_BLT_PICTURE& out)
+{
+    if (from.Original >= p->AllocationListSize || from.Primary >= p->AllocationListSize ||
+        from.Original == from.Primary || from.Tiled > 1) return false;
+    const IGFX_ALLOCATION* o = (const IGFX_ALLOCATION*)p->pAllocationList[from.Original].hDeviceSpecificAllocation;
+    const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)p->pAllocationList[from.Primary].hDeviceSpecificAllocation;
+    if (!o || !a || o == a || !a->IsPrimary || !p->pAllocationList[from.Primary].WriteOperation) return false;
+    if (a->BitsPerPixel != 32 && (a->BitsPerPixel != 16 || a->Format != D3DDDIFMT_R5G6B5)) return false;
+    if (!a->Width || !a->Height || a->Width > INTEL_BLT_STRETCH_SIDE || a->Height > INTEL_BLT_STRETCH_SIDE) return false;
+    const ULONG rows = from.Tiled ? (a->Height + 7) & ~7u : a->Height;
+    if (from.Pitch < a->Width * (a->BitsPerPixel / 8) || from.Pitch > 8192 || (from.Pitch & 3) ||
+        (from.Tiled && (from.Pitch < 512 || (from.Pitch & (from.Pitch - 1)))) || from.Pitch * rows > o->Size) return false;
+    out.Original = from.Original;
+    out.Primary = from.Primary;
+    out.Layout = from.Pitch | (from.Tiled ? GEN3_TWIN_TILED : 0);
+    out.Width = a->Width;
+    out.Height = a->Height;
+    out.Pitch = a->Pitch;
+    out.Bits = a->BitsPerPixel;
+    out.Set = 1;
+    return true;
+}
+
+// With the same list for which every address of the stream is known now.
+static void PlacePicture(INTEL_BLT_PICTURE& p, const DXGK_ALLOCATIONLIST* list, ULONG count)
+{
+    if (!p.Set) return;
+    if (p.Original >= count || p.Primary >= count || list[p.Original].SegmentId != 1 || list[p.Primary].SegmentId != 1)
+    {
+        p.Set = 0; // The stream still does the copy
+        return;
+    }
+    p.OriginalOffset = list[p.Original].PhysicalAddress.LowPart;
+    p.PrimaryOffset = list[p.Primary].PhysicalAddress.LowPart;
+}
+
 // General command stream. User memory is read exactly once, into a kernel copy.
 // Only that copy is validated and written to the DMA buffer.
 NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
@@ -632,13 +670,15 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
     {
         return STATUS_INVALID_PARAMETER;
     }
-    if (head.Magic != IGFX_RENDER_MAGIC || head.Version != IGFX_EXEC_VERSION ||
+    const bool isPicture = head.Version == IGFX_EXEC_PICTURE_VERSION && IntelHasUnfencedTiles(&m_HwDevice);
+    if (head.Magic != IGFX_RENDER_MAGIC || (head.Version != IGFX_EXEC_VERSION && !isPicture) ||
         !head.WordCount || head.WordCount > IGFX_EXEC_MAX_WORDS || head.RelocCount > IGFX_EXEC_MAX_RELOCS ||
         !p->AllocationListSize || p->AllocationListSize > IGFX_EXEC_MAX_BUFFERS)
         return STATUS_INVALID_PARAMETER;
     const ULONG wordBytes = head.WordCount * sizeof(UINT32);
     const ULONG relocBytes = head.RelocCount * sizeof(IGFX_EXEC_RELOC);
-    if (p->CommandLength != sizeof(head) + wordBytes + relocBytes) return STATUS_INVALID_PARAMETER;
+    const ULONG pictureBytes = isPicture ? sizeof(IGFX_EXEC_PICTURE) : 0;
+    if (p->CommandLength != sizeof(head) + wordBytes + relocBytes + pictureBytes) return STATUS_INVALID_PARAMETER;
 
     // The stream plus MI_BATCH_BUFFER_END, padded to a QWORD.
     const ULONG batchBytes = (wordBytes + sizeof(UINT32) + 7) & ~7u;
@@ -653,12 +693,15 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
     UINT32* words = (UINT32*)copy;
     IGFX_EXEC_RELOC* relocs = (IGFX_EXEC_RELOC*)(copy + batchBytes);
     GEN3_EXEC_BUFFER* buffers = (GEN3_EXEC_BUFFER*)(copy + batchBytes + relocBytes);
+    IGFX_EXEC_PICTURE pictureCopy = {};
+    INTEL_BLT_PICTURE picture = {};
     NTSTATUS status = STATUS_SUCCESS;
     __try
     {
         const UCHAR* source = (const UCHAR*)p->pCommand + sizeof(head);
         RtlCopyMemory(words, source, wordBytes);
         RtlCopyMemory(relocs, source + wordBytes, relocBytes);
+        RtlCopyMemory(&pictureCopy, source + wordBytes + relocBytes, pictureBytes);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -684,6 +727,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
                              bad + 2 < head.WordCount ? words[bad + 2] : 0);
             status = STATUS_INVALID_PARAMETER;
         }
+        else if (isPicture && !DescribePicture(pictureCopy, p, picture)) status = STATUS_INVALID_PARAMETER;
     }
     if (NT_SUCCESS(status))
     {
@@ -712,6 +756,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
             else if (p->pAllocationList[reloc.Buffer].WriteOperation)
                 IntelBltAddWrite(*b, p->pAllocationList[reloc.Buffer].PhysicalAddress.LowPart);
         }
+        b->Picture = picture;
+        if (b->ExecReady) PlacePicture(b->Picture, p->pAllocationList, p->AllocationListSize); // Else Patch does it
         words[head.WordCount] = GEN3_MI_BATCH_BUFFER_END;
         if (batchBytes > wordBytes + sizeof(UINT32)) words[head.WordCount + 1] = GEN3_MI_NOOP;
         RtlCopyMemory(p->pDmaBuffer, words, batchBytes);
@@ -745,7 +791,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
         {
             return STATUS_INVALID_PARAMETER;
         }
-        if (version == IGFX_EXEC_VERSION) return RenderExec(p);
+        if (version == IGFX_EXEC_VERSION || version == IGFX_EXEC_PICTURE_VERSION) return RenderExec(p);
     }
     if (!hContext || !p || !p->pCommand ||
         (p->CommandLength != sizeof(IGFX_RENDER_COMMAND) && p->CommandLength != IGFX_BATCH_V2_BYTES &&
@@ -1072,6 +1118,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* p)
             const DXGK_ALLOCATIONLIST& entry = p->pAllocationList[loc.AllocationIndex];
             if (entry.WriteOperation) IntelBltAddWrite(*b, entry.PhysicalAddress.LowPart);
         }
+        PlacePicture(b->Picture, p->pAllocationList, p->AllocationListSize);
         b->ExecReady = 1;
         return STATUS_SUCCESS;
     }

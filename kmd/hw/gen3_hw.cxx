@@ -46,6 +46,8 @@ static VOID Gen3ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset);
 static VOID Gen3DropCopy(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3StartShadow(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3StopShadow(_Inout_ INTEL_HW_DEVICE* Dev);
+static VOID Gen3RestoreFront(_Inout_ INTEL_HW_DEVICE* Dev);
+static VOID Gen3ForgetPictures(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset, _In_ ULONG Bytes, _In_ BOOLEAN Restore);
 static BOOLEAN Gen3ShadowBusy(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3ReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev);
 
@@ -959,6 +961,7 @@ static VOID Gen3ReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev)
     ExAcquireFastMutex(&Dev->ShadowMutex);
     if (Dev->ShadowSize && Dev->Powered)
     {
+        Gen3RestoreFront(Dev);
         Gen3StopShadow(Dev);
         ULONG Waited = 0;
         while (Gen3ShadowBusy(Dev) && Waited < 100)
@@ -1180,6 +1183,7 @@ static NTSTATUS Gen3GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
         return STATUS_INVALID_PARAMETER;
     }
 
+    Gen3ForgetPictures(Dev, ApertureByteOffset, PageCount << PAGE_SHIFT, FALSE);
     volatile ULONG* Gtt = Gen3Gtt(Dev);
     PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Mdl);
     for (ULONG i = 0; i < PageCount; ++i)
@@ -1210,6 +1214,7 @@ static NTSTATUS Gen3GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
         return STATUS_INVALID_PARAMETER;
     }
 
+    Gen3ForgetPictures(Dev, ApertureByteOffset, PageCount << PAGE_SHIFT, TRUE);
     volatile ULONG* Gtt = Gen3Gtt(Dev);
     for (ULONG i = 0; i < PageCount; ++i)
     {
@@ -1241,27 +1246,36 @@ static __inline VOID Gen3RingEmit(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Dword
     Dev->RingTail = (Dev->RingTail + 4u) & GEN3_RING_MASK;
 }
 
-// With RingLock held. Copy the front surface to a private one if that is wanted. Its fence
-// tells the interrupt handler to show the copy.
-static VOID Gen3EmitCopy(_Inout_ INTEL_HW_DEVICE* Dev)
+// With RingLock held. Copy the front picture to a private surface if that is wanted. Its fence
+// tells the interrupt handler to show the copy. Restore: bring the front surface itself up to date.
+static VOID Gen3EmitCopy(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Restore)
 {
     GEN3_FLIP& f = Dev->Flip;
-    if (!f.CopyWanted) return;
+    if (!f.CopyWanted && !Restore) return;
 
-    ULONG Packet[GEN3_PICTURE_WORDS + 8];
-    const ULONG Pad = Gen3WrapBytes(Dev->RingTail, sizeof(Packet));
+    ULONG Packet[GEN3_TWIN_WORDS + 8];
     const ULONG Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
-    if (Head >= GEN3_RING_SIZE || Gen3FreeBytes(Head, Dev->RingTail) < sizeof(Packet) + Pad) return;
+    if (Head >= GEN3_RING_SIZE ||
+        Gen3FreeBytes(Head, Dev->RingTail) < sizeof(Packet) + Gen3WrapBytes(Dev->RingTail, sizeof(Packet))) return;
 
     KIRQL FlipIrql = Gen3LockFlip(Dev);
-    const BOOLEAN Go = Gen3FlipCopy(f);
-    const ULONG To = f.Copy.Offset, From = f.Copy.Surface;
+    const BOOLEAN Go = Restore ? Gen3FlipRestore(f) : Gen3FlipCopy(f);
+    const ULONG To = f.CopyTo;
+    const GEN3_TWIN From = f.CopyFrom;
     const ULONG Sequence = Go ? ++Dev->CopySequence : 0;
     Gen3UnlockFlip(Dev, FlipIrql);
     if (!Go) return;
 
-    Gen3EncodePicture(To, From, Dev->ScanPitch, Dev->HActive, Dev->VActive, Dev->ScanBits == 16, Packet);
-    ULONG* Next = Packet + GEN3_PICTURE_WORDS;
+    ULONG Count = GEN3_PICTURE_WORDS;
+    if (From.Source == From.Surface)
+        Gen3EncodePicture(To, From.Source, Dev->ScanPitch, Dev->HActive, Dev->VActive, Dev->ScanBits == 16, Packet);
+    else
+    {
+        Gen3EncodeTwin(To, Dev->ScanPitch, From.Source, From.Layout & ~GEN3_TWIN_TILED, (From.Layout & GEN3_TWIN_TILED) != 0,
+                       Dev->HActive, Dev->VActive, Dev->ScanBits == 16, Packet);
+        Count = GEN3_TWIN_WORDS;
+    }
+    ULONG* Next = Packet + Count;
     *Next++ = GEN3_MI_FLUSH;
     *Next++ = GEN3_MI_NOOP;
     *Next++ = GEN3_MI_STORE_DWORD_INDEX;
@@ -1270,8 +1284,10 @@ static VOID Gen3EmitCopy(_Inout_ INTEL_HW_DEVICE* Dev)
     *Next++ = GEN3_MI_NOOP;
     *Next++ = GEN3_MI_USER_INTERRUPT;
     *Next++ = GEN3_MI_NOOP;
+    Count += 8;
+    const ULONG Pad = Gen3WrapBytes(Dev->RingTail, Count * sizeof(ULONG));
     for (ULONG i = 0; i < Pad; i += 4) Gen3RingEmit(Dev, GEN3_MI_NOOP);
-    for (ULONG i = 0; i < RTL_NUMBER_OF(Packet); ++i) Gen3RingEmit(Dev, Packet[i]);
+    for (ULONG i = 0; i < Count; ++i) Gen3RingEmit(Dev, Packet[i]);
     KeMemoryBarrier();
     if (Dev->ChipsetFlushPage != NULL) WRITE_REGISTER_ULONG(Dev->ChipsetFlushPage, 1);
 
@@ -1287,8 +1303,45 @@ static VOID Gen3CopyPicture(_Inout_ INTEL_HW_DEVICE* Dev)
     if (!Dev->RingInitialized) return;
     KIRQL OldIrql;
     KeAcquireSpinLock(&Dev->RingLock, &OldIrql);
-    if (!Dev->SubmissionStopped && Dev->Powered) Gen3EmitCopy(Dev);
+    if (!Dev->SubmissionStopped && Dev->Powered) Gen3EmitCopy(Dev, FALSE);
     KeReleaseSpinLock(&Dev->RingLock, OldIrql);
+}
+
+// The front surface may have an old picture, see GEN3_TWIN. Copy the right one to it and
+// wait for that and any other copy. Not for longer than a few frames.
+static VOID Gen3RestoreFront(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    if (!Dev->RingInitialized) return;
+    KIRQL OldIrql;
+    KeAcquireSpinLock(&Dev->RingLock, &OldIrql);
+    if (!Dev->SubmissionStopped && Dev->Powered) Gen3EmitCopy(Dev, TRUE);
+    KeReleaseSpinLock(&Dev->RingLock, OldIrql);
+    for (ULONG Waited = 0; Waited < 100 && Dev->Powered && !Dev->SubmissionStopped &&
+                           Dev->HwsCpuBase[GEN3_HWS_COPY_INDEX] != Dev->CopySequence; ++Waited)
+        Gen3SleepMs(1);
+}
+
+// Windows takes these addresses away from a surface. Bytes of it may hold a picture that
+// only the driver knows is still needed.
+static VOID Gen3ForgetPictures(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset, _In_ ULONG Bytes, _In_ BOOLEAN Restore)
+{
+    GEN3_FLIP& f = Dev->Flip;
+    KIRQL OldIrql = Gen3LockFlip(Dev);
+    const GEN3_TWIN* Front = Gen3FlipTwin(f, f.Front.Surface);
+    const BOOLEAN Needed = Front && Front->Source - Offset < Bytes && Front->Surface - Offset >= Bytes && !Gen3FlipLost(f);
+    const BOOLEAN Busy = Dev->HwsCpuBase && Dev->HwsCpuBase[GEN3_HWS_COPY_INDEX] != Dev->CopySequence &&
+                         (f.CopyFrom.Source - Offset < Bytes || f.CopyTo - Offset < Bytes);
+    Gen3UnlockFlip(Dev, OldIrql);
+    if (Restore && (Needed || Busy) && KeGetCurrentIrql() < DISPATCH_LEVEL) Gen3RestoreFront(Dev);
+
+    OldIrql = Gen3LockFlip(Dev);
+    for (ULONG i = 0; i < RTL_NUMBER_OF(f.Twins); ++i)
+    {
+        GEN3_TWIN& t = f.Twins[i];
+        if (t.Source - Offset < Bytes) t.Source = 0;
+        if (t.Surface - Offset < Bytes) t.Surface = 0;
+    }
+    Gen3UnlockFlip(Dev, OldIrql);
 }
 
 // With FlipLock held, for Gen3FlipVBlank
@@ -1301,13 +1354,35 @@ static BOOLEAN Gen3GpuWaits(_In_ const INTEL_HW_DEVICE* Dev)
     return Done && Done <= ((Dev->RingReady - Dev->WouldWaitStart) & GEN3_RING_MASK);
 }
 
+// Can this copy of a finished picture be left out? Everything else that draws into an original
+// makes it useless.
+static BOOLEAN Gen3SkipPicture(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_BLT* Blt)
+{
+    GEN3_FLIP& f = Dev->Flip;
+    const ULONG Base = Dev->VidMmApertureOffset;
+    const INTEL_BLT_PICTURE& p = Blt->Picture;
+    BOOLEAN Skip = FALSE;
+    const KIRQL OldIrql = Gen3LockFlip(Dev);
+    if (p.Set)
+        Skip = Gen3FlipSkip(f, Base + p.PrimaryOffset, Base + p.OriginalOffset, p.Layout,
+                            p.Pitch == Dev->ScanPitch && p.Width == Dev->HActive && p.Height == Dev->VActive &&
+                            p.Bits == Dev->ScanBits);
+    else
+        for (ULONG i = 0; i < RTL_NUMBER_OF(f.Twins); ++i)
+            if (f.Twins[i].Surface && f.Twins[i].Source && IntelBltWrites(*Blt, f.Twins[i].Source - Base))
+                Gen3FlipSpoil(f, f.Twins[i].Source);
+    Gen3UnlockFlip(Dev, OldIrql);
+    return Skip;
+}
+
 // With FlipLock held. Does this submission, which begins at Start, have to wait for the screen?
-static BOOLEAN Gen3MustHold(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_BLT* Blt, _In_ ULONG Start)
+static BOOLEAN Gen3MustHold(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_BLT* Blt, _In_ ULONG Start, _In_ BOOLEAN Skip)
 {
     GEN3_FLIP& f = Dev->Flip;
     if (!Blt || !f.Watch || f.Held) return FALSE;
     const ULONG Base = Dev->VidMmApertureOffset;
     if (f.Fast && IntelBltWrites(*Blt, f.Direct - Base) && Gen3FlipWouldWait(f)) Dev->WouldWaitStart = Start;
+    if (Skip) return FALSE;
     const ULONG Visible[] = { f.Shown.Offset, f.Primary.Offset, f.Late ? f.LateShown.Offset : f.Shown.Offset };
     for (ULONG i = 0; i < RTL_NUMBER_OF(Visible); ++i)
     {
@@ -1336,13 +1411,15 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
         return STATUS_DEVICE_NOT_READY;
     }
 
-    Gen3EmitCopy(Dev); // Before anything can draw into the picture
+    Gen3EmitCopy(Dev, FALSE); // Before anything can draw into the picture
 
     // Pad before wrapping so no instruction straddles the end of PRB0.
     ULONG draw[GEN3_SMOKE_STRIDE / sizeof(ULONG)];
     ULONG count = 0;
-    const bool exec = Blt && Blt->RenderOp == INTEL_RENDER_EXEC;
-    if (Blt && Blt->RenderOp && !exec)
+    bool exec = Blt && Blt->RenderOp == INTEL_RENDER_EXEC;
+    const BOOLEAN skip = Blt && Gen3SkipPicture(Dev, Blt);
+    if (skip) exec = false; // Only its fence
+    else if (Blt && Blt->RenderOp && !exec)
     {
         const ULONG target = Dev->VidMmApertureOffset + Blt->Dst.Offset;
         if (Blt->RenderOp == INTEL_RENDER_BATCH)
@@ -1357,7 +1434,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
         if (count & 1) draw[count++] = GEN3_MI_NOOP;
     }
     // For a scheduled draw reserve the exact stream, MI_FLUSH pair and six fence words.
-    const ULONG bytes = smokeBatch ? 32u : exec ? 48u : count ? count * 4u + 32u : Gen3SubmissionBytes(Blt);
+    const ULONG bytes = smokeBatch ? 32u : exec ? 48u : count ? count * 4u + 32u : Gen3SubmissionBytes(skip ? NULL : Blt);
     const ULONG pad = Gen3WrapBytes(Dev->RingTail, bytes);
     ULONG head = 0;
     for (ULONG spin = 0; ; ++spin)
@@ -1413,7 +1490,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
             Gen3RingEmit(Dev, GEN3_MI_BATCH_BUFFER_START);
             Gen3RingEmit(Dev, Blt->ExecAddress | GEN3_BATCH_NON_SECURE);
         }
-        else if (Blt && Blt->Count && Blt->Copy == INTEL_BLT_STRETCH)
+        else if (!skip && Blt && Blt->Count && Blt->Copy == INTEL_BLT_STRETCH)
         {
             ULONG packet[GEN3_STRETCH_STATE];
             ULONG n = Gen3StretchState(*Blt, Dev->VidMmApertureOffset, packet);
@@ -1425,7 +1502,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
                 n = Gen3EncodeStretch(*Blt, i, packet);
             }
         }
-        else if (Blt && Blt->Count)
+        else if (!skip && Blt && Blt->Count)
         {
             for (ULONG i = 0; i < Blt->Count; ++i)
             {
@@ -1435,7 +1512,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
                     Gen3RingEmit(Dev, packet[j]);
             }
         }
-        if (count || exec || (Blt && Blt->Count))
+        if (count || exec || (!skip && Blt && Blt->Count))
         {
             Gen3RingEmit(Dev, GEN3_MI_FLUSH);
             Gen3RingEmit(Dev, GEN3_MI_NOOP);
@@ -1455,7 +1532,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
     if (Dev->ChipsetFlushPage != NULL) WRITE_REGISTER_ULONG(Dev->ChipsetFlushPage, 1);
     const KIRQL flipIrql = Gen3LockFlip(Dev);
     Dev->RingReady = Dev->RingTail;
-    if (Gen3MustHold(Dev, Blt, start)) Dev->RingHolds++;
+    if (Gen3MustHold(Dev, Blt, start, skip)) Dev->RingHolds++;
     if (!Dev->Flip.Held) Gen3StartRing(Dev);
     Gen3UnlockFlip(Dev, flipIrql);
     KeReleaseSpinLock(&Dev->RingLock, oldIrql);

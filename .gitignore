@@ -2,7 +2,8 @@
 /kmd/build/
 /umd/igfxumd32/build/
 /mesa_winsys/build/
-/mesa_winsys/build.ini
+/mesa_winsys/build-*/
+/mesa_winsys/build*.ini
 /mesa_winsys/out/
 
 # LLVM, which versions before 8.14.1.24 needed

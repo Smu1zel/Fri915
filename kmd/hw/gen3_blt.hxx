@@ -82,8 +82,13 @@ inline ULONG Gen3Ratio(ULONG num, ULONG den)
     return (exponent << 23) | ((ULONG)((n << 23) / d) & 0x7fffff);
 }
 
+#define GEN3_MAP_X_TILES 2u
+#define GEN3_SAMPLER_LINEAR 0x00024000u
+#define GEN3_SAMPLER_NEAREST 0u
+
 // Everything a textured rectangle depends on. User streams load their own state.
-inline ULONG Gen3StretchState(const INTEL_BLT& b, ULONG base, ULONG* out)
+inline ULONG Gen3TextureState(const INTEL_BLT_SURFACE& dst, const INTEL_BLT_SURFACE& src, ULONG tiles, ULONG sampler,
+                              ULONG base, ULONG* out)
 {
     const ULONG words[] = {
         GEN3_MI_FLUSH | 1u, GEN3_MI_NOOP,      // drop stale texture data
@@ -100,16 +105,16 @@ inline ULONG Gen3StretchState(const INTEL_BLT& b, ULONG base, ULONG* out)
         0x68000002,                            // two-sided stencil off
         0x7d830000, 0,                         // stipple off
         0x7c800002,                            // scissor off
-        0x7d8e0001, 0x03000000u | b.Dst.Pitch, base + b.Dst.Offset,
-        0x7d850000, b.Dst.Map ? 0x10880200u : 0x10880300u, // RGB565 or ARGB8888, pixel centers at one half
-        0x7d800003, 0x40000000, 0, ((b.Dst.Height - 1) << 16) | (b.Dst.Width - 1), 0,
+        0x7d8e0001, 0x03000000u | dst.Pitch, base + dst.Offset,
+        0x7d850000, dst.Map ? 0x10880200u : 0x10880300u, // RGB565 or ARGB8888, pixel centers at one half
+        0x7d800003, 0x40000000, 0, ((dst.Height - 1) << 16) | (dst.Width - 1), 0,
         0x7d0407e5,                            // S1 to S6
         0x04040000, 0xfffffff0, 0,             // four DWORDs, one 2D coordinate
         0x009020c0, 0, 0x00000214,             // XY, no cull, no blend, color write
-        0x7d000003, 1, base + b.Src.Offset,    // one texture map
-        ((b.Src.Height - 1) << 21) | ((b.Src.Width - 1) << 10) | (b.Src.Map ? b.Src.Map : INTEL_MAP_ARGB8888),
-        (b.Src.Pitch / 4 - 1) << 21,
-        0x7d010003, 1, 0x00024000, 0x00002420, 0, // bilinear, clamped, normalized
+        0x7d000003, 1, base + src.Offset,      // one texture map
+        ((src.Height - 1) << 21) | ((src.Width - 1) << 10) | (src.Map ? src.Map : INTEL_MAP_ARGB8888) | tiles,
+        (src.Pitch / 4 - 1) << 21,
+        0x7d010003, 1, sampler, 0x00002420, 0, // clamped, normalized
         0x7d050008,                            // three pixel shader instructions
         0x19080c00, 0, 0,                      // DCL T0.xy
         0x19180000, 0, 0,                      // DCL S0
@@ -121,10 +126,42 @@ inline ULONG Gen3StretchState(const INTEL_BLT& b, ULONG base, ULONG* out)
     return GEN3_STRETCH_STATE;
 }
 
+inline ULONG Gen3StretchState(const INTEL_BLT& b, ULONG base, ULONG* out)
+{
+    return Gen3TextureState(b.Dst, b.Src, 0, GEN3_SAMPLER_LINEAR, base, out);
+}
+
 inline ULONG Gen3StretchCoord(ULONG at, LONG from, LONG fromEnd, LONG to, LONG toEnd, ULONG side)
 {
     const ULONG size = (ULONG)(toEnd - to);
     return Gen3Ratio((ULONG)from * size + (ULONG)((LONG)at - to) * (ULONG)(fromEnd - from), size * side);
+}
+
+// Corners of the rectangle on the target and in the texture, as floating-point bits
+inline ULONG Gen3EncodeRect(ULONG x0, ULONG y0, ULONG x1, ULONG y1, ULONG u0, ULONG v0, ULONG u1, ULONG v1, ULONG* packet)
+{
+    const ULONG words[GEN3_STRETCH_RECT] = {
+        0x7f1c000b,     // inline rectangle list
+        x1, y1, u1, v1, // bottom right, bottom left, top left
+        x0, y1, u0, v1,
+        x0, y0, u0, v0,
+        GEN3_MI_NOOP
+    };
+    for (ULONG j = 0; j < GEN3_STRETCH_RECT; ++j) packet[j] = words[j];
+    return GEN3_STRETCH_RECT;
+}
+
+#define GEN3_TWIN_WORDS (GEN3_STRETCH_STATE + GEN3_STRETCH_RECT)
+
+// Copies a whole picture out of a surface that the blitter may not know how to read.
+inline void Gen3EncodeTwin(ULONG to, ULONG toPitch, ULONG from, ULONG fromPitch, bool tiled, ULONG width, ULONG height,
+                           bool rgb565, ULONG* packet)
+{
+    const ULONG map = rgb565 ? INTEL_MAP_RGB565 : 0;
+    const INTEL_BLT_SURFACE dst = { to, 0, toPitch, width, height, map }, src = { from, 0, fromPitch, width, height, map };
+    const ULONG n = Gen3TextureState(dst, src, tiled ? GEN3_MAP_X_TILES : 0, GEN3_SAMPLER_NEAREST, 0, packet);
+    const ULONG one = 0x3f800000;
+    Gen3EncodeRect(0, 0, Gen3Ratio(width, 1), Gen3Ratio(height, 1), 0, 0, one, one, packet + n);
 }
 
 inline ULONG Gen3EncodeStretch(const INTEL_BLT& b, ULONG i, ULONG* packet)
@@ -138,13 +175,5 @@ inline ULONG Gen3EncodeStretch(const INTEL_BLT& b, ULONG i, ULONG* packet)
     const ULONG u1 = Gen3StretchCoord(r.Right, f.left, f.right, t.left, t.right, b.Src.Width);
     const ULONG v0 = Gen3StretchCoord(r.Top, f.top, f.bottom, t.top, t.bottom, b.Src.Height);
     const ULONG v1 = Gen3StretchCoord(r.Bottom, f.top, f.bottom, t.top, t.bottom, b.Src.Height);
-    const ULONG words[GEN3_STRETCH_RECT] = {
-        0x7f1c000b,     // inline rectangle list
-        x1, y1, u1, v1, // bottom right, bottom left, top left
-        x0, y1, u0, v1,
-        x0, y0, u0, v0,
-        GEN3_MI_NOOP
-    };
-    for (ULONG j = 0; j < GEN3_STRETCH_RECT; ++j) packet[j] = words[j];
-    return GEN3_STRETCH_RECT;
+    return Gen3EncodeRect(x0, y0, x1, y1, u0, v0, u1, v1, packet);
 }

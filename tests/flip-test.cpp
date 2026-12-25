@@ -26,9 +26,10 @@ struct Setup
     int copies;     // At most, per 100 refreshes
     bool hidden;    // Draws elsewhere and copies the frame into the back buffer at the end
     int other;      // One in this many frames is in a surface with another pitch
+    bool twins;     // Hidden, with one hidden surface for each of the others, and the driver knows
 };
 
-struct Op { ULONG to; int frame; bool last, copy; ULONG number; int time; long id; };
+struct Op { ULONG to; int frame; bool last, copy; ULONG number; int time; long id; ULONG from; bool skipped; };
 
 static int run(const Setup& s, unsigned seed)
 {
@@ -39,7 +40,7 @@ static int run(const Setup& s, unsigned seed)
 
     GEN3_FLIP f = {};
     std::map<ULONG, int> content; // Frame in a surface, -1 while it is drawn
-    for (int i = 0; i <= s.buffers; ++i) content[0x1000u * (i + 1)] = 0;
+    for (int i = 0; i <= s.buffers; ++i) content[0x1000u * (i + 1)] = content[0x9000u + 0x1000u * i] = 0;
     const ULONG PITCH = 2112, OTHER = 4160;
     std::map<ULONG, ULONG> pitchOf; // Of the program's surfaces. The others have the first one.
     auto pitch = [&](ULONG surface) { return pitchOf.count(surface) ? pitchOf[surface] : PITCH; };
@@ -52,7 +53,7 @@ static int run(const Setup& s, unsigned seed)
     int busy = 0;             // Left of the first one
     long now = 0, next = REFRESH, irq = -1, dpc = -1, flipAt = -1, drawAt = 0, copied = -1;
     ULONG copiedNumber = 0, copyNumber = 0;
-    int frame = 1, piece = 0, submitted = 0, shown = 0, holds = 0, copies = 0, refreshes = 0;
+    int frame = 1, piece = 0, submitted = 0, shown = 0, holds = 0, copies = 0, refreshes = 0, skips = 0;
     bool waiting = false;     // For a synchronized flip
     long stop = 0, submissions = 0, popped = 0, wouldWait = 0;
 
@@ -72,7 +73,7 @@ static int run(const Setup& s, unsigned seed)
         if (!Gen3FlipCopy(f)) return;
         copyNumber++;
         copies++;
-        ring.push_back({f.Copy.Offset, (int)f.Front.Offset, false, true, copyNumber, pick(2000, 3000), submissions++});
+        ring.push_back({f.CopyTo, 0, false, true, copyNumber, pick(2000, 3000), submissions++, f.CopyFrom.Source, false});
         if (!f.Held) ready = ring.size();
     };
 
@@ -97,12 +98,12 @@ static int run(const Setup& s, unsigned seed)
         {
             busy = ring.front().time;
             const Op& o = ring.front();
-            if (o.copy && content[(ULONG)o.frame] < 0) return fail("copy of half a picture");
-            if (o.to != f.Front.Offset || o.copy) content[o.to] = -1;
+            if (o.from && content[o.from] < 0) return fail("copy of half a picture");
+            if ((o.to != f.Front.Offset || o.copy) && !o.skipped) content[o.to] = -1;
         }
         if (busy)
         {
-            if (ring.front().to == scan) return fail("drawn while it is visible");
+            if (ring.front().to == scan && !ring.front().skipped) return fail("drawn while it is visible");
             busy -= STEP;
             if (busy <= 0)
             {
@@ -113,13 +114,14 @@ static int run(const Setup& s, unsigned seed)
                 ready--;
                 if (o.copy)
                 {
-                    content[o.to] = content[(ULONG)o.frame];
+                    content[o.to] = content[o.from];
                     copied = now + pick(1, 5) * STEP;
                     copiedNumber = o.number;
                 }
+                else if (s.twins && !o.from) content[o.to] = o.last ? o.frame : -1;
                 else if (o.last)
                 {
-                    content[o.to] = o.frame;
+                    if (!o.skipped) content[o.to] = s.twins ? content[o.from] : o.frame;
                     flipAt = now + pick(1, 10) * STEP;
                 }
             }
@@ -169,13 +171,19 @@ static int run(const Setup& s, unsigned seed)
         if (!stop && !waiting && piece < s.pieces && now >= drawAt && piece == submitted)
         {
             const bool last = piece == s.pieces - 1;
-            const ULONG to = s.hidden && !last ? 0x9000u : 0x1000u * (frame % (s.buffers + 1) + 1);
+            const ULONG surface = (ULONG)(frame % (s.buffers + 1)), twin = 0x9000u + (s.twins ? 0x1000u * surface : 0);
+            const ULONG to = s.hidden && !last ? twin : 0x1000u * (surface + 1);
             copy();
+            bool skipped = false;
+            if (s.twins && !last) Gen3FlipSpoil(f, to);
+            if (s.twins && last) skipped = Gen3FlipSkip(f, to, twin, PITCH, true);
+            skips += skipped;
             if (to == f.Direct && Gen3FlipWouldWait(f)) wouldWait = submissions;
-            const bool hold = Gen3FlipMustHold(f, to);
+            const bool hold = !skipped && Gen3FlipMustHold(f, to);
             holds += hold;
             const int time = !s.hidden ? s.gpu / s.pieces : last ? 1000 : s.gpu / (s.pieces - 1);
-            ring.push_back({to, frame, last, false, 0, spread(time) + STEP, submissions++});
+            ring.push_back({to, frame, s.twins ? piece >= s.pieces - 2 : last, false, 0, skipped ? STEP : spread(time) + STEP,
+                            submissions++, s.twins && last ? twin : 0, skipped});
             if (!f.Held) ready = ring.size();
             piece++;
             submitted = piece % s.pieces;
@@ -192,7 +200,7 @@ static int run(const Setup& s, unsigned seed)
     const double rate = (double)FRAMES / refreshes;
     if (rate < s.least) return printf("%.2f ", rate), fail("too slow");
     if (copies > (long long)refreshes * s.copies / 100 + 40) return printf("%d ", copies), fail("too many copies");
-    if (!seed) printf("ok   %-34s %5.2f frames per refresh, %4d copies, %4d waits\n", s.name, rate, copies, holds);
+    if (!seed) printf("ok   %-34s %5.2f frames per refresh, %4d copies, %4d waits, %4d left out\n", s.name, rate, copies, holds, skips);
     return 0;
 }
 
@@ -221,6 +229,40 @@ static int corners()
     check(!Gen3FlipPitch(f, f.Front), "the same pitch is not written again");
     check(Gen3FlipTo(f, 0x1000, 4160, true, false), "another layout is never copied");
     check(Gen3FlipPitch(f, f.Front) == 4160, "and its pitch is written");
+
+    // Pictures whose copy into the surface of Windows was left out
+    const ULONG LAYOUT = 4096 | GEN3_TWIN_TILED;
+    auto fast = [&] {
+        Gen3FlipReset(f, 0x1000, 2112);
+        f.Held = FALSE;
+        f.Fast = 5;
+    };
+    fast();
+    check(!Gen3FlipSkip(f, 0x2000, 0x9000, LAYOUT, false), "another layout is not left out");
+    check(Gen3FlipSkip(f, 0x2000, 0x9000, LAYOUT, true), "a copy that nobody sees is left out");
+    check(!Gen3FlipTo(f, 0x2000, 2112, false, true) && f.CopyWanted, "a synchronized flip to it needs a copy");
+    check(Gen3FlipCopy(f) && f.CopyFrom.Source == 0x9000 && f.CopyFrom.Layout == LAYOUT && f.CopyTo == 0x100000,
+          "which comes from the original");
+    Gen3FlipWritten(f, f.Copy, false);
+    f.Copy.Offset = 0;
+    check(Gen3FlipRestore(f) && f.CopyTo == 0x2000 && !Gen3FlipTwin(f, 0x2000), "the surface gets its picture back");
+    fast();
+    Gen3FlipSkip(f, 0x2000, 0x9000, LAYOUT, true);
+    Gen3FlipTo(f, 0x2000, 2112, true, true);
+    Gen3FlipSpoil(f, 0x9000);
+    check(!Gen3FlipCopy(f) && !Gen3FlipRestore(f), "an original that was drawn over is not copied");
+    for (int i = 0; i < 20; ++i) check(Gen3FlipVBlank(f, false) == GEN3_FLIP_NOTHING, "and the old picture is not shown");
+    check(!Gen3FlipSkip(f, 0x2000, 0x9000, LAYOUT, true) || !Gen3FlipTwin(f, 0x2000)->Ready, "a new picture waits for its flip");
+    f.Fast = 0;
+    check(!Gen3FlipSkip(f, 0x2000, 0x9000, LAYOUT, true) && !Gen3FlipTwin(f, 0x2000), "a real copy ends it");
+    check(Gen3FlipTo(f, 0x2000, 2112, true, true), "and the surface is shown itself");
+    fast();
+    Gen3FlipSkip(f, 0x1000, 0x9000, LAYOUT, true);
+    Gen3FlipTo(f, 0x1000, 2112, true, true);
+    f.Held = TRUE;
+    f.HeldFor = 0x1000;
+    f.Primary.Offset = 0x1000;
+    check(Gen3FlipVBlank(f, true) == GEN3_FLIP_NOTHING && Gen3FlipCanRelease(f), "held work does not wait for it");
     return bad;
 }
 
@@ -248,10 +290,18 @@ int main()
         {"no private surfaces",              1, 1,  1000,   500, false, 0,  0, 0.4,   0, false},
         {"no private surfaces, two buffers", 2, 1,  1000,   500, false, 0,  0, 0.8,   0, false},
         {"some with another pitch",          2, 1,  1000,   500, true,  0,  0, 0.8, 130, false, 20},
+        {"twins, fast",                      1, 3,  2000,   500, true,  0,  0, 4.0, 100, true, 0, true},
+        {"twins, about 180 per second",      1, 5,  4000,  1000, true,  0,  0, 2.2, 100, true, 0, true},
+        {"twins, about 90 per second",       1, 5,  8000,  1000, true,  0,  0, 1.2, 100, true, 0, true},
+        {"twins, about 50 per second",       1, 5, 18000,  1000, true,  0,  0, 0.75,  5, true, 0, true},
+        {"twins, with pauses",               1, 3,  3000,   500, true,  0, 40, 0.9, 110, true, 0, true},
+        {"twins, some flips wait",           1, 3,  3000,   500, true, 30,  0, 1.0, 110, true, 0, true},
+        {"twins, both",                      1, 3,  3000,   500, true, 30, 40, 0.8, 110, true, 0, true},
+        {"twins, no private surfaces",       1, 3,  3000,   500, false, 0, 40, 0.6,   0, true, 0, true},
     };
     int failures = corners();
     for (const Setup& s : setups)
         for (unsigned seed = 0; seed < 60 && !failures; ++seed) failures += run(s, seed);
-    printf(failures ? "flip-test FAILED\n" : "PASS flip logic, 1260 runs of 1500 frames\n");
+    printf(failures ? "flip-test FAILED\n" : "PASS flip logic, 1740 runs of 1500 frames\n");
     return failures != 0;
 }
