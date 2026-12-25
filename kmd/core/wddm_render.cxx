@@ -688,7 +688,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
     if (NT_SUCCESS(status))
     {
         INTEL_BLT* b = (INTEL_BLT*)p->pDmaBufferPrivateData;
-        RtlZeroMemory(b, sizeof(*b));
+        RtlZeroMemory(b, FIELD_OFFSET(INTEL_BLT, Rects)); // The rectangles are not used
         b->Magic = INTEL_BLT_MAGIC;
         b->RenderOp = INTEL_RENDER_EXEC;
         b->Count = head.RelocCount;
@@ -913,7 +913,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderKm(_Inout_ DXGKARG_RENDER* p)
     RtlZeroMemory(b, sizeof(*b));
     b->Magic = INTEL_BLT_MAGIC;
     b->RenderOp = INTEL_RENDER_EXEC;
-    b->Count = sink.PatchCount;
+    b->Count = sink.PatchCount; // Addresses, not rectangles
     b->ExecBytes = sink.Count * sizeof(ULONG);
     b->ExecReady = sink.Ready;
     for (ULONG i = 0; sink.Ready && i < sink.PatchCount; ++i)

@@ -832,7 +832,8 @@ static VOID Gen3ReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev)
         Low.QuadPart = Skip.QuadPart = 0;
         High.QuadPart = 0xFFFFFFFFULL;
         PMDL Mdl = Size > GEN3_SHADOW_MAX ? NULL :
-                   MmAllocatePagesForMdlEx(Low, High, Skip, 2 * Size, MmWriteCombined, MM_ALLOCATE_FULLY_REQUIRED);
+                   MmAllocatePagesForMdlEx(Low, High, Skip, 2 * Size, MmWriteCombined,
+                                           MM_ALLOCATE_FULLY_REQUIRED | MM_DONT_ZERO_ALLOCATION);
         if (Mdl != NULL)
         {
             Gen3GttMapPages(Dev, Dev->ShadowArea, Mdl, 0, (2 * Size) >> PAGE_SHIFT, FALSE);
