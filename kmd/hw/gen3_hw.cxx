@@ -304,6 +304,9 @@ static NTSTATUS Gen3ResetRing(_Inout_ INTEL_HW_DEVICE* Dev)
                   Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX]);
     // Preserve the last completed HWS value. Unpublished work has no fence.
     Gen3ProgramRing(Dev);
+    // Windows reads the last fence itself. A later interrupt must not report it once more.
+    Dev->ReportedFence = Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX];
+    Dev->ReportedPreempt = Dev->HwsCpuBase[GEN3_HWS_PREEMPT_INDEX];
     for (ULONG retry = 0; retry < 100; ++retry)
     {
         if ((IntelRead32(Dev, INTEL_REG_PRB0_CTL) & GEN3_RING_VALID) &&
