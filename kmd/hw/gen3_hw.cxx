@@ -873,7 +873,7 @@ static VOID Gen3ReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev)
         else
         {
             IGFX_LOG_WARN("The private surfaces are still in use");
-            Gen3StartShadow(Dev);
+            if (Dev->ShadowSize >= ROUND_TO_PAGES(Dev->ScanPitch * Dev->VActive)) Gen3StartShadow(Dev);
         }
     }
     ExReleaseFastMutex(&Dev->ShadowMutex);
