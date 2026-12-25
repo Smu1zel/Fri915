@@ -186,6 +186,7 @@ int main(int argc, char **argv)
    CreateDirectoryA(folder, NULL);
    SetEnvironmentVariableA("LOCALAPPDATA", folder);
    SetEnvironmentVariableA("FRI915_SHADER_CACHE", NULL);
+   SetEnvironmentVariableA("DRAW_LLVM_THREAD", "0"); // draw() deletes shaders before a thread is done
 
    if (is_elevated()) {
       run("elevated");

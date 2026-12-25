@@ -3,6 +3,10 @@
 //   umd-check pixels [dll]   draws with softpipe and checks the results
 //   umd-check streams [dll]  runs the i915 driver and passes every command
 //                            stream through the kernel's validator
+//   umd-check threads [dll]  the same, and deletes vertex shaders and devices
+//                            while they are compiled. "exit" ends in the middle.
+// Build with MinGW: g++ -O2 -static -fpermissive -w, with the WDK's um and shared
+// folders as -idirafter.
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -20,7 +24,7 @@
 #define MAKEFOURCC(a, b, c, d) ((DWORD)(a) | ((DWORD)(b) << 8) | ((DWORD)(c) << 16) | ((DWORD)(d) << 24))
 #endif
 
-static bool pixels, raw_caps;
+static bool pixels, raw_caps, threads;
 static bool tiles; // What the kernel driver says about tiled surfaces
 static int failures, checks;
 static const char* step = "start";
@@ -938,6 +942,101 @@ static void scenes()
     for (HANDLE d : decls) OK(f.pfnDeleteVertexShaderDecl(dev, d));
 }
 
+// A vertex shader that takes a while to compile, and differs with every call
+static HANDLE new_shader()
+{
+    static DWORD length = 20;
+    std::vector<DWORD> c = {
+        0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000,   // vs_2_0, dcl_position v0
+        0x02000001, 0x800f0000, 0x90e40000,               // mov r0, v0
+    };
+    const DWORD mad[] = {0x04000004, 0x800f0000, 0x80e40000, 0xa0e40000, 0xa0e40001}; // mad r0, r0, c0, c1
+    const DWORD end[] = {0x02000001, 0xc00f0000, 0x80e40000,                          // mov oPos, r0
+                         0x02000001, 0xd00f0000, 0xa0e40001, 0x0000ffff};             // mov oD0, c1
+    length = length < 120 ? length + 1 : 20;
+    for (DWORD i = 0; i < length; ++i) c.insert(c.end(), mad, mad + 5);
+    c.insert(c.end(), end, end + 7);
+    D3DDDIARG_CREATEVERTEXSHADERFUNC a = {(UINT)(c.size() * sizeof(DWORD)), NULL};
+    OK(f.pfnCreateVertexShaderFunc(dev, &a, (const UINT*)c.data()));
+    return a.ShaderHandle;
+}
+
+struct Device { HANDLE Dev, Rt, Decl; D3DDDI_DEVICEFUNCS F; std::vector<HANDLE> Shaders; };
+
+static void use(const Device& d) { dev = d.Dev; f = d.F; }
+
+static void draw_with(HANDLE shader)
+{
+    static const Vertex v[4] = {{-1, 1, 0.5f, 1, 0, 0, 0}, {1, 1, 0.5f, 1, 0, 1, 0},
+                                {-1, -1, 0.5f, 1, 0, 0, 1}, {1, -1, 0.5f, 1, 0, 1, 1}};
+    OK(f.pfnSetVertexShaderFunc(dev, shader));
+    um(v, sizeof(Vertex));
+    draw(D3DPT_TRIANGLESTRIP, 2);
+}
+
+static void compiling(D3DDDI_ADAPTERFUNCS& af, D3DDDI_DEVICECALLBACKS& cb, bool leave)
+{
+    for (int round = 0; round < 12; ++round)
+    {
+        Device d[2];
+        for (Device& i : d)
+        {
+            step = "create two devices";
+            D3DDDIARG_CREATEDEVICE cd = {};
+            cd.hDevice = (HANDLE)2;
+            cd.Interface = 9;
+            cd.Version = D3D_UMD_INTERFACE_VERSION;
+            cd.pCallbacks = &cb;
+            cd.pDeviceFuncs = &i.F;
+            OK(af.pfnCreateDevice(adapter, &cd));
+            i.Dev = cd.hDevice;
+            use(i);
+            i.Rt = create(D3DFMT_X8R8G8B8, 0, FLAG(RenderTarget), {surf(SIDE, SIDE)});
+            i.Decl = decl({{0, 0, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_POSITION, 0}});
+            target(i.Rt);
+            fixed();
+            OK(f.pfnSetVertexShaderDecl(dev, i.Decl));
+        }
+        step = "draw with new shaders";
+        for (int n = 0; n < 6; ++n)
+            for (Device& i : d)
+            {
+                use(i);
+                i.Shaders.push_back(new_shader());
+                draw_with(i.Shaders.back());
+            }
+        if (leave) return;
+
+        step = "delete shaders";
+        Sleep(round * 5); // Another moment every time
+        for (Device& i : d)
+        {
+            use(i);
+            OK(f.pfnSetVertexShaderFunc(dev, NULL));
+            for (int n = 0; n < 6; n += 2)
+            {
+                OK(f.pfnDeleteVertexShaderFunc(dev, i.Shaders[n]));
+                i.Shaders[n] = NULL;
+            }
+        }
+        step = "draw while they are compiled";
+        use(d[1]);
+        for (int n = 0; n < 50; ++n)
+            for (HANDLE s : d[1].Shaders) if (s) draw_with(s);
+        step = "destroy devices";
+        for (Device& i : d)
+        {
+            use(i);
+            OK(f.pfnSetVertexShaderFunc(dev, NULL));
+            for (HANDLE s : i.Shaders) if (s) OK(f.pfnDeleteVertexShaderFunc(dev, s));
+            OK(f.pfnDeleteVertexShaderDecl(dev, i.Decl));
+            destroy(i.Rt);
+            OK(f.pfnDestroyDevice(dev));
+        }
+        expect(!live && !contexts, "%u allocations and %d contexts left", live, contexts);
+    }
+}
+
 static LONG WINAPI crashed(EXCEPTION_POINTERS* e)
 {
     char name[MAX_PATH] = "";
@@ -971,6 +1070,8 @@ int main(int argc, char** argv)
     pixels = argc > 1 && !strcmp(argv[1], "pixels");
     raw_caps = argc > 3 && !strcmp(argv[3], "caps");
     tiles = argc <= 3 || strcmp(argv[3], "linear");
+    threads = argc > 1 && !strcmp(argv[1], "threads");
+    if (threads) SetEnvironmentVariableA("FRI915_SHADER_CACHE", "0");
     SetUnhandledExceptionFilter(crashed);
     CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
     SetEnvironmentVariableA("FRI915_UMD", pixels ? "softpipe" : NULL);
@@ -1006,7 +1107,17 @@ int main(int argc, char** argv)
     cb.pfnRenderCb = cbRender;
     cb.pfnPresentCb = cbPresent;
     cb.pfnSetDisplayModeCb = cbSetDisplayMode;
-    for (int round = 0; round < 2; ++round)
+    if (threads)
+    {
+        const bool leave = argc > 3 && !strcmp(argv[3], "exit");
+        compiling(af, cb, leave);
+        if (leave)
+        {
+            printf("exit: %d checks, %d failures\n", checks, failures);
+            return failures != 0;
+        }
+    }
+    for (int round = 0; round < 2 && !threads; ++round)
     {
         presents = 0;
         step = "create device";
@@ -1029,6 +1140,14 @@ int main(int argc, char** argv)
     OK(af.pfnCloseAdapter(adapter));
     expect(!refused, "%u of %u streams refused", refused, streams);
     if (!pixels) expect(streams > 0, "nothing was submitted");
-    printf("%s: %d checks, %d failures, %u streams\n", pixels ? "pixels" : "streams", checks, failures, streams);
+    if (threads)
+    {
+        step = "unload";
+        FreeLibrary(dll); // A thread that still compiles keeps it for a moment
+        int wait = 0;
+        while (GetModuleHandleA("igfxumd32.dll") && wait < 500) Sleep(10), ++wait;
+        expect(wait < 500, "the driver is still loaded");
+    }
+    printf("%s: %d checks, %d failures, %u streams\n", pixels ? "pixels" : threads ? "threads" : "streams", checks, failures, streams);
     return failures != 0;
 }
