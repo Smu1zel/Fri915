@@ -165,7 +165,7 @@ static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    // Allocate a single zeroed 4 KB scratch page below 4 GB for unmapped GTT entries
+    // Allocate a single 4 KB scratch page below 4 GB for unmapped GTT entries. Windows zeroes it.
     PHYSICAL_ADDRESS LowAddr;
     PHYSICAL_ADDRESS HighAddr;
     PHYSICAL_ADDRESS SkipBytes;
@@ -183,12 +183,6 @@ static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     {
         IGFX_LOG_ERR("Gen3InitVidMmGtt: Failed to allocate 4 KB GTT scratch page");
         return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    PVOID ScratchVa = MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority);
-    if (ScratchVa != NULL)
-    {
-        RtlZeroMemory(ScratchVa, PAGE_SIZE);
     }
 
     PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Mdl);
