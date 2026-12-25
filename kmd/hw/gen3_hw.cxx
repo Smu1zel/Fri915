@@ -910,7 +910,6 @@ static VOID Gen3StartRing(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     Dev->Flip.Held = FALSE;
     IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, Dev->RingReady & GEN3_RING_TAIL_ADDR_MASK);
-    IntelPostingRead32(Dev, INTEL_REG_PRB0_TAIL);
 }
 
 VOID Gen3StopSubmission(_Inout_ INTEL_HW_DEVICE* Dev)
