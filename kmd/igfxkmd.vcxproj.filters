@@ -41,6 +41,7 @@
     <ClInclude Include="hw\intel_regs_common.hxx"><Filter>Hardware</Filter></ClInclude>
     <ClInclude Include="hw\gen3_hw.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_regs.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
+    <ClInclude Include="hw\gen3_timing.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_sdvo.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_cursor.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_gamma.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>

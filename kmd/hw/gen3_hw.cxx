@@ -23,6 +23,7 @@ Environment:
 #include "gen3_regs.hxx"
 #include "gen3_blt.hxx"
 #include "gen3_sdvo.hxx"
+#include "gen3_timing.hxx"
 #include "gen3_cursor.hxx"
 #include "gen3_gamma.hxx"
 #include "gen3_power.hxx"
@@ -49,17 +50,6 @@ static VOID Gen3ReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev);
 
 #pragma code_seg("PAGE")
 
-typedef struct _GEN3_DPLL_PARAMS
-{
-    ULONG N;
-    ULONG M1;
-    ULONG M2;
-    ULONG P1;
-    ULONG P2;
-    ULONG VcoKHz;
-    ULONG DotKHz;
-} GEN3_DPLL_PARAMS;
-
 static VOID Gen3SleepMs(_In_ ULONG Milliseconds)
 {
     PAGED_CODE();
@@ -67,79 +57,6 @@ static VOID Gen3SleepMs(_In_ ULONG Milliseconds)
     LARGE_INTEGER Interval;
     Interval.QuadPart = -10000LL * (LONGLONG)Milliseconds;
     KeDelayExecutionThread(KernelMode, FALSE, &Interval);
-}
-
-static BOOLEAN Gen3FindBestPll(_In_ ULONG TargetKHz, _Out_ GEN3_DPLL_PARAMS* Best)
-{
-    PAGED_CODE();
-
-    if ((TargetKHz < GEN3_DOT_MIN_KHZ) || (TargetKHz > GEN3_DOT_MAX_KHZ))
-    {
-        return FALSE;
-    }
-
-    ULONG P2 = (TargetKHz < GEN3_P2_SLOW_LIMIT_KHZ) ? GEN3_P2_SLOW : GEN3_P2_FAST;
-    ULONG BestError = MAXULONG;
-    BOOLEAN Found = FALSE;
-
-    RtlZeroMemory(Best, sizeof(*Best));
-
-    for (ULONG N = GEN3_N_MIN; N <= GEN3_N_MAX; ++N)
-    {
-        for (ULONG M1 = GEN3_M1_MIN; M1 <= GEN3_M1_MAX; ++M1)
-        {
-            for (ULONG M2 = GEN3_M2_MIN; M2 <= GEN3_M2_MAX; ++M2)
-            {
-                if (M2 >= M1)
-                {
-                    continue;
-                }
-
-                ULONG M = 5 * (M1 + 2) + (M2 + 2);
-                if ((M < GEN3_M_MIN) || (M > GEN3_M_MAX))
-                {
-                    continue;
-                }
-
-                ULONG Vco = (ULONG)(((ULONGLONG)GEN3_REFCLK_KHZ * M) / (N + 2));
-                if ((Vco < GEN3_VCO_MIN_KHZ) || (Vco > GEN3_VCO_MAX_KHZ))
-                {
-                    continue;
-                }
-
-                for (ULONG P1 = GEN3_P1_MIN; P1 <= GEN3_P1_MAX; ++P1)
-                {
-                    ULONG P = P1 * P2;
-                    if ((P < GEN3_P_MIN) || (P > GEN3_P_MAX))
-                    {
-                        continue;
-                    }
-
-                    ULONG Dot = Vco / P;
-                    if ((Dot < GEN3_DOT_MIN_KHZ) || (Dot > GEN3_DOT_MAX_KHZ))
-                    {
-                        continue;
-                    }
-
-                    ULONG Error = (Dot > TargetKHz) ? (Dot - TargetKHz) : (TargetKHz - Dot);
-                    if (Error < BestError)
-                    {
-                        BestError = Error;
-                        Best->N = N;
-                        Best->M1 = M1;
-                        Best->M2 = M2;
-                        Best->P1 = P1;
-                        Best->P2 = P2;
-                        Best->VcoKHz = Vco;
-                        Best->DotKHz = Dot;
-                        Found = TRUE;
-                    }
-                }
-            }
-        }
-    }
-
-    return Found;
 }
 
 static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
@@ -729,11 +646,13 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
         return STATUS_NOT_SUPPORTED;
     }
 
-    GEN3_DPLL_PARAMS Pll;
+    const BOOLEAN Pineview = Dev->ChipInfo->IsPineview;
+    GEN3_PLL Pll;
     const ULONG Multiplier = Dev->SdvoPort ? Gen3SdvoMultiplier(Timing->PixelClockKHz) : 1;
-    if (!Gen3FindBestPll(Timing->PixelClockKHz * Multiplier, &Pll))
+    const ULONG ClockKHz = Timing->PixelClockKHz * Multiplier;
+    if (!Gen3FindPll(Gen3PllLimits(Pineview, ClockKHz), ClockKHz, &Pll))
     {
-        IGFX_LOG_ERR("Gen3SetMode: Failed to find DPLL parameters for %lu kHz", Timing->PixelClockKHz);
+        IGFX_LOG_ERR("Gen3SetMode: Failed to find DPLL parameters for %lu kHz", ClockKHz);
         return STATUS_NOT_SUPPORTED;
     }
 
@@ -807,7 +726,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     }
 
     // 4. Program FPA0 / FPA1 divisors
-    ULONG FpVal = (Pll.N << GEN3_FP_N_SHIFT) | (Pll.M1 << GEN3_FP_M1_SHIFT) | (Pll.M2 << GEN3_FP_M2_SHIFT);
+    const ULONG FpVal = Gen3PllDivisors(Pineview, Pll);
     IntelWrite32(Dev, INTEL_REG_FPA0, FpVal);
     IntelWrite32(Dev, INTEL_REG_FPA1, FpVal);
 
@@ -816,7 +735,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     ULONG DpllVal = GEN3_DPLL_VCO_ENABLE
                   | GEN3_DPLL_VGA_MODE_DIS
                   | GEN3_DPLL_MODE_DAC_SERIAL
-                  | ((Pll.P2 == GEN3_P2_FAST) ? GEN3_DPLL_P2_DAC_DIV_5 : GEN3_DPLL_P2_DAC_DIV_10)
+                  | ((Pll.P2 == 5) ? GEN3_DPLL_P2_DAC_DIV_5 : GEN3_DPLL_P2_DAC_DIV_10)
                   | ((1u << (Pll.P1 - 1)) << P1Shift)
                   | GEN3_DPLL_REF_SEL_DREFCLK;
     if (Dev->SdvoPort)

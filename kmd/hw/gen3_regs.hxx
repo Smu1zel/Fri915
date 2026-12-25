@@ -100,33 +100,6 @@ Environment:
 #define GEN3_DPLL_P1_DIV_SHIFT_PNV      15
 #define GEN3_DPLL_REF_SEL_DREFCLK       (0u << 13)
 
-// FP divisor encoding (FPA0 / FPA1)
-#define GEN3_FP_N_SHIFT                 16
-#define GEN3_FP_M1_SHIFT                8
-#define GEN3_FP_M2_SHIFT                0
-
-// 915G / Gen 3 DAC DPLL limits (refclk = 96 MHz)
-#define GEN3_REFCLK_KHZ                 96000
-#define GEN3_DOT_MIN_KHZ                20000
-#define GEN3_DOT_MAX_KHZ                400000
-#define GEN3_VCO_MIN_KHZ                1400000
-#define GEN3_VCO_MAX_KHZ                2800000
-#define GEN3_N_MIN                      1
-#define GEN3_N_MAX                      6
-#define GEN3_M_MIN                      70
-#define GEN3_M_MAX                      120
-#define GEN3_M1_MIN                     10
-#define GEN3_M1_MAX                     22
-#define GEN3_M2_MIN                     5
-#define GEN3_M2_MAX                     9
-#define GEN3_P_MIN                      5
-#define GEN3_P_MAX                      80
-#define GEN3_P1_MIN                     1
-#define GEN3_P1_MAX                     8
-#define GEN3_P2_SLOW                    10
-#define GEN3_P2_FAST                    5
-#define GEN3_P2_SLOW_LIMIT_KHZ          200000
-
 // PIPEACONF / PIPEBCONF bits
 #define GEN3_PIPECONF_ENABLE            (1u << 31)
 #define GEN3_PIPECONF_STATE             (1u << 30)

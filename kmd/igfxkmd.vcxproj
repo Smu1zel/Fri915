@@ -129,6 +129,7 @@
     <ClInclude Include="hw\intel_regs_common.hxx" />
     <ClInclude Include="hw\gen3_hw.hxx" />
     <ClInclude Include="hw\gen3_regs.hxx" />
+    <ClInclude Include="hw\gen3_timing.hxx" />
     <ClInclude Include="hw\gen3_sdvo.hxx" />
     <ClInclude Include="hw\gen3_cursor.hxx" />
     <ClInclude Include="hw\gen3_gamma.hxx" />
