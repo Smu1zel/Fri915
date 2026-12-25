@@ -222,22 +222,29 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] **Fog much too bright** (Half-Life 2, 8.14.1.19): a white block behind a bridge of the canals was a distant hill in full fog. The game sets the fog color 959ea6 with and without `SRGBWRITEENABLE`, but with it the hill was c9ced3. Direct3D 9 hardware adds the fog after the sRGB conversion, and games of the time count on it. Direct3D 10 hardware (tried on a GeForce RTX 3090) converts both together, as Nine did. Shaders now mix in sRGB space (`nine_ureg_fog`), with a square root for the curve. That is exact without fog and in full fog, and off by up to 10 of 255 between.
     - [x] `fog-check` compares both cases in the fixed function pipeline and with shaders. Half-Life 2 with all settings high: 20.1 and 20.6 frames per second with the fix, 20.2 and 20.6 without. Long shaders (over 44 instructions) get only the fog color right, not the mix, so that they still fit.
     - [x] **Stages without a texture were transparent** instead of opaque black, and really showed what was left in memory. Found by the same test.
+  - [x] **Missing propellers and hull parts in 3DMark03's plane scene** (8.14.1.21): with point sprites enabled, a draw could be culled with the mode of the draw before it. `i915_bind_rasterizer_state` stored the new state before it told Draw. That flushes, and the stage for wide points then binds the state it knew before. The new state is now stored last, as in softpipe. This was always wrong in i915g.
+    - [x] The scene was recorded with apitrace on the Q35 and replayed there and on a GeForce RTX 3090. Of 55 frames, one in every 45, 19 were wrong in more than 1,000 of 786,432 pixels (39,161 at most). Now at most 320 pixels differ by more than 24 of 255, single ones at edges.
+    - [x] **Points at the edge of the screen vanished** as soon as their center was outside, so smoke popped in and out. That is right for OpenGL. Direct3D 9 draws the part that is inside. The clipper now lets these points pass, drops those that end before the viewport, and the scissor rectangle cuts the rest.
+    - [x] `draw-check` tests both: 31 failures with 8.14.1.20, none now and none on the GeForce.
+    - One frame that looks odd is meant that way: at 39.03 seconds smoke cuts off the hull of a bomber behind the cockpit. It looks the same on the GeForce.
   - [x] **All 16 samplers.** Direct3D 9 programs may use 16 textures. i915g had room for 8 and crashed with more, and the kernel driver refused the commands. The hardware has 16. `ps-check` and `exec-test` cover this.
-  - [x] **3DMark** (Q35 with a Core 2 Quad Q9650, 8.14.1.14, Windows 7 SP1 x86, 2026-12-24). All six run to the end and draw correctly with their default settings. The 16-bit row of 99 is from 8.14.1.15, which added those modes. The 16-bit row of 2000 and the one of 2001 SE are from 8.14.1.16. They were 5755 and 5082 before:
+  - [x] **3DMark** (Q35 with a Core 2 Quad Q9650, 8.14.1.14, Windows 7 SP1 x86, 2026-12-24). All six run to the end and draw correctly with their default settings. The 16-bit row of 99 is from 8.14.1.15, which added those modes. The 16-bit row of 2000 and the one of 2001 SE are from 8.14.1.16. They were 5755 and 5082 before. The last column is the repetition on the same day with 8.14.1.19 (99), 8.14.1.20 (2000 and 2001 SE) and 8.14.1.21 (03, 05 and 06):
 
-    | Benchmark | Mode | Score | Game tests, frames per second |
-    |---|---|---|---|
-    | 3DMark 99 Max | 800x600x16 | 6212 | CPU 74969 |
-    | 3DMark 99 Max | 800x600x32 | 6157 | CPU 81394 |
-    | 3DMark 2000 | 1024x768x16 | 6239 | Helicopter 111 / 81 / 38, Adventure 106 / 100 / 85, CPU 656 |
-    | 3DMark 2000 | 1024x768x32 | 5211 | Helicopter 89 / 69 / 30, Adventure 86 / 82 / 77 |
-    | 3DMark 2001 SE | 1024x768x32 | 5988 | Car Chase 70.1 / 36.9, Dragothic 91.5 / 58.9, Lobby 90.7 / 55.4, Nature 22.0 |
-    | 3DMark03 | 1024x768 | 1608 | 48.1, 10.3, 8.9, 11.8 |
-    | 3DMark05 | 1024x768 | 824 | 4.0, 2.4, 3.8 |
-    | 3DMark06 | 1280x720 | 239 | 0.95, 0.86 |
+    | Benchmark | Mode | Score | Game tests, frames per second | Repeated |
+    |---|---|---|---|---|
+    | 3DMark 99 Max | 800x600x16 | 6212 | CPU 74969 | 6215 |
+    | 3DMark 99 Max | 800x600x32 | 6157 | CPU 81394 | |
+    | 3DMark 2000 | 1024x768x16 | 6239 | Helicopter 111 / 81 / 38, Adventure 106 / 100 / 85, CPU 656 | 6064, games only 6199 |
+    | 3DMark 2000 | 1024x768x32 | 5211 | Helicopter 89 / 69 / 30, Adventure 86 / 82 / 77 | |
+    | 3DMark 2001 SE | 1024x768x32 | 5988 | Car Chase 70.1 / 36.9, Dragothic 91.5 / 58.9, Lobby 90.7 / 55.4, Nature 22.0 | 5975 |
+    | 3DMark03 | 1024x768 | 1608 | 48.1, 10.3, 8.9, 11.8 | 1716: 59.0, 10.2, 9.4, 12.0 |
+    | 3DMark05 | 1024x768 | 824 | 4.0, 2.4, 3.8 | 825: 4.0, 2.4, 3.8 |
+    | 3DMark06 | 1280x720 | 239 | 0.95, 0.86 | 242: 0.97, 0.86 |
 
     - The scores of 99 and 2000 in 32 bits and 03 are from a build with the first fix below only. 99 and 03 were repeated with the final package and finished again (6075 and 1580).
     - The first run of 3DMark03 after an update is slower (1580, second game 9.5 frames per second) because it compiles and stores its vertex shaders. The next run of the first two games had the old speed again.
+    - [x] The CPU tests of 3DMark05 look plain because they are: 640x480 and simpler shaders without glow. 24 recorded frames of the first game test and both CPU tests were compared with a GeForce RTX 3090. All show the same picture, 192 to 2,127 pixels differ by more than 24 of 255.
+    - Very faint layers come out darker on Gen 3: its blending mostly cuts off fractions where newer cards round. In one canyon frame about 90 layers of water spray cover the whole screen and make it about 8 of 255 darker than on the GeForce.
     - [x] 3DMark 99 crashed after its second game. It cleared a depth buffer at a moment when no pixel shader was set, and i915g looked into the missing one. Clears no longer need the shader of the program.
     - [x] 3DMark05 was red all over. Its glow reads 31 texels: one group of reads needs 31 registers of 16, and single reads need 31 texture phases of 4. i915g now tries smaller groups too. The water needed 68 arithmetic instructions of 64. A comparison now takes one instruction instead of three, and the clamps that Nine adds for 1/0 are left out if a shader does not fit otherwise. All pixel shaders collected so far fit: 326 from games and Windows, 82 from 3DMark05 and 86 from 3DMark06. `ps-check` has a shader for each of these cases.
     - [x] Nine compiled every pixel shader twice, first for an alpha test that never passes and that no draw used.
@@ -245,7 +252,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Up to 8.14.1.15, many tests of 3DMark 2000 and 2001 SE stopped at 120 or 60 frames per second (see "Fullscreen games without VSync"). In 2000 the texture tests went from 120 to between 222 and 254.
     - The picture around the 3DMark splash screens is black. Their window covers the whole screen and only draws the logo, and at the same time Windows switches Aero off for them. A small program that does the same looks the same.
     - `FRI915_UMD_TRACE=shaders` with `FRI915_UMD_LOG` writes only the shaders of a program.
-  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.19, and so do the host tests of Mesa. `sleep-check` was last run with 8.14.1.16, an empty shader store with 8.14.1.9, 3DMark with 8.14.1.16. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
+  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.21, and so do the host tests of Mesa. `sleep-check` was last run with 8.14.1.16, an empty shader store with 8.14.1.9, 3DMark 99 with 8.14.1.19, 2000 and 2001 SE with 8.14.1.20. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
   - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. On 2026-12-24 it also scrambled whole pictures after changes of the mode. Two pictures of the same still desktop differed. That is the capture and not the driver: reset its stream. Once everything was pure white, also the BIOS screens, until the signal had been off for 20 seconds. A screen capture on the PC itself shows the real picture.
   - [ ] White textures that flash in other games: check them again with this fix.
   - [ ] Give `igfxumd32.dll` a version resource. Programs see driver version 0 (`GetAdapterIdentifier`).
