@@ -160,13 +160,22 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - "Non-zero reference count" is a message of apitrace's `d3dretrace.exe`, not of the driver.
   - `FRI915_UMD_LOG=file` logs refused calls. `FRI915_UMD_STATS=1` adds frame times, and `FRI915_ICD_STATS` does so for OpenGL.
   - The screen is black for about a quarter of a second when Aero is switched on again.
-  - [x] **Flashes in fullscreen games without VSync** (Half-Life 2, 8.14.1.6). Gen 3 changes the picture only at the next vertical blank, but the driver tells Windows that it can do so at once. The game then drew its next frame into the picture that was still visible. Such work, with all that follows it, now stays in the ring until the vertical blank interrupt starts it (`RingHeld` in `kmd/hw/gen3_hw.cxx`).
+  - [x] **Flashes in fullscreen games without VSync** (Half-Life 2, 8.14.1.6). Gen 3 changes the picture only at the next vertical blank, but the driver tells Windows that it can do so at once. The game then drew its next frame into the picture that was still visible. Such work, with all that follows it, now stays in the ring until the vertical blank interrupt starts it (`Gen3MustHold` in `kmd/hw/gen3_hw.cxx`).
     - [x] `flip-check` starts each frame red and presents it green. PiKVM showed red in 10 of 10 pictures before the fix and in none of 12 after it.
     - [x] The driver starts held work itself when the pipe stops or the ring is full, so that nothing can wait forever.
     - [x] With one back buffer that made the frame rate move in steps of the refresh rate (60, 30, 20). Since 8.14.1.7 `igfxumd32.dll` gives both surfaces a hidden twin to draw into and copies the finished frame (`hide_buffer`). The copy goes out by itself, so the kernel driver never holds back the drawing. Only for Direct3D 8 and 9, one back buffer and no VSync.
     - [x] `flip-check 0 1 3 1024 768 N` at 8, 12, 16 and 20 layers: 31, 30, 21 and 21 frames per second before, 51, 35, 27 and 22 after. Half-Life 2 at the canals dam: 29.9 before, 32.6 after; the GPU needs about 31 ms for that frame. PiKVM showed no red in 12 pictures.
     - [x] `flip-check contents` checks that a program still finds the right frame in the back and front buffers, also after a mode change. The old and the new driver pass.
-    - The picture changes 60 times per second at most, so games without VSync cannot run faster than that in fullscreen.
+  - [x] **Fullscreen games without VSync run faster than the screen** (8.14.1.16). The waiting above cost one refresh per back buffer, so nothing got past 60 frames per second with one and 120 with two. When a program keeps waiting for the screen, the kernel driver now copies its finished frames into two private surfaces and shows only those. The program's own surfaces are then free at once. One copy per refresh is enough. The frames between them are never shown.
+    - The rules are in `kmd/hw/gen3_flip.hxx`, without any hardware access. `tests/flip-test.cpp` runs them against a simulated screen, GPU and Windows: 1200 runs of 1500 frames in which nothing may draw into the visible picture, no older frame may follow a newer one, and the last frame must arrive.
+    - A copy of 1024x768 takes about 2.5 ms, so copying starts only when waits come close together and the GPU has nothing else to do. Programs below the refresh rate get no copies. In a narrow band, such as 90 frames per second with two back buffers, the simulation is 6 % slower than without copies.
+    - When a program stops flipping, its own surface is shown again after eight refreshes, so drawing into the front buffer still shows. VSync flips never use the copies.
+    - The last 20 MB of the aperture belong to the private surfaces, which leaves Windows 227 MB of 247. Memory for them is allocated for the first program that needs it and freed with its surfaces. An aperture below 256 MB has none, and there everything stays as before.
+    - [x] `flip-check` (one, two back buffers) with one layer: 685 and 820 frames per second at 640x480 instead of 61 and 121, 255 and 287 at 1024x768 instead of 61 and 120. With 6, 8, 10 and 12 layers and one back buffer: 103, 84, 70 and 61. With 14 or more there are no copies and the speed is the old one. With VSync it stays at 60. It prints the copies and waits per second, which `IGFX_ADAPTER_STATS` reports.
+    - [x] PiKVM showed no red in 22 pictures of `flip-check` with one, two and three back buffers. A DirectDraw program that flips 750 times per second and then fills the front surface shows that color. Programs that were killed while their copies were on the screen left nothing behind.
+    - [x] 3DMark 2000 rose by 8 % and 3DMark 2001 SE by 18 % (table below). Half-Life 2 at the canals dam: 62.3 frames per second instead of 59.8. There the GPU is the limit now.
+    - [ ] Not tested: sleep while such a program runs, and the 915 and 945.
+    - [ ] In one of two runs of 3DMark 2001 SE, PiKVM had no signal from the start or soon after until the mode changed again. The benchmark went on normally. Sixteen mode changes in a row did not repeat it, so it is not known whether the capture or the output was the cause.
   - [x] **Frames in pairs** (Half-Life 2, 8.14.1.8): some views drew one frame in twice the normal time and the next in almost none. Programs ask whether the last frame is finished. `igfxumd32.dll` answered with one of only four marker buffers (`FENCES`), and a frame that needs several submissions had already given that marker to the next frame. There are 32 now, and a marker that was reused is never asked.
     - [x] `flip-check pace` sends a frame in 1 to 12 packets and waits for the frame before. With 3, 7 and 11 packets, frames took 0 to 53 ms at an average of 27. Now they take 26.6 to 26.9 ms in all cases.
     - The slow view itself (about 20 frames per second, looking at the seat of the boat) is as slow without a sleep before it. The driver uses about 5 ms of the 48 ms.
@@ -187,29 +196,29 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - [x] `ps-check` draws eight coordinates together with fog. Before the fix 3,456 of 4,096 pixels were wrong, now none.
     - [ ] Table fog (`FOGTABLEMODE`) with all eight coordinates still needs a ninth for the position and gets the first one ("Exceeded max generics").
   - [x] **All 16 samplers.** Direct3D 9 programs may use 16 textures. i915g had room for 8 and crashed with more, and the kernel driver refused the commands. The hardware has 16. `ps-check` and `exec-test` cover this.
-  - [x] **3DMark** (Q35 with a Core 2 Quad Q9650, 8.14.1.14, Windows 7 SP1 x86, 2026-12-24). All six run to the end and draw correctly with their default settings. The rows with 16-bit color are from 8.14.1.15, which added those modes:
+  - [x] **3DMark** (Q35 with a Core 2 Quad Q9650, 8.14.1.14, Windows 7 SP1 x86, 2026-12-24). All six run to the end and draw correctly with their default settings. The 16-bit row of 99 is from 8.14.1.15, which added those modes. The 16-bit row of 2000 and the one of 2001 SE are from 8.14.1.16. They were 5755 and 5082 before:
 
     | Benchmark | Mode | Score | Game tests, frames per second |
     |---|---|---|---|
     | 3DMark 99 Max | 800x600x16 | 6212 | CPU 74969 |
     | 3DMark 99 Max | 800x600x32 | 6157 | CPU 81394 |
-    | 3DMark 2000 | 1024x768x16 | 5755 | Helicopter 98 / 79 / 37, Adventure 96 / 91 / 79, CPU 642 |
+    | 3DMark 2000 | 1024x768x16 | 6239 | Helicopter 111 / 81 / 38, Adventure 106 / 100 / 85, CPU 656 |
     | 3DMark 2000 | 1024x768x32 | 5211 | Helicopter 89 / 69 / 30, Adventure 86 / 82 / 77 |
-    | 3DMark 2001 SE | 1024x768x32 | 5082 | Car Chase low 57.1, Lobby high 54.0, Nature 22.7 |
+    | 3DMark 2001 SE | 1024x768x32 | 5988 | Car Chase 70.1 / 36.9, Dragothic 91.5 / 58.9, Lobby 90.7 / 55.4, Nature 22.0 |
     | 3DMark03 | 1024x768 | 1608 | 48.1, 10.3, 8.9, 11.8 |
     | 3DMark05 | 1024x768 | 824 | 4.0, 2.4, 3.8 |
     | 3DMark06 | 1280x720 | 239 | 0.95, 0.86 |
 
-    - The scores of 99 and 2000 in 32 bits, 2001 SE and 03 are from a build with the first fix below only. 99 and 03 were repeated with the final package and finished again (6075 and 1580).
+    - The scores of 99 and 2000 in 32 bits and 03 are from a build with the first fix below only. 99 and 03 were repeated with the final package and finished again (6075 and 1580).
     - The first run of 3DMark03 after an update is slower (1580, second game 9.5 frames per second) because it compiles and stores its vertex shaders. The next run of the first two games had the old speed again.
     - [x] 3DMark 99 crashed after its second game. It cleared a depth buffer at a moment when no pixel shader was set, and i915g looked into the missing one. Clears no longer need the shader of the program.
     - [x] 3DMark05 was red all over. Its glow reads 31 texels: one group of reads needs 31 registers of 16, and single reads need 31 texture phases of 4. i915g now tries smaller groups too. The water needed 68 arithmetic instructions of 64. A comparison now takes one instruction instead of three, and the clamps that Nine adds for 1/0 are left out if a shader does not fit otherwise. All pixel shaders collected so far fit: 326 from games and Windows, 82 from 3DMark05 and 86 from 3DMark06. `ps-check` has a shader for each of these cases.
     - [x] Nine compiled every pixel shader twice, first for an alpha test that never passes and that no draw used.
     - Not possible on Gen 3: the HDR/SM3.0 tests of 3DMark06, which it leaves out by itself.
-    - Many tests of 3DMark 2000 and 2001 SE stop at 120 or 60 frames per second, because the picture changes only at a vertical blank (see "Flashes in fullscreen games"). That lowers their scores.
+    - Up to 8.14.1.15, many tests of 3DMark 2000 and 2001 SE stopped at 120 or 60 frames per second (see "Fullscreen games without VSync"). In 2000 the texture tests went from 120 to between 222 and 254.
     - The picture around the 3DMark splash screens is black. Their window covers the whole screen and only draws the logo, and at the same time Windows switches Aero off for them. A small program that does the same looks the same.
     - `FRI915_UMD_TRACE=shaders` with `FRI915_UMD_LOG` writes only the shaders of a program.
-  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.15, as do the host tests. `sleep-check` was last run with 8.14.1.8, an empty shader store with 8.14.1.9. Half-Life 2 (one place on the canals map) draws correctly. The first screens of Chess Titans, Angry Birds and Tinker did so with 8.14.1.9.
+  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.16, as do the host tests. `sleep-check` was last run with 8.14.1.8, an empty shader store with 8.14.1.9. Half-Life 2 (one place on the canals map) draws correctly. The first screens of Chess Titans, Angry Birds and Tinker did so with 8.14.1.9.
   - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. On 2026-12-24 it also scrambled whole pictures after changes of the mode. Two pictures of the same still desktop differed. That is the capture and not the driver: reset its stream. A screen capture on the PC itself shows the real picture.
   - [ ] White textures that flash in other games: check them again with this fix.
   - [ ] Give `igfxumd32.dll` a version resource. Programs see driver version 0 (`GetAdapterIdentifier`).

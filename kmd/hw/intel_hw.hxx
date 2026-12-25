@@ -23,6 +23,7 @@ Environment:
 
 #include "intel_regs_common.hxx"
 #include "intel_blt.hxx"
+#include "gen3_flip.hxx"
 
 #define IGFX_LOG_PREFIX "[igfxkmd] "
 
@@ -108,6 +109,9 @@ typedef struct _INTEL_HW_OPS
     VOID     (*KillPointer)(_In_ INTEL_HW_DEVICE* Dev);
     VOID     (*SetPower)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);
     VOID     (*SetOutput)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
+    VOID     (*CopyPicture)(_Inout_ INTEL_HW_DEVICE* Dev);
+    VOID     (*ReserveShadow)(_Inout_ INTEL_HW_DEVICE* Dev);
+    VOID     (*ReleaseShadow)(_Inout_ INTEL_HW_DEVICE* Dev);
 } INTEL_HW_OPS;
 
 // What the GPU was doing when it stopped
@@ -176,23 +180,26 @@ typedef struct _INTEL_HW_DEVICE
     USHORT                 SdvoOutput;
     UCHAR                  SdvoSlave;
     UCHAR                  SdvoDdcBus;
-    // Flip tracking. A new address takes effect when vertical blank starts, but the
-    // interrupt comes a few lines later. FlipLate marks an address written in between.
-    KSPIN_LOCK             FlipLock;        // Taken at HIGH_LEVEL outside the interrupt handler
-    volatile ULONG         PrimaryOffset;   // Last aperture offset written to DSPABASE
-    volatile ULONG         ShownOffset;     // The one on screen as of the last interrupt
-    BOOLEAN                FlipLate;
-    ULONG                  LateShown;       // On screen while FlipLate is set
+    // Flip tracking, see gen3_flip.hxx. Work that must wait stays in the ring, with all
+    // that follows it, until the interrupt moves the tail.
+    KSPIN_LOCK             FlipLock;        // Taken at HIGH_LEVEL outside the interrupt handler, after RingLock
+    GEN3_FLIP              Flip;            // Offsets in the aperture
     ULONG                  LateFlips;
-    // The address never changes before vertical blank, but after an immediate flip
-    // Windows goes on at once. Work that draws into the visible surface then stays in
-    // the ring, with all that follows it, until the interrupt moves the tail.
-    ULONG                  FlipWatch;       // Interrupts to keep on for, after an immediate flip
-    BOOLEAN                RingHeld;
-    ULONG                  RingReady;       // Tail to write then
+    ULONG                  RingReady;       // Tail to write when held work may start
     ULONG                  RingHolds;
+    ULONG                  WouldWaitStart;  // Where the work behind Flip.WouldWait begins in the ring
     ULONG                  HActive;
     ULONG                  VActive;
+    ULONG                  ScanPitch;       // Of the mode
+    ULONG                  ScanBits;
+    // Private surfaces that fast fullscreen programs are shown from
+    FAST_MUTEX             ShadowMutex;
+    ULONG                  ShadowArea;      // Aperture range kept for them, zero if there is none
+    ULONG                  ShadowSize;      // Of each. Zero while there are none.
+    PMDL                   ShadowMdl;
+    BOOLEAN                ShadowFailed;    // Do not try again in this mode
+    ULONG                  CopySequence;
+    ULONG                  Copies;
     LONGLONG               VBlankTicks;     // Length of vertical blank, performance counter
     LONGLONG               VSyncTime;       // Of the last interrupt
 
@@ -248,6 +255,12 @@ NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
                                   _In_    ULONG            Pitch,
                                   _In_    BOOLEAN          Immediate);
 
+// Private surfaces for programs that flip faster than the screen. Reserve them when
+// Dev->Flip.ShadowWanted is set and release them when the program ends, both at PASSIVE_LEVEL.
+VOID IntelHwReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev);
+VOID IntelHwReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev);
+VOID IntelHwCopyPicture(_Inout_ INTEL_HW_DEVICE* Dev);
+
 // A hidden primary shows black. Its memory belongs to Windows and stays as it is.
 VOID IntelHwShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible);
 
@@ -273,6 +286,7 @@ NTSTATUS IntelHwPreempt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG PreemptionFence
 #define INTEL_HW_EVENT_FENCE 1u
 #define INTEL_HW_EVENT_VSYNC 2u
 #define INTEL_HW_EVENT_PREEMPT 4u // Dev->ReportedPreempt holds the request that finished
+#define INTEL_HW_EVENT_COPY 8u    // Call IntelHwCopyPicture from the DPC
 
 BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEvents, _Out_ ULONG* OutCompletedFence);
 

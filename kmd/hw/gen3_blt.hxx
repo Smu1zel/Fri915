@@ -54,6 +54,21 @@ inline ULONG Gen3EncodeBlt(const INTEL_BLT& b, ULONG i, ULONG base, ULONG* packe
     return 8;
 }
 
+#define GEN3_PICTURE_WORDS 8u
+
+// Copies a whole picture between two surfaces with the same layout.
+inline void Gen3EncodePicture(ULONG to, ULONG from, ULONG pitch, ULONG width, ULONG height, bool rgb565, ULONG* packet)
+{
+    packet[0] = rgb565 ? GEN3_XY_SRC_COPY_BLT32 & ~GEN3_XY_WRITE_ARGB : GEN3_XY_SRC_COPY_BLT32;
+    packet[1] = (rgb565 ? GEN3_BR13_COPY32 ^ GEN3_BR13_DEPTH32 ^ GEN3_BR13_DEPTH16 : GEN3_BR13_COPY32) | pitch;
+    packet[2] = 0;
+    packet[3] = (height << 16) | width;
+    packet[4] = to;
+    packet[5] = 0;
+    packet[6] = pitch;
+    packet[7] = from;
+}
+
 // IEEE-754 bits of num / den, rounded down, for quotients below 2^24. The kernel
 // must not touch the floating-point registers here.
 inline ULONG Gen3Ratio(ULONG num, ULONG den)

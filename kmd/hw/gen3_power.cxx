@@ -218,7 +218,7 @@ static VOID PowerUp(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->OutputOn = FALSE;
     Dev->Powered = TRUE;
     Gen3ProgramRing(Dev);
-    Dev->FlipWatch = 0; // The interrupt source is off now
+    Dev->Flip.Watch = 0; // The interrupt source is off now
     Gen3EnableVSync(Dev, Dev->VSyncEnabled);
     Dev->SubmissionStopped = FALSE;
 }

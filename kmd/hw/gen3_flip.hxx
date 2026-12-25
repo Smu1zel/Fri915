@@ -1,0 +1,185 @@
+// MS-PL. What the screen shows, and what it should show next. No hardware access here,
+// so tests/flip-test.cpp can run it against a simulated screen and GPU.
+//
+// Gen 3 takes a new address only when vertical blank starts. After an immediate flip
+// Windows goes on at once, so a program may draw into the picture that is still visible.
+// Such work must wait, which costs one refresh per back buffer. To avoid that, a fast
+// program gets its pictures copied into two private surfaces, and only those are shown.
+// One picture per refresh is enough. The others are never copied, except the last one.
+// A copy takes milliseconds, so programs that would not have to wait do not get any.
+#pragma once
+
+#define GEN3_FLIP_WATCH 120u // Refreshes to follow the screen after an immediate flip
+#define GEN3_FLIP_FAST 120u  // Refreshes to copy in, once started
+#define GEN3_FLIP_MORE 3u    // Added for each one in which copying saved a wait
+#define GEN3_FLIP_WAIT 4u    // What a wait counts against the refreshes without one
+#define GEN3_FLIP_WAITS 16u  // Copying starts when the waits add up to this
+#define GEN3_FLIP_IDLE 8u    // Refreshes without a flip until the program's surface is shown itself
+
+struct GEN3_PICTURE
+{
+    ULONG Offset;  // What the hardware reads
+    ULONG Surface; // Of Windows, with the same picture
+    ULONG Number;  // Counts the flips
+};
+
+struct GEN3_FLIP
+{
+    GEN3_PICTURE Front;   // Windows flipped to it last
+    GEN3_PICTURE Primary; // In the register
+    GEN3_PICTURE Shown;   // On the screen as of the last interrupt
+    // The interrupt comes a few lines after vertical blank starts. An address written in
+    // between is late: the one before it is on the screen for another refresh.
+    BOOLEAN Late;
+    GEN3_PICTURE LateShown;
+    ULONG Direct;         // Without copies this one would be on the screen
+    BOOLEAN WouldWait;    // Work that draws into it was submitted in this refresh
+    ULONG Watch;          // Refreshes left to keep the interrupt on for
+    ULONG Waits;          // How often it waited lately
+    ULONG Fast;           // Refreshes left to copy in
+    ULONG Flips;          // Immediate ones since the last interrupt
+    ULONG Idle;           // Refreshes since the last flip
+    ULONG Shadow[2];      // The private surfaces, zero if there are none
+    BOOLEAN ShadowWanted; // They would have helped
+    BOOLEAN CopyWanted;   // The front should be copied before the program draws again
+    GEN3_PICTURE Copy;    // Being copied. Offset is zero if nothing is.
+    // Work that waits, and the surface that must leave the screen first
+    BOOLEAN Held;
+    ULONG HeldFor;
+};
+
+enum GEN3_FLIP_ACTION
+{
+    GEN3_FLIP_NOTHING,
+    GEN3_FLIP_SHOW,  // Write Front to the register
+    GEN3_FLIP_COPY,  // CopyWanted is set, copy soon
+};
+
+inline bool Gen3OnDisplay(const GEN3_FLIP& f, ULONG offset)
+{
+    return offset == f.Primary.Offset || offset == f.Shown.Offset || (f.Late && offset == f.LateShown.Offset);
+}
+
+inline ULONG Gen3FreeShadow(const GEN3_FLIP& f)
+{
+    for (ULONG i = 0; i < 2; ++i)
+        if (f.Shadow[i] && !Gen3OnDisplay(f, f.Shadow[i])) return f.Shadow[i];
+    return 0;
+}
+
+// The pipe was off. This is what it starts with.
+inline void Gen3FlipReset(GEN3_FLIP& f, ULONG offset)
+{
+    const GEN3_PICTURE p = { offset, offset, f.Front.Number + 1 };
+    f.Front = f.Primary = f.Shown = p;
+    f.Late = f.CopyWanted = f.WouldWait = FALSE;
+    f.Direct = offset;
+    f.Fast = f.Waits = f.Flips = f.Idle = 0;
+    f.Copy.Offset = 0;
+}
+
+// Returns true if the register must get the new front now. Else the front is copied when
+// there is room for another picture, and the interrupt takes care of the last one.
+inline bool Gen3FlipTo(GEN3_FLIP& f, ULONG offset, bool immediate, bool copyable)
+{
+    f.Front.Offset = f.Front.Surface = offset;
+    f.Front.Number++;
+    f.Idle = 0;
+    if (immediate)
+    {
+        f.Watch = GEN3_FLIP_WATCH;
+        f.Flips++;
+    }
+    if (immediate && copyable && f.Fast && f.Shadow[0])
+    {
+        f.CopyWanted = !f.Copy.Offset && Gen3FreeShadow(f);
+        return false;
+    }
+    if (!immediate) f.Fast = 0;
+    f.CopyWanted = FALSE;
+    f.Copy.Offset = 0; // An older picture must not replace this one
+    return true;
+}
+
+// The register has a new address. Late: the switch of this refresh had happened already,
+// but its interrupt has not come yet.
+inline void Gen3FlipWritten(GEN3_FLIP& f, const GEN3_PICTURE& p, bool late)
+{
+    if (late)
+    {
+        if (!f.Late) f.LateShown = f.Primary;
+        f.Late = TRUE;
+    }
+    f.Primary = p;
+}
+
+// Returns true if the front is to be copied to f.Copy.Offset now. Never behind held work,
+// which may be waiting for that very copy.
+inline bool Gen3FlipCopy(GEN3_FLIP& f)
+{
+    if (!f.CopyWanted || f.Copy.Offset || f.Held) return false;
+    const ULONG to = Gen3FreeShadow(f);
+    if (!to) return false;
+    f.CopyWanted = FALSE;
+    f.Copy = f.Front;
+    f.Copy.Offset = to;
+    return true;
+}
+
+// Must this submission wait? Call it for every surface that is on display and gets drawn to.
+// Programs may draw into the front surface, and then they want to see that at once.
+inline bool Gen3FlipMustHold(GEN3_FLIP& f, ULONG surface)
+{
+    if (!f.Watch || f.Held || surface == f.Front.Offset || !Gen3OnDisplay(f, surface)) return false;
+    f.Held = TRUE;
+    f.HeldFor = surface;
+    return true;
+}
+
+// Call it for the submissions that draw into f.Direct. True for the first one that would
+// have to wait without the copies. Whether that costs time shows at the next interrupt.
+inline bool Gen3FlipWouldWait(GEN3_FLIP& f)
+{
+    if (!f.Fast || f.WouldWait || f.Direct == f.Front.Offset) return false;
+    f.WouldWait = TRUE;
+    return true;
+}
+
+// Nothing waits for the front surface. If Windows returns to it, it may never leave the screen.
+inline bool Gen3FlipCanRelease(const GEN3_FLIP& f)
+{
+    return f.Held && (f.HeldFor == f.Front.Offset || !Gen3OnDisplay(f, f.HeldFor));
+}
+
+// Vertical blank has started. Reached: the GPU has nothing left to do but the held work, or
+// it has got to the work that would have waited. So copies save time.
+inline GEN3_FLIP_ACTION Gen3FlipVBlank(GEN3_FLIP& f, bool reached)
+{
+    f.Shown = f.Late ? f.LateShown : f.Primary;
+    f.Late = FALSE;
+    f.Idle = f.Flips ? 0 : f.Idle + 1;
+    f.Flips = 0;
+    if (f.Watch) f.Watch--;
+    if (reached) f.Waits += GEN3_FLIP_WAIT;
+    else if (f.Waits) f.Waits--;
+    if (f.Fast)
+    {
+        f.Waits = 0;
+        f.Fast--;
+        if (reached && f.Fast + GEN3_FLIP_MORE < GEN3_FLIP_FAST) f.Fast += GEN3_FLIP_MORE;
+    }
+    else if (f.Waits >= GEN3_FLIP_WAITS)
+    {
+        f.Waits = 0;
+        f.Fast = GEN3_FLIP_FAST;
+        f.ShadowWanted = !f.Shadow[0];
+    }
+    f.Direct = f.Front.Offset;
+    f.WouldWait = FALSE;
+    if (f.Primary.Offset == f.Front.Offset || f.Copy.Offset) return GEN3_FLIP_NOTHING;
+    // A copy would queue up behind the held work, which waits for this surface to go.
+    if (f.Held && f.Primary.Offset == f.HeldFor) return GEN3_FLIP_SHOW;
+    if (f.Idle >= GEN3_FLIP_IDLE) return GEN3_FLIP_SHOW;
+    if (f.Idle && f.Primary.Number != f.Front.Number) f.CopyWanted = TRUE;
+    return f.CopyWanted ? GEN3_FLIP_COPY : GEN3_FLIP_NOTHING;
+}

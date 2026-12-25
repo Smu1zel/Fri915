@@ -1,0 +1,241 @@
+// MS-PL. Host checks for gen3_flip.hxx. A simulated screen, GPU and Windows run a program
+// that presents without waiting. No picture may be drawn to while the screen reads it, the
+// order must be right, the last picture must arrive, and the frame rate must have no limit.
+#undef NDEBUG
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <map>
+#include <random>
+#define TRUE 1
+#define FALSE 0
+typedef unsigned int ULONG;
+typedef unsigned char BOOLEAN;
+#include "../kmd/hw/gen3_flip.hxx"
+
+struct Setup
+{
+    const char* name;
+    int buffers;    // Back buffers
+    int pieces;     // Submissions that draw a frame into the back buffer
+    int gpu, cpu;   // Microseconds per frame, +-50 %
+    bool shadows;   // Private surfaces available
+    int synced;     // One in this many flips waits for the vertical blank. Zero: none
+    int pause;      // One in this many frames is followed by a pause
+    double least;   // Frames per refresh
+    int copies;     // At most, per 100 refreshes
+    bool hidden;    // Draws elsewhere and copies the frame into the back buffer at the end
+};
+
+struct Op { ULONG to; int frame; bool last, copy; ULONG number; int time; long id; };
+
+static int run(const Setup& s, unsigned seed)
+{
+    const int REFRESH = 16667, FRAMES = 1500, STEP = 20;
+    std::mt19937 random(seed);
+    auto pick = [&](int a, int b) { return a + (int)(random() % (unsigned)(b - a + 1)); };
+    auto spread = [&](int t) { return pick(t / 2, t + t / 2); };
+
+    GEN3_FLIP f = {};
+    std::map<ULONG, int> content; // Frame in a surface, -1 while it is drawn
+    for (int i = 0; i <= s.buffers; ++i) content[0x1000u * (i + 1)] = 0;
+    Gen3FlipReset(f, 0x1000);
+    ULONG reg = 0x1000, scan = 0x1000;
+
+    std::deque<Op> ring;      // The GPU runs the first "ready" ones of them
+    size_t ready = 0;
+    int busy = 0;             // Left of the first one
+    long now = 0, next = REFRESH, irq = -1, dpc = -1, flipAt = -1, drawAt = 0, copied = -1;
+    ULONG copiedNumber = 0, copyNumber = 0;
+    int frame = 1, piece = 0, submitted = 0, shown = 0, holds = 0, copies = 0, refreshes = 0;
+    bool waiting = false;     // For a synchronized flip
+    long stop = 0, submissions = 0, popped = 0, wouldWait = 0;
+
+    auto fail = [&](const char* what) {
+        printf("FAIL %s, seed %u: %s at %ld us, frame %d\n", s.name, seed, what, now, frame);
+        return 1;
+    };
+    auto release = [&] { if (Gen3FlipCanRelease(f)) { f.Held = FALSE; ready = ring.size(); } };
+    auto write = [&](const GEN3_PICTURE& p) { reg = p.Offset; Gen3FlipWritten(f, p, irq >= 0); release(); };
+    auto copy = [&] {
+        if (!Gen3FlipCopy(f)) return;
+        copyNumber++;
+        copies++;
+        ring.push_back({f.Copy.Offset, (int)f.Front.Offset, false, true, copyNumber, pick(2000, 3000), submissions++});
+        if (!f.Held) ready = ring.size();
+    };
+
+    for (;; now += STEP)
+    {
+        if (now > 400L * REFRESH + (long)FRAMES * (2L * REFRESH + s.gpu + s.cpu)) return fail("stuck");
+        // The screen
+        if (now >= next)
+        {
+            next += REFRESH;
+            refreshes++;
+            scan = reg;
+            if (irq < 0) irq = now + pick(1, 12) * STEP;
+            const int c = content[scan];
+            if (c < 0) return fail("half a picture is shown");
+            if (c < shown) return fail("an older picture is shown");
+            shown = c;
+        }
+        // The GPU
+        if (ready && !busy)
+        {
+            busy = ring.front().time;
+            const Op& o = ring.front();
+            if (o.copy && content[(ULONG)o.frame] < 0) return fail("copy of half a picture");
+            if (o.to != f.Front.Offset || o.copy) content[o.to] = -1;
+        }
+        if (busy)
+        {
+            if (ring.front().to == scan) return fail("drawn while it is visible");
+            busy -= STEP;
+            if (busy <= 0)
+            {
+                busy = 0;
+                const Op o = ring.front();
+                ring.pop_front();
+                popped++;
+                ready--;
+                if (o.copy)
+                {
+                    content[o.to] = content[(ULONG)o.frame];
+                    copied = now + pick(1, 5) * STEP;
+                    copiedNumber = o.number;
+                }
+                else if (o.last)
+                {
+                    content[o.to] = o.frame;
+                    flipAt = now + pick(1, 10) * STEP;
+                }
+            }
+        }
+        // Interrupts
+        if (irq >= 0 && now >= irq)
+        {
+            irq = -1;
+            const GEN3_FLIP_ACTION action = Gen3FlipVBlank(f, f.Held ? !ready && !busy : f.WouldWait && (popped > wouldWait || (popped == wouldWait && busy)));
+            release();
+            if (action == GEN3_FLIP_SHOW) write(f.Front);
+            if (action == GEN3_FLIP_COPY) dpc = now + pick(1, 20) * STEP;
+            if (waiting && f.Shown.Surface == f.Front.Offset) waiting = false;
+        }
+        if (copied >= 0 && now >= copied)
+        {
+            copied = -1;
+            if (f.Copy.Offset && copiedNumber == copyNumber)
+            {
+                const GEN3_PICTURE p = f.Copy;
+                f.Copy.Offset = 0;
+                write(p);
+            }
+        }
+        if (dpc >= 0 && now >= dpc)
+        {
+            dpc = -1;
+            copy();
+        }
+        // Windows: a flip once its frame is finished, and nothing after it before that
+        if (flipAt >= 0 && now >= flipAt)
+        {
+            flipAt = -1;
+            const bool synced = s.synced && pick(1, s.synced) == 1;
+            const ULONG to = 0x1000u * (frame % (s.buffers + 1) + 1);
+            if (f.ShadowWanted && s.shadows && !f.Shadow[0]) f.Shadow[0] = 0x100000, f.Shadow[1] = 0x200000;
+            if (Gen3FlipTo(f, to, !synced, true)) write(f.Front);
+            release();
+            waiting = synced;
+            piece = 0;
+            frame++;
+            drawAt = now + spread(s.cpu);
+            if (s.pause && pick(1, s.pause) == 1) drawAt += pick(1, 20) * REFRESH;
+            if (frame > FRAMES) stop = now;
+        }
+        if (!stop && !waiting && piece < s.pieces && now >= drawAt && piece == submitted)
+        {
+            const bool last = piece == s.pieces - 1;
+            const ULONG to = s.hidden && !last ? 0x9000u : 0x1000u * (frame % (s.buffers + 1) + 1);
+            copy();
+            if (to == f.Direct && Gen3FlipWouldWait(f)) wouldWait = submissions;
+            const bool hold = Gen3FlipMustHold(f, to);
+            holds += hold;
+            const int time = !s.hidden ? s.gpu / s.pieces : last ? 1000 : s.gpu / (s.pieces - 1);
+            ring.push_back({to, frame, last, false, 0, spread(time) + STEP, submissions++});
+            if (!f.Held) ready = ring.size();
+            piece++;
+            submitted = piece % s.pieces;
+            if (piece == s.pieces) submitted = 0;
+        }
+        if (stop && now > stop + 20L * REFRESH)
+        {
+            if (shown != FRAMES) return fail("the last picture is missing");
+            if (reg != f.Front.Offset) return fail("a private surface is shown for good");
+            if (f.Held || !ring.empty()) return fail("work is left");
+            break;
+        }
+    }
+    const double rate = (double)FRAMES / refreshes;
+    if (rate < s.least) return printf("%.2f ", rate), fail("too slow");
+    if (copies > (long long)refreshes * s.copies / 100 + 40) return printf("%d ", copies), fail("too many copies");
+    if (!seed) printf("ok   %-34s %5.2f frames per refresh, %4d copies, %4d waits\n", s.name, rate, copies, holds);
+    return 0;
+}
+
+// Rare orders that the simulated programs never produce
+static int corners()
+{
+    int bad = 0;
+    auto check = [&](bool ok, const char* what) { if (!ok) printf("FAIL %s\n", what), bad++; };
+
+    GEN3_FLIP f = {};
+    Gen3FlipReset(f, 0x1000);
+    f.Shadow[0] = 0x100000;
+    f.Shadow[1] = 0x200000;
+    if (Gen3FlipTo(f, 0x2000, true, true)) Gen3FlipWritten(f, f.Front, false);
+    check(Gen3FlipMustHold(f, 0x1000), "work for the visible surface waits");
+    check(!Gen3FlipCanRelease(f), "and goes on waiting");
+    f.Fast = 5;
+    check(!Gen3FlipTo(f, 0x3000, true, true) && f.CopyWanted, "the next picture wants a copy");
+    check(!Gen3FlipCopy(f), "no copy behind held work");
+    Gen3FlipTo(f, 0x1000, true, true);
+    check(Gen3FlipCanRelease(f), "work for the front surface does not wait");
+    f.Held = FALSE;
+    check(Gen3FlipCopy(f) && f.Copy.Surface == 0x1000 && f.Copy.Offset == 0x100000, "then it is copied");
+    check(Gen3FlipTo(f, 0x2000, false, true) && !f.Copy.Offset && !f.Fast, "a synchronized flip ends the copying");
+    f.Fast = 5;
+    check(Gen3FlipTo(f, 0x1000, true, false), "another layout is never copied");
+    return bad;
+}
+
+int main()
+{
+    static const Setup setups[] = {
+        {"one back buffer",                  1, 1,  1000,   500, true,  0,  0, 4.5, 100, false},
+        {"two back buffers",                 2, 1,  1000,   500, true,  0,  0, 4.5, 100, false},
+        {"three back buffers",               3, 2,  1000,   500, true,  0,  0, 4.5, 100, false},
+        {"in four pieces",                   1, 4,  4000,   500, true,  0,  0, 2.0, 100, false},
+        {"about 90 per second",              1, 3,  8000,  3000, true,  0,  0, 1.0, 100, false},
+        {"the same, two back buffers",       2, 3,  8000,  3000, true,  0,  0, 1.2,  80, false},
+        {"about 60 per second",              1, 1, 12000,  4000, true,  0,  0, 0.7, 100, false},
+        {"about 40 per second",              2, 3, 20000,  5000, true,  0,  0, 0.5,   5, false},
+        {"about 20 per second",              1, 1, 40000, 10000, true,  0,  0, 0.25, 20, false},
+        {"hidden, fast",                     1, 3,  2000,   500, true,  0,  0, 3.0, 100, true},
+        {"hidden, about 90 per second",      1, 5,  8000,  1000, true,  0,  0, 1.1, 100, true},
+        {"hidden, about 50 per second",      1, 5, 18000,  1000, true,  0,  0, 0.75,  5, true},
+        {"hidden, about 25 per second",      1, 9, 38000,  1000, true,  0,  0, 0.38,  5, true},
+        {"with pauses",                      1, 1,  1000,   500, true,  0, 40, 1.0, 100, false},
+        {"slow, with pauses",                1, 2, 12000,  4000, true,  0, 15, 0.3, 100, false},
+        {"some flips wait",                  1, 2,  1500,   500, true,  5,  0, 1.0, 100, false},
+        {"some flips wait, two buffers",     2, 2,  1500,   500, true, 30,  0, 1.5, 100, false},
+        {"all flips wait",                   1, 1,  1500,   500, true,  1,  0, 0.4,   0, false},
+        {"no private surfaces",              1, 1,  1000,   500, false, 0,  0, 0.4,   0, false},
+        {"no private surfaces, two buffers", 2, 1,  1000,   500, false, 0,  0, 0.8,   0, false},
+    };
+    int failures = corners();
+    for (const Setup& s : setups)
+        for (unsigned seed = 0; seed < 60 && !failures; ++seed) failures += run(s, seed);
+    printf(failures ? "flip-test FAILED\n" : "PASS flip logic, 1200 runs of 1500 frames\n");
+    return failures != 0;
+}

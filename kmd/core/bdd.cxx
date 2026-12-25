@@ -418,6 +418,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             Info->ApertureSize = m_HwDevice.VidMmApertureSize;
             if (pQueryAdapterInfo->OutputDataSize >= sizeof(IGFX_ADAPTER_INFO))
                 Info->Features = IntelHasUnfencedTiles(&m_HwDevice) ? IGFX_FEATURE_TILES : 0;
+            if (pQueryAdapterInfo->OutputDataSize >= sizeof(IGFX_ADAPTER_STATS))
+            {
+                IGFX_ADAPTER_STATS* Stats = (IGFX_ADAPTER_STATS*)Info;
+                Stats->Copies = m_HwDevice.Copies;
+                Stats->Waits = m_HwDevice.RingHolds;
+            }
             return STATUS_SUCCESS;
         }
 
@@ -884,6 +890,8 @@ VOID BASIC_DISPLAY_DRIVER::DpcRoutine(VOID)
     }
 #endif
 
+    if (m_HwDevice.Flip.CopyWanted) IntelHwCopyPicture(&m_HwDevice);
+
     m_DxgkInterface.DxgkCbNotifyDpc((HANDLE)m_DxgkInterface.DeviceHandle);
 }
 
@@ -925,7 +933,7 @@ BOOLEAN BASIC_DISPLAY_DRIVER::InterruptRoutine(_In_  ULONG MessageNumber)
         RtlZeroMemory(&NotifyData, sizeof(NotifyData));
         NotifyData.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
         NotifyData.CrtcVsync.VidPnTargetId = 0;
-        NotifyData.CrtcVsync.PhysicalAddress.QuadPart = m_HwDevice.ShownOffset - m_HwDevice.VidMmApertureOffset;
+        NotifyData.CrtcVsync.PhysicalAddress.QuadPart = m_HwDevice.Flip.Shown.Surface - m_HwDevice.VidMmApertureOffset;
         NotifyData.CrtcVsync.PhysicalAdapterMask = 1;
         m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &NotifyData);
     }

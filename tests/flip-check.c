@@ -12,7 +12,30 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../common/igfx_shared.h"
 
+// What the kernel driver did to keep programs out of the visible picture
+static IGFX_ADAPTER_STATS stats(void)
+{
+    typedef struct { HDC dc; UINT adapter; LUID luid; UINT source; } OPEN;
+    typedef struct { UINT adapter, type; void* data; UINT size; } QUERY;
+    typedef struct { UINT adapter; } CLOSE;
+    HMODULE gdi = GetModuleHandleA("gdi32.dll");
+    LONG (WINAPI *open)(OPEN*) = (void*)GetProcAddress(gdi, "D3DKMTOpenAdapterFromHdc");
+    LONG (WINAPI *query)(QUERY*) = (void*)GetProcAddress(gdi, "D3DKMTQueryAdapterInfo");
+    LONG (WINAPI *close)(CLOSE*) = (void*)GetProcAddress(gdi, "D3DKMTCloseAdapter");
+    IGFX_ADAPTER_STATS s = {{0}};
+    OPEN o = {GetDC(NULL)};
+    if (open && query && close && !open(&o))
+    {
+        QUERY q = {o.adapter, 0 /* KMTQAITYPE_UMDRIVERPRIVATE */, &s, sizeof(s)};
+        CLOSE c = {o.adapter};
+        query(&q);
+        close(&c);
+    }
+    ReleaseDC(NULL, o.dc);
+    return s;
+}
 static void finish(IDirect3DDevice9* dev, IDirect3DQuery9* query)
 {
     IDirect3DQuery9_Issue(query, D3DISSUE_END);
@@ -199,6 +222,7 @@ int main(int argc, char** argv)
     HRESULT hr;
     DWORD start;
     int frames = 0;
+    IGFX_ADAPTER_STATS before, after;
     pp.BackBufferWidth = argc > 4 ? atoi(argv[4]) : 1024;
     pp.BackBufferHeight = argc > 5 ? atoi(argv[5]) : 768;
     pp.BackBufferFormat = D3DFMT_X8R8G8B8;
@@ -216,6 +240,7 @@ int main(int argc, char** argv)
         return 1;
     }
     ShowCursor(FALSE);
+    before = stats();
     start = GetTickCount();
     while (GetTickCount() - start < seconds * 1000u)
     {
@@ -233,8 +258,11 @@ int main(int argc, char** argv)
         if (FAILED(hr)) break;
         ++frames;
     }
-    printf("%s interval %d, %d back buffers, %d layers: %.1f frames/s, last result %08lx\n", FAILED(hr) ? "FAIL" : "ran ",
-           interval, buffers, layers, frames * 1000.0 / (GetTickCount() - start), hr);
+    start = GetTickCount() - start;
+    after = stats();
+    printf("%s interval %d, %d back buffers, %d layers: %.1f frames/s, %.1f copies/s, %.1f waits/s, last result %08lx\n",
+           FAILED(hr) ? "FAIL" : "ran ", interval, buffers, layers, frames * 1000.0 / start,
+           (after.Copies - before.Copies) * 1000.0 / start, (after.Waits - before.Waits) * 1000.0 / start, hr);
     IDirect3DQuery9_Release(query);
     IDirect3DDevice9_Release(dev);
     IDirect3D9_Release(d3d);

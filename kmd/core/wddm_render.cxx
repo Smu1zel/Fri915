@@ -255,14 +255,17 @@ NTSTATUS BASIC_DISPLAY_DRIVER::DestroyAllocation(_In_ CONST DXGKARG_DESTROYALLOC
         return STATUS_INVALID_PARAMETER;
     }
 
+    BOOLEAN Primary = FALSE;
     for (UINT i = 0; i < pDestroyAllocation->NumAllocations; ++i)
     {
         IGFX_ALLOCATION* Alloc = (IGFX_ALLOCATION*)pDestroyAllocation->pAllocationList[i];
         if (Alloc != NULL)
         {
+            Primary |= Alloc->IsPrimary;
             delete Alloc;
         }
     }
+    if (Primary) IntelHwReleaseShadow(&m_HwDevice); // The fullscreen program has ended, or changes its buffers
 
     return STATUS_SUCCESS;
 }
@@ -443,7 +446,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
     PAGED_CODE();
     UNREFERENCED_PARAMETER(hContext);
     if (!p) return STATUS_INVALID_PARAMETER;
-    if (p->Flags.Flip) return STATUS_SUCCESS;
+    if (p->Flags.Flip)
+    {
+        if (m_HwDevice.Flip.ShadowWanted) IntelHwReserveShadow(&m_HwDevice);
+        return STATUS_SUCCESS;
+    }
     if (p->Flags.Blt == p->Flags.ColorFill || p->Flags.Rotate || p->Flags.LinearToSrgb ||
         p->Flags.SrcColorKey || p->Flags.DstColorKey)
         return STATUS_ILLEGAL_INSTRUCTION;

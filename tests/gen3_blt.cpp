@@ -91,6 +91,27 @@ static void CheckStretch()
     assert(!IntelBltValid(b, limit));
 }
 
+// The copies for the screen are ordinary copies of a whole surface.
+static void CheckPicture()
+{
+    for (ULONG bytes = 2; bytes <= 4; bytes += 2)
+    {
+        const ULONG pitch = 1920 * bytes, size = pitch * 1200, map = bytes == 2 ? INTEL_MAP_RGB565 : 0;
+        INTEL_BLT b = {};
+        b.Magic = INTEL_BLT_MAGIC;
+        b.Copy = INTEL_BLT_COPY;
+        b.Dst = {236u << 20, size, pitch, 1920, 1200, map};
+        b.Src = {4u << 20, size, pitch, 1920, 1200, map};
+        b.Count = 1;
+        b.Rects[0] = {0, 0, 1920, 1200, 0, 0};
+        assert(IntelBltValid(b, 256u << 20));
+        ULONG expected[8], packet[GEN3_PICTURE_WORDS];
+        assert(Gen3EncodeBlt(b, 0, 0, expected) == GEN3_PICTURE_WORDS);
+        Gen3EncodePicture(b.Dst.Offset, b.Src.Offset, pitch, 1920, 1200, bytes == 2, packet);
+        assert(!memcmp(expected, packet, sizeof(packet)));
+    }
+}
+
 static void Check16()
 {
     const ULONG limit = 247u << 20;
@@ -171,5 +192,6 @@ int main()
     assert(Gen3WrapBytes(65520, 24) == 16);
     CheckStretch();
     Check16();
+    CheckPicture();
     puts("Gen3 packet, bounds and ring checks passed");
 }

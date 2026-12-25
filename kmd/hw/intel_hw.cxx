@@ -218,6 +218,7 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
 
     RtlZeroMemory(Dev, sizeof(*Dev));
     KeInitializeSpinLock(&Dev->FlipLock);
+    ExInitializeFastMutex(&Dev->ShadowMutex);
 
     // Read standard PCI configuration header (first 64 bytes)
     PCI_COMMON_HEADER PciHeader;
@@ -352,6 +353,26 @@ VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
     }
 }
 
+VOID IntelHwReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->ReserveShadow != NULL))
+    {
+        Dev->Ops->ReserveShadow(Dev);
+    }
+}
+
+VOID IntelHwReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->ReleaseShadow != NULL))
+    {
+        Dev->Ops->ReleaseShadow(Dev);
+    }
+}
+
 #pragma code_seg(push)
 #pragma code_seg()
 // Non-paged hardware ops (may be called at DISPATCH_LEVEL or DIRQL, e.g., SetVidPnSourceAddress / GetScanLine / BuildPagingBuffer)
@@ -368,6 +389,14 @@ NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
     }
 
     return Dev->Ops->SetPrimarySurface(Dev, Pipe, Offset, Pitch, Immediate);
+}
+
+VOID IntelHwCopyPicture(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->CopyPicture != NULL))
+    {
+        Dev->Ops->CopyPicture(Dev);
+    }
 }
 
 VOID IntelHwShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible)

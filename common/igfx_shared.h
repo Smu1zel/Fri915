@@ -106,6 +106,13 @@ typedef struct _IGFX_ADAPTER_INFO
 } IGFX_ADAPTER_INFO;
 // Size as programs built before Features was added send it
 #define IGFX_ADAPTER_INFO_MIN_SIZE 20u
+// For test programs. Older kernel drivers fill in only the first part.
+typedef struct _IGFX_ADAPTER_STATS
+{
+    IGFX_ADAPTER_INFO Info;
+    UINT32 Copies;       // Pictures copied for the screen since the driver started
+    UINT32 Waits;        // Submissions that waited for a surface to leave the screen
+} IGFX_ADAPTER_STATS;
 // Command streams may name tiled render targets, depth buffers and textures
 #define IGFX_FEATURE_TILES 1u
 

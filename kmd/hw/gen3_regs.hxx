@@ -43,6 +43,8 @@ Environment:
 // Hardware Status Page (HWS) dword slot for DMA completion fences
 #define GEN3_HWS_FENCE_INDEX            0x20u
 #define GEN3_HWS_PREEMPT_INDEX          0x22u   // 0x21 belongs to the debug smoke test
+#define GEN3_HWS_COPY_INDEX             0x23u   // Last picture copied for the screen
+#define GEN3_SHADOW_MAX                 (10u * 1024u * 1024u)  // Room for one such picture, 1920x1200x32
 
 // Gen 3 Interrupt Bits (IER / IIR / IMR / ISR)
 #define GEN3_IRQ_USER_INTERRUPT         (1u << 1)
