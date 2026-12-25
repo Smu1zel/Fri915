@@ -298,7 +298,7 @@ static NTSTATUS Gen3ResetRing(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
     if (!Dev->RingInitialized) return STATUS_DEVICE_NOT_READY;
-    Dev->SubmissionStopped = TRUE;
+    Gen3StopSubmission(Dev);
     IGFX_LOG_WARN("Resetting PRB0 head=%x tail=%x completed=%lu",
                   IntelRead32(Dev, INTEL_REG_PRB0_HEAD), Dev->RingTail,
                   Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX]);
@@ -906,6 +906,14 @@ static VOID Gen3StartRing(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->Flip.Held = FALSE;
     IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, Dev->RingReady & GEN3_RING_TAIL_ADDR_MASK);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_TAIL);
+}
+
+VOID Gen3StopSubmission(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    KIRQL OldIrql;
+    KeAcquireSpinLock(&Dev->RingLock, &OldIrql);
+    Dev->SubmissionStopped = TRUE;
+    KeReleaseSpinLock(&Dev->RingLock, OldIrql);
 }
 
 VOID Gen3ReleaseRing(_Inout_ INTEL_HW_DEVICE* Dev)

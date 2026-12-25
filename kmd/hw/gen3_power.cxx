@@ -160,7 +160,7 @@ static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
         PowerSleepMs(1);
     }
     if (Head != Dev->RingTail) IGFX_LOG_WARN("PRB0 still busy before sleep: head=%x tail=%x", Head, Dev->RingTail);
-    Dev->SubmissionStopped = TRUE;
+    Gen3StopSubmission(Dev);
 
     Gen3CursorAllow(Dev, FALSE);
     if (!KeepDisplay)
