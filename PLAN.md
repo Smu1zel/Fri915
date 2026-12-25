@@ -9,6 +9,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 - **Target OS**: **Windows 7 SP1 x86** (DWM-optional for clean Full WDDM 1.1 / `PRB0` / OpenGL bring-up) + **Windows 8.1 x86 Checked/Debug Build** (strict `dxgkrnl` assertions & DWM/FL 9_1 verification)
 - **Primary Display Setup**: **DVI-I in analog VGA (CRT) mode** connected to a TV with **no EDID** (must cleanly handle missing EDID and expose fallback VESA/standard modes)
 - **Build Toolchain**: Visual Studio 2019 + Windows 10 2004 WDK (19041), targeting Windows 7 (`Windows7` / `NTDDI_WIN7`, x86 — runs on both Windows 7 and Windows 8.1)
+- **Building**: run `build.cmd` or build `kmd/igfxkmd.sln`, with `mesa-fri915` next to this repository. The first run downloads the 32-bit compiler, LLVM and the Python modules and checks them. Still needed: Visual Studio 2019, the SDK and WDK 19041, MSYS2 with bison, flex and curl, Python 3.9 or later and ninja. The package lands in `kmd/build/Win32/Release/igfxkmd`.
 - **License**: **MS-PL** (matching the Microsoft `KMDOD` sample; compatible with Mesa's MIT license)
 
 ### Workspace Layout & Reference Rules
@@ -64,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed at 8.14.1.3 in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.22) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -254,13 +255,26 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - `FRI915_UMD_TRACE=shaders` with `FRI915_UMD_LOG` writes only the shaders of a program.
   - [x] All tests in `tests/` pass on the Q35 with 8.14.1.21, and so do the host tests of Mesa. `sleep-check` was last run with 8.14.1.16, an empty shader store with 8.14.1.9, 3DMark 99 with 8.14.1.19, 2000 and 2001 SE with 8.14.1.20. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
   - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. On 2026-12-24 it also scrambled whole pictures after changes of the mode. Two pictures of the same still desktop differed. That is the capture and not the driver: reset its stream. Once everything was pure white, also the BIOS screens, until the signal had been off for 20 seconds. A screen capture on the PC itself shows the real picture.
+  - [x] Errors found by reading the code (8.14.1.22). Each was reproduced on the build PC with the old `igfxumd32.dll` and is gone with the new one. Not yet run on hardware.
+    - Lost drawing: cube faces and mip levels with a depth buffer (the kernel refused the stream), everything after one failed vertex buffer, clears that start left of or above the target.
+    - Wrong pixels: an empty scissor rectangle let everything through, a write mask kept the channel order of the previous target, points outside the screen showed up at its corner while a shader was compiled, a narrow texture was copied from the wrong level, a 16-bit texture was presented as 32 bits on the 915 and 945.
+    - State blocks did not set the viewport, and the vertices of an earlier `DrawPrimitiveUP` stayed bound. A query never finished on a lost device. Shared surfaces left entries behind that made later ones slower.
+    - The constant state went out with every flush. Ten changes of the render target now take 108 words instead of 216.
+    - The blitter now waits for drawing on the same surface. This is a precaution.
+    - [ ] On the 915 the levels of 2 and 1 pixels of compressed cube maps still share memory between the faces.
   - [ ] White textures that flash in other games: check them again with this fix.
   - [ ] Give `igfxumd32.dll` a version resource. Programs see driver version 0 (`GetAdapterIdentifier`).
   - [ ] More games and programs.
   - [ ] Enable hardware-accelerated Windows 8.1 DWM (`d3d10level9` FL 9_1) and Direct2D/DirectWrite.
 
 ### Milestone 5: Broadening Hardware & Polish
-- [ ] **5.1 GMA 3150 (Pineview) Support**: Add Pineview PCI IDs, GTT layout differences, and LVDS/VGA display bring-up.
+- [ ] **5.1 All Gen 3 chips and laptop panels** (8.14.1.22): written after Linux 2.6.39 and checked on the build PC. Nothing of it has run on such a chip.
+  - [x] The INF installs on the 945G, 945GM and 945GME, and i915g accepts the E7221.
+  - [x] Pineview gets the right pixel clock. It has another PLL, and none of the usual modes was right before. `timing-test` checks the clocks of all chips.
+  - [x] Laptop panels on pipe B (`hw/gen3_panel.cxx`): settings of the BIOS if it has lit the panel, else its EDID. Smaller modes are scaled up. `timing-test` checks this for six panels.
+  - [x] Display FIFO for each mode, pixels in pairs above 90 % of the core clock, and fences that arrive in deep processor sleep.
+  - [ ] Test on a 915GM, 945G, 945GM and Pineview.
+  - [ ] Brightness control, the lid, a second monitor while the panel is on, and boards that claim a panel but have none.
 - [ ] **5.2 Additional Outputs & Real EDID**: Implement I2C/GMBUS EDID reading and SDVO/DVI digital output support.
   - [x] Q35 DVI through its SDVO encoder, with the mode taken from the monitor EDID (1280x720 at 60 Hz).
   - [x] VGA through a DVI-I socket (8.14.1.12). Since DVI support the SX280 showed a black screen on its VGA TV. Its log explains it: the SDVO encoder reported a monitor (`attached=1`), nothing answered with an EDID, and the driver chose DVI and turned the DAC off. The encoder also senses a monitor on the analog pins of a DVI-I socket, so its word is no proof of DVI. The port registers are none either, they may hold what this driver wrote earlier. Now only a monitor with a digital EDID gets DVI, everything else gets VGA.
@@ -275,6 +289,8 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] The SDVO pixel multiplier only latches while the DPLL runs, so the DPLL is written twice. Before that, the BIOS value of 4x stayed and modes that need 2x ran at 30 Hz.
   - [x] The second PCI function of the graphics (8086:29B3 on the Q35) no longer appears as another display adapter. `kmd/igfxfn1.inf` tells Windows that it needs no driver and puts it under System devices. Before, Windows put its own WDDM 1.0 driver on it. Install both INF files of the package. Tested on the Q35 without a restart, the other chips are not tested.
 - [ ] **5.3 Stability & Power Management**: Handle display hotplug, TDR recovery, and zero checked-build asserts. Sleep and resume are done, see 2.8.
+  - [x] The stream validator refuses the bits that double the distance between rows (8.14.1.22). With them a program could draw beyond its surface. `exec-test` covers it.
+  - [ ] The validator does not compare the vertex format with the vertex size and does not look into pixel shaders. A wrong stream may still hang the GPU.
   - [x] When the GPU stops, the driver records its registers, the ring and the last batch (`CollectDbgInfo`). In a crash dump: `dd igfxkmd!g_GpuState`.
   - [ ] `Gen3ResetRing` cannot restart a hung 3D engine, so a hang still ends in bug check 0x116. The G33 class has a reset register in PCI configuration space (0xC0).
 
@@ -282,6 +298,6 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
-- **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is testing more games and programs (4.5).
+- **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). 8.14.1.22 has only passed the tests on the build PC so far. On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
+- **Next action** is running 8.14.1.22 on the Q35 and on other chips (5.1), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.
