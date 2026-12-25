@@ -26,10 +26,14 @@ trap { Write-Host "error : $_"; exit 1 } # The PowerShell of Windows 7 would rep
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 # Another Mesa gets a build folder of its own, so that changing between two is quick.
 if (!$Build) { $Build = Join-Path $here $(if ($Mesa) { "build-$(Split-Path -Leaf $Mesa)" } else { 'build' }) }
+$other = !!$Mesa
 if (!$Mesa) { $Mesa = Join-Path $here '..\..\mesa-fri915' }
 if (!$Mingw) { $Mingw = Join-Path $here 'toolchain\mingw32' }
 if (!(Test-Path "$Mesa\src\gallium\targets\d3d9umd")) { throw "No mesa-fri915 in $Mesa. Clone it next to Fri915 or pass -Mesa." }
 $Mesa = (Resolve-Path $Mesa).Path
+if (!$other -and [IO.File]::ReadAllText("$Mesa\VERSION") -like '25.1*') {
+    Write-Host "build-icd.ps1 : warning : $Mesa is on the old branch 25.1. The current one is 26.3 (git checkout 26.3)."
+}
 if ($FlagList) { $Flags = $FlagList -split ',' }
 if ($Clean) {
     # Only the results. The compiled files of Mesa stay until the next rebuild.
@@ -85,8 +89,8 @@ try {
         '-Dmin-windows-version=7', '-Dglx=disabled', '-Degl=disabled', '-Dgles1=disabled', '-Dgles2=disabled',
         '-Dxmlconfig=disabled', '-Dzstd=disabled', '-Dshared-glapi=enabled', '-Dlibunwind=disabled',
         '-Dgallium-extra-hud=false', "-Dc_args=$compile", "-Dcpp_args=$compile", "-Dc_link_args=$link", "-Dcpp_link_args=$link")
-    # Ninja notices changed sources and Meson files, but not another setting or compiler.
-    $settings = (@($Mesa, (& "$Mingw\bin\gcc.exe" -dumpfullversion)) + $machine + $options) -join "`n"
+    # Ninja notices changed sources and Meson files, but not another setting, compiler or branch.
+    $settings = (@($Mesa, [IO.File]::ReadAllText("$Mesa\VERSION").Trim(), (& "$Mingw\bin\gcc.exe" -dumpfullversion)) + $machine + $options) -join "`n"
     $stamp = "$Build\settings.txt"
     $same = !$Rebuild -and (Test-Path "$Build\build.ninja") -and (Test-Path $stamp) -and ([IO.File]::ReadAllText($stamp) -eq $settings)
     if (!$same) {

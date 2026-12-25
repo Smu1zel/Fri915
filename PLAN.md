@@ -9,7 +9,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 - **Target OS**: **Windows 7 SP1 x86** (DWM-optional for clean Full WDDM 1.1 / `PRB0` / OpenGL bring-up) + **Windows 8.1 x86 Checked/Debug Build** (strict `dxgkrnl` assertions & DWM/FL 9_1 verification)
 - **Primary Display Setup**: **DVI-I in analog VGA (CRT) mode** connected to a TV with **no EDID** (must cleanly handle missing EDID and expose fallback VESA/standard modes)
 - **Build Toolchain**: Visual Studio 2019 + Windows 10 2004 WDK (19041), targeting Windows 7 (`Windows7` / `NTDDI_WIN7`, x86 — runs on both Windows 7 and Windows 8.1)
-- **Building**: run `build.cmd` or build `kmd/igfxkmd.sln`, with `mesa-fri915` next to this repository. The first run downloads the 32-bit compiler and the Python modules and checks them. Still needed: Visual Studio 2019, the SDK and WDK 19041, MSYS2 with bison, flex and curl, Python 3.9 or later and ninja. The package lands in `kmd/build/Win32/Release/igfxkmd`.
+- **Building**: run `build.cmd` or build `kmd/igfxkmd.sln`, with branch `26.3` of `mesa-fri915` next to this repository. The first run downloads the 32-bit compiler and the Python modules and checks them. Still needed: Visual Studio 2019, the SDK and WDK 19041, MSYS2 with bison, flex and curl, Python 3.9 or later and ninja. The package lands in `kmd/build/Win32/Release/igfxkmd`.
 - **License**: **MS-PL** (matching the Microsoft `KMDOD` sample; compatible with Mesa's MIT license)
 
 ### Workspace Layout & Reference Rules
@@ -18,7 +18,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 | `src/` | Our driver source tree (KMD, UMDs, test tools) | MS-PL (+ MIT where linking/incorporating Mesa) |
 | `Windows-driver-samples/video/KMDOD/` | Milestone 1 starting scaffold | MS-PL |
 | `2.6.39/` | Linux 2.6.39 `i915/` + `intel-gtt.c` | **Reference only** (most of `i915` is MIT, but `intel-gtt.c` is `GPL and additional rights` — do not copy-paste GPL code into MS-PL files) |
-| `mesa/` | Mesa 25.1 (`i915g`, `wgl`, `nine`) | MIT; pinned at 25.1 to retain `nine_shader.c` / `nine_ff.c` alongside `i915g` |
+| `mesa/` | Mesa 26.3 (`i915g`, `wgl`, `nine`) | MIT; branch `26.3` of mesa-fri915, which carries `nine_shader.c` / `nine_ff.c` alongside `i915g` |
 | `proprietary_drv/` | 32-bit Pineview WDDM 1.0 reference | Last-resort behavioral/register verification only |
 
 ---
@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.28) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.29) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -160,7 +160,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Two things made the processor wait for the GPU at each frame. Mesa's WGL code waited for the frame that it had just sent. It now waits for the one before.
   - [x] Windows' `opengl32.dll` also calls `glFinish` before each `SwapBuffers`, unless bit 1 (value 2) of `OpenGLFlags` is set in the registry. Intel's INF has 3 there, ours had 1. Now it is 3. Windows reads it only when the display driver starts.
   - [x] A clear before the first draw of a context crashed. `gl-check` covers it.
-- [x] **3.7 Mesa 26.3 and vertex textures** (branch `26.3` of mesa-fri915, from Mesa 26.3.3). Branch 25.1 stays the default. To build the other one, put it in a folder of its own (`git worktree add ..\mesa-fri915-26 26.3`) and run `build.cmd Release ..\mesa-fri915-26`. The package has the same version number.
+- [x] **3.7 Mesa 26.3 and vertex textures** (branch `26.3` of mesa-fri915, from Mesa 26.3.3). It is the default since 8.14.1.29, by decision of 2026-12-25. GitHub still offers 25.1 first, so clone with `git clone -b 26.3` or run `git checkout 26.3`; the build warns if the folder is on 25.1. Branch 25.1 stays as it was in 8.14.1.28. To build it, put it in a folder of its own (`git worktree add ..\mesa-fri915-25 25.1`) and run `build.cmd Release ..\mesa-fri915-25`.
   - [x] Speed on the Q35, Mesa 26.3 and 25.1 in turns: Half-Life 2 at the sky 225 to 227 and 227 to 228 frames per second, driving at the canals 62.0 / 62.7 and 62.3 / 62.9, 3DMark 2001 SE 7179 and 7222, Minecraft 1.2.5 at the sky about 78 and 80. Drawing takes up to 10 % more processor time at the sky.
   - [x] All tests in `tests/` pass on the Q35 with both packages, and so does `umd-check` on the build PC.
   - The branch has its own `AGENTS.md` from Mesa: code that an AI wrote has no comments there, commits carry a `Generated-by` trailer, and some folders are off limits. That is why the design is explained here.
@@ -352,5 +352,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is running 8.14.1.28 on other chips (5.1), then more games and programs (4.5).
+- **Next action** is running 8.14.1.29 on other chips (5.1), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.

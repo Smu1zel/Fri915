@@ -2,7 +2,7 @@
 rem Builds everything: Direct3D and OpenGL drivers, kernel driver and the signed package.
 rem   build.cmd [Release^|Debug] [Mesa folder]
 rem The package lands in kmd\build\Win32\<configuration>\igfxkmd. Mesa comes from the folder
-rem mesa-fri915 next to this one if no other is given.
+rem mesa-fri915 next to this one if no other is given. It should be on branch 26.3.
 setlocal
 set "config=%~1"
 if not defined config set "config=Release"
