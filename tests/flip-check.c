@@ -6,7 +6,8 @@
 // Without VSync the frame rate should then fall evenly and not in steps of the refresh rate.
 // flip-check contents: do programs find the right frame in the back buffer and the front buffer?
 // flip-check pace: do frames come evenly when a program waits for the frame before, as many games do?
-// gcc -O2 -Wall -static flip-check.c -o flip-check.exe -ld3d9 -luser32
+// The program goes on after sleep, a locked screen or Ctrl+Alt+Del, as games do. It counts these as losses.
+// gcc -O2 -Wall -static flip-check.c -o flip-check.exe -ld3d9 -luser32 -lgdi32
 #include <windows.h>
 #include <d3d9.h>
 #include <stdio.h>
@@ -208,6 +209,22 @@ static int pace(void)
     return failures != 0;
 }
 
+// Windows took the screen away. Wait until it is ours again and set the mode again.
+static HRESULT recover(IDirect3DDevice9* dev, IDirect3DQuery9** query, D3DPRESENT_PARAMETERS* pp)
+{
+    HRESULT hr;
+    IDirect3DQuery9_Release(*query);
+    *query = NULL;
+    while ((hr = IDirect3DDevice9_TestCooperativeLevel(dev)) == D3DERR_DEVICELOST)
+    {
+        MSG m;
+        while (PeekMessage(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&m);
+        Sleep(50);
+    }
+    if (hr == D3DERR_DEVICENOTRESET) hr = IDirect3DDevice9_Reset(dev, pp);
+    return FAILED(hr) ? hr : IDirect3DDevice9_CreateQuery(dev, D3DQUERYTYPE_EVENT, query);
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 1 && !strcmp(argv[1], "pace")) return pace();
@@ -220,8 +237,8 @@ int main(int argc, char** argv)
     IDirect3DQuery9* query = NULL;
     HWND wnd;
     HRESULT hr;
-    DWORD start;
-    int frames = 0;
+    DWORD start, away = 0;
+    int frames = 0, losses = 0;
     IGFX_ADAPTER_STATS before, after;
     pp.BackBufferWidth = argc > 4 ? atoi(argv[4]) : 1024;
     pp.BackBufferHeight = argc > 5 ? atoi(argv[5]) : 768;
@@ -242,7 +259,7 @@ int main(int argc, char** argv)
     ShowCursor(FALSE);
     before = stats();
     start = GetTickCount();
-    while (GetTickCount() - start < seconds * 1000u)
+    while (GetTickCount() - start - away < seconds * 1000u)
     {
         MSG m;
         while (PeekMessage(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&m);
@@ -255,15 +272,23 @@ int main(int argc, char** argv)
         else blend(dev, layers, (float)pp.BackBufferWidth, (float)pp.BackBufferHeight);
         IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 160, 0), 1, 0);
         hr = IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL);
+        if (hr == D3DERR_DEVICELOST)
+        {
+            const DWORD lost = GetTickCount();
+            hr = recover(dev, &query, &pp);
+            away += GetTickCount() - lost;
+            ++losses;
+            if (SUCCEEDED(hr)) continue;
+        }
         if (FAILED(hr)) break;
         ++frames;
     }
-    start = GetTickCount() - start;
+    start = GetTickCount() - start - away;
     after = stats();
-    printf("%s interval %d, %d back buffers, %d layers: %.1f frames/s, %.1f copies/s, %.1f waits/s, last result %08lx\n",
+    printf("%s interval %d, %d back buffers, %d layers: %.1f frames/s, %.1f copies/s, %.1f waits/s, %d losses, last result %08lx\n",
            FAILED(hr) ? "FAIL" : "ran ", interval, buffers, layers, frames * 1000.0 / start,
-           (after.Copies - before.Copies) * 1000.0 / start, (after.Waits - before.Waits) * 1000.0 / start, hr);
-    IDirect3DQuery9_Release(query);
+           (after.Copies - before.Copies) * 1000.0 / start, (after.Waits - before.Waits) * 1000.0 / start, losses, hr);
+    if (query) IDirect3DQuery9_Release(query);
     IDirect3DDevice9_Release(dev);
     IDirect3D9_Release(d3d);
     DestroyWindow(wnd);
