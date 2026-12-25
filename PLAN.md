@@ -134,6 +134,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] 15,000 random shaders with conditions, loops and indirect constants gave the same bits as the interpreter, with and without the clip test. Left out: MIN, MAX and saturation of NaN, and constants that NaN selects, which now are zero. sin, cos, pow, exp2 and log2 differ by 1e-6 at most.
   - [x] Half-Life 2 ended with "abnormal program termination" after a few seconds of driving at the canals (8.14.1.24 on the Q35, every time). Shaders run on groups of four vertices, and those behind the last one have any content, also as the number of a bone. The check of that number used a wrong size: i915g took the whole upload buffer of 1 MB for the constants of the shader and multiplied it by 16. It now passes the real size (8.14.1.25). `umd-check` draws with wrong bone numbers and crashed in the old driver, also with the interpreter.
   - [x] Half-Life 2, circles in the open water at the dam on the Q35, two runs each: 53.4 and 54.4 frames per second, with LLVM in 8.14.1.21 53.2 and 53.9. The draw calls take 6.1 ms of a frame instead of 5.2. The GPU is the limit there, so it does not show.
+  - [ ] Scenes with many vertices are slower than with LLVM. 3DMark 2001 SE on the Q35, 8.14.1.21 and 8.14.1.25 right after each other: Car Chase 69.2 / 36.4 and 59.2 / 31.8 frames per second, Dragothic in high detail 58.1 and 51.0. The lighter scenes gain up to 8 %. In Car Chase about 30 % of the processor time is spent in the compiled shaders themselves, hardly any in the driver code around them, so the generated code has to get better.
   - Shaders with textures, subroutines or indirect temporaries still go to the interpreter.
   - The rest of 3.5 and the notes on LLVM in 4.5 describe the versions before that. Draw compiled vertex shaders with a statically linked LLVM 20.1.8. MSYS2 dropped 32-bit LLVM from its database, but repo.msys2.org still has the old packages. The driver grew from 20 to 79 MB.
   - [x] Q35, 10,000 triangle torus at 320x240, VSync off: 97 FPS with the interpreter, 537 with LLVM. `DRAW_USE_LLVM=false` selects the interpreter. All of `tests/gl-check.c` passes.
@@ -237,18 +238,18 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - [x] `draw-check` tests both: 31 failures with 8.14.1.20, none now and none on the GeForce.
     - One frame that looks odd is meant that way: at 39.03 seconds smoke cuts off the hull of a bomber behind the cockpit. It looks the same on the GeForce.
   - [x] **All 16 samplers.** Direct3D 9 programs may use 16 textures. i915g had room for 8 and crashed with more, and the kernel driver refused the commands. The hardware has 16. `ps-check` and `exec-test` cover this.
-  - [x] **3DMark** (Q35 with a Core 2 Quad Q9650, 8.14.1.14, Windows 7 SP1 x86, 2026-12-24). All six run to the end and draw correctly with their default settings. The 16-bit row of 99 is from 8.14.1.15, which added those modes. The 16-bit row of 2000 and the one of 2001 SE are from 8.14.1.16. They were 5755 and 5082 before. The last column is the repetition on the same day with 8.14.1.19 (99), 8.14.1.20 (2000 and 2001 SE) and 8.14.1.21 (03, 05 and 06):
+  - [x] **3DMark** (Q35 with a Core 2 Quad Q9650, 8.14.1.14, Windows 7 SP1 x86, 2026-12-24). All six run to the end and draw correctly with their default settings. The 16-bit row of 99 is from 8.14.1.15, which added those modes. The 16-bit row of 2000 and the one of 2001 SE are from 8.14.1.16. They were 5755 and 5082 before. The last column is the repetition on the same day with 8.14.1.19 (99), 8.14.1.20 (2000 and 2001 SE) and 8.14.1.21 (03, 05 and 06). 8.14.1.25 ran on 2026-12-25, without LLVM:
 
-    | Benchmark | Mode | Score | Game tests, frames per second | Repeated |
-    |---|---|---|---|---|
-    | 3DMark 99 Max | 800x600x16 | 6212 | CPU 74969 | 6215 |
-    | 3DMark 99 Max | 800x600x32 | 6157 | CPU 81394 | |
-    | 3DMark 2000 | 1024x768x16 | 6239 | Helicopter 111 / 81 / 38, Adventure 106 / 100 / 85, CPU 656 | 6064, games only 6199 |
-    | 3DMark 2000 | 1024x768x32 | 5211 | Helicopter 89 / 69 / 30, Adventure 86 / 82 / 77 | |
-    | 3DMark 2001 SE | 1024x768x32 | 5988 | Car Chase 70.1 / 36.9, Dragothic 91.5 / 58.9, Lobby 90.7 / 55.4, Nature 22.0 | 5975 |
-    | 3DMark03 | 1024x768 | 1608 | 48.1, 10.3, 8.9, 11.8 | 1716: 59.0, 10.2, 9.4, 12.0 |
-    | 3DMark05 | 1024x768 | 824 | 4.0, 2.4, 3.8 | 825: 4.0, 2.4, 3.8 |
-    | 3DMark06 | 1280x720 | 239 | 0.95, 0.86 | 242: 0.97, 0.86 |
+    | Benchmark | Mode | Score | Game tests, frames per second | Repeated | 8.14.1.25 |
+    |---|---|---|---|---|---|
+    | 3DMark 99 Max | 800x600x16 | 6212 | CPU 74969 | 6215 | 6226: CPU 81574 |
+    | 3DMark 99 Max | 800x600x32 | 6157 | CPU 81394 | | |
+    | 3DMark 2000 | 1024x768x16 | 6239 | Helicopter 111 / 81 / 38, Adventure 106 / 100 / 85, CPU 656 | 6064, games only 6199 | 6294 |
+    | 3DMark 2000 | 1024x768x32 | 5211 | Helicopter 89 / 69 / 30, Adventure 86 / 82 / 77 | | |
+    | 3DMark 2001 SE | 1024x768x32 | 5988 | Car Chase 70.1 / 36.9, Dragothic 91.5 / 58.9, Lobby 90.7 / 55.4, Nature 22.0 | 5975 | 5821: 59.9 / 31.9, 96.5 / 51.1, 94.6 / 59.7, 22.9 |
+    | 3DMark03 | 1024x768 | 1608 | 48.1, 10.3, 8.9, 11.8 | 1716: 59.0, 10.2, 9.4, 12.0 | 1696: 59.0, 10.1, 9.3, 11.7 |
+    | 3DMark05 | 1024x768 | 824 | 4.0, 2.4, 3.8 | 825: 4.0, 2.4, 3.8 | 823: 3.9, 2.4, 3.8 |
+    | 3DMark06 | 1280x720 | 239 | 0.95, 0.86 | 242: 0.97, 0.86 | 241: 0.96, 0.86 |
 
     - The scores of 99 and 2000 in 32 bits and 03 are from a build with the first fix below only. 99 and 03 were repeated with the final package and finished again (6075 and 1580).
     - The first run of 3DMark03 after an update is slower (1580, second game 9.5 frames per second) because it compiles and stores its vertex shaders. The next run of the first two games had the old speed again.
@@ -261,7 +262,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Up to 8.14.1.15, many tests of 3DMark 2000 and 2001 SE stopped at 120 or 60 frames per second (see "Fullscreen games without VSync"). In 2000 the texture tests went from 120 to between 222 and 254.
     - The picture around the 3DMark splash screens is black. Their window covers the whole screen and only draws the logo, and at the same time Windows switches Aero off for them. A small program that does the same looks the same.
     - `FRI915_UMD_TRACE=shaders` with `FRI915_UMD_LOG` writes only the shaders of a program.
-  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.25, and so do the host tests of Mesa. `sleep-check` was last run with 8.14.1.16. `shader-check` only checks pixels in versions without a shader store. 3DMark 99 was last run with 8.14.1.19, 2000 and 2001 SE with 8.14.1.20. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
+  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.25, and so do the host tests of Mesa. `sleep-check` was last run with 8.14.1.16. `shader-check` only checks pixels in versions without a shader store. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
   - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. On 2026-12-24 it also scrambled whole pictures after changes of the mode. Two pictures of the same still desktop differed. That is the capture and not the driver: reset its stream. Once everything was pure white, also the BIOS screens, until the signal had been off for 20 seconds. A screen capture on the PC itself shows the real picture.
   - [x] Errors found by reading the code (8.14.1.22). Each was reproduced on the build PC with the old `igfxumd32.dll` and is gone with the new one.
     - Lost drawing: cube faces and mip levels with a depth buffer (the kernel refused the stream), everything after one failed vertex buffer, clears that start left of or above the target.
@@ -308,5 +309,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is running 8.14.1.24 on the Q35 and on other chips (5.1), then more games and programs (4.5).
+- **Next action** is faster code from the shader compiler (3.5) and running 8.14.1.25 on other chips (5.1), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.
