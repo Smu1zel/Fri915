@@ -319,6 +319,8 @@ private:
                        (w[d + 1] & 0xffff) <= xmax && (w[d + 1] >> 16) <= ymax;
             return haveRect;
         case 0x85:
+            // The low bits double the distance between rows, which would leave the surface.
+            if ((w[d] & 3) || ((w[d] >> 8) & 0xf) > 10 || ((w[d] >> 2) & 3) == 3) return false;
             dstVars = w[d];
             haveVars = true;
             return true;

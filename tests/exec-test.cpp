@@ -101,6 +101,14 @@ int main()
     s = base; s.emit({0x7f800003, 0});
     const Stream draw = s;
     assert(draw.ok());
+    // A doubled row distance would leave the target, and unknown formats have no size.
+    for (UINT32 vars : {0x1088030au, 0x10880309u, 0x10880b08u, 0x1088030cu})
+    {
+        s = draw;
+        for (size_t at = 0; at < s.w.size(); ++at)
+            if (s.w[at] == 0x7d850000u) { s.w[at + 1] = vars; break; }
+        assert(!s.ok());
+    }
     for (UINT32 header : {0x7d0407f6u, 0x7d850000u, 0x7d800003u})
     {
         s = draw;
