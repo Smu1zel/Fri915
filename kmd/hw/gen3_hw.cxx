@@ -373,6 +373,8 @@ static VOID Gen3InitChipsetFlush(_Inout_ INTEL_HW_DEVICE* Dev)
         Dev->ChipsetFlushPage = (volatile ULONG*)MmMapIoSpace(Phys, PAGE_SIZE, MmNonCached);
     }
     IGFX_LOG_INFO("Chipset flush page %08X%08X mapped=%p", Value[1], Value[0], Dev->ChipsetFlushPage);
+    if (Dev->ChipsetFlushPage == NULL)
+        IGFX_LOG_ERR("The BIOS has set up no chipset flush page. The GPU may miss the latest writes");
 }
 
 static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo)
