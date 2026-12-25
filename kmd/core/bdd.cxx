@@ -657,7 +657,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryVidPnHWCapability(_Inout_ DXGKARG_QUERYVIDPN
     BDD_ASSERT(pVidPnHWCaps->SourceId < MAX_VIEWS);
     BDD_ASSERT(pVidPnHWCaps->TargetId < MAX_CHILDREN);
 
-    pVidPnHWCaps->VidPnHWCaps.DriverRotation             = 1; // BDD does rotation in software
+    pVidPnHWCaps->VidPnHWCaps.DriverRotation             = 0; // The picture is shown as it is
     pVidPnHWCaps->VidPnHWCaps.DriverScaling              = 0; // BDD does not support scaling
     pVidPnHWCaps->VidPnHWCaps.DriverCloning              = 0; // BDD does not support clone
     pVidPnHWCaps->VidPnHWCaps.DriverColorConvert         = 1; // BDD does color conversions in software

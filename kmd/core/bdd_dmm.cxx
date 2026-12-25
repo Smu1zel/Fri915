@@ -373,16 +373,16 @@ NTSTATUS BASIC_DISPLAY_DRIVER::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVI
         } // End: SCALING
 
         // ROTATION: If this path's rotation isn't the pivot point, do work on the rotation support
-        if (!((pEnumCofuncModality->EnumPivotType != D3DKMDT_EPT_ROTATION) &&
+        if (!((pEnumCofuncModality->EnumPivotType == D3DKMDT_EPT_ROTATION) &&
               (pEnumCofuncModality->EnumPivot.VidPnSourceId == pVidPnPresentPath->VidPnSourceId) &&
               (pEnumCofuncModality->EnumPivot.VidPnTargetId == pVidPnPresentPath->VidPnTargetId)))
         {
             // If the rotation is unpinned, then modify the rotation support field
             if (pVidPnPresentPath->ContentTransformation.Rotation == D3DKMDT_VPPR_UNPINNED)
             {
+                // The display shows surfaces as they are. Offering more would give a garbled picture.
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Identity = 1;
-                // Sample supports only Rotate90
-                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate90 = 1;
+                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate90 = 0;
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate180 = 0;
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate270 = 0;
 
@@ -831,7 +831,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::IsVidPnPathFieldsValid(CONST D3DKMDT_VIDPN_PRESEN
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     }
     else if ((pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_IDENTITY) &&
-             (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_ROTATE90) &&
              (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_NOTSPECIFIED) &&
              (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_UNINITIALIZED))
     {
