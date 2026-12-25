@@ -50,6 +50,11 @@ Environment:
 #define GEN3_IRQ_USER_INTERRUPT         (1u << 1)
 #define GEN3_IRQ_PIPE_A_EVENT           (1u << 6)
 
+// INSTPM and MI_ARB_STATE: the high half selects the bits that a write changes
+#define GEN3_INSTPM_AGPBUSY_DISABLE     (1u << 11)
+#define GEN3_MI_ARB_C3_WRITES           (1u << 11)
+#define GEN3_MASK_SHIFT                 16
+
 // PIPEASTAT: enables in the high half, write-one-to-clear status in the low half
 #define GEN3_PIPESTAT_VBLANK_ENABLE     (1u << 17)
 #define GEN3_PIPESTAT_VBLANK_STATUS     (1u << 1)

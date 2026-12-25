@@ -257,6 +257,11 @@ VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelWrite32(Dev, INTEL_REG_PRB0_CTL, RingCtl);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
 
+    // Laptops: finish writes to memory and deliver interrupts while the processor sleeps deeply.
+    // Without this the fences could stay behind until something else wakes it.
+    IntelWrite32(Dev, INTEL_REG_MI_ARB_STATE, GEN3_MI_ARB_C3_WRITES << GEN3_MASK_SHIFT | GEN3_MI_ARB_C3_WRITES);
+    IntelWrite32(Dev, INTEL_REG_INSTPM, GEN3_INSTPM_AGPBUSY_DISABLE << GEN3_MASK_SHIFT);
+
     // Enable MI_USER_INTERRUPT in HWSTAM / IIR / IMR / IER.
     IntelWrite32(Dev, INTEL_REG_HWSTAM, 0xFFFFFFFFu);
     IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
