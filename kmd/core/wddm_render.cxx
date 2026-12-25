@@ -688,6 +688,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
             words[reloc.Word] = ExecAddress(p->pAllocationList[reloc.Buffer], reloc.Offset,
                                             m_HwDevice.VidMmApertureOffset, m_HwDevice.VidMmApertureSize);
             if (!words[reloc.Word]) b->ExecReady = 0;
+            // Without Patch this is the only list of what the stream draws into.
+            else if (p->pAllocationList[reloc.Buffer].WriteOperation)
+                IntelBltAddWrite(*b, p->pAllocationList[reloc.Buffer].PhysicalAddress.LowPart);
         }
         words[head.WordCount] = GEN3_MI_BATCH_BUFFER_END;
         if (batchBytes > wordBytes + sizeof(UINT32)) words[head.WordCount + 1] = GEN3_MI_NOOP;
@@ -893,6 +896,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderKm(_Inout_ DXGKARG_RENDER* p)
     b->Count = sink.PatchCount;
     b->ExecBytes = sink.Count * sizeof(ULONG);
     b->ExecReady = sink.Ready;
+    for (ULONG i = 0; sink.Ready && i < sink.PatchCount; ++i)
+    {
+        const DXGK_ALLOCATIONLIST& entry = p->pAllocationList[sink.Patches[i].AllocationIndex];
+        if (entry.WriteOperation) IntelBltAddWrite(*b, entry.PhysicalAddress.LowPart);
+    }
     p->pPatchLocationListOut += sink.PatchCount;
     p->pDmaBuffer = sink.Dma + sink.Count;
     p->pDmaBufferPrivateData = b + 1;
