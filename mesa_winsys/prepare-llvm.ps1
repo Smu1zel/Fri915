@@ -1,25 +1,22 @@
-# Unpack MSYS2's last MINGW32 build of LLVM 20 for build-icd.ps1 -Llvm.
-#
-# pacman no longer lists the package. Download these two files first:
-#   https://repo.msys2.org/mingw/mingw32/mingw-w64-i686-llvm-20.1.8-2-any.pkg.tar.zst
-#   the same address with .sig added
+# Unpack MSYS2's last MINGW32 build of LLVM 20 for build-icd.ps1. setup.ps1 downloads the
+# package, checks it and calls this.
 param(
-    [Parameter(Mandatory)][string]$Package,
+    [Parameter(Mandatory = $true)][string]$Package,
     [string]$Msys = 'C:\msys64',
+    [string]$Mingw,
     [string]$Out
 )
 $ErrorActionPreference = 'Stop'
-if (!$Out) { $Out = Join-Path $PSScriptRoot 'llvm' }
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (!$Mingw) { $Mingw = Join-Path $here 'toolchain\mingw32' }
+if (!$Out) { $Out = Join-Path $here 'llvm' }
 $path = $env:Path
 try {
-    $env:Path = "$Msys\mingw32\bin;$Msys\usr\bin;$env:SystemRoot\System32"
+    $env:Path = "$Mingw\bin;$Msys\usr\bin;$env:SystemRoot\System32"
     $Package = (Resolve-Path $Package).Path
-    & "$Msys\usr\bin\gpgv.exe" --quiet --keyring /etc/pacman.d/gnupg/pubring.gpg `
-        "$Package.sig".Replace('\', '/') $Package.Replace('\', '/')
-    if ($LASTEXITCODE) { throw 'The package signature is not valid' }
-    if (Test-Path $Out) { throw "$Out already exists" }
-    New-Item -ItemType Directory $Out | Out-Null
-    & "$env:SystemRoot\System32\tar.exe" -xf $Package -C $Out mingw32/include mingw32/lib
+    # Unpacking again also completes what an earlier attempt has left.
+    New-Item -ItemType Directory -Force $Out | Out-Null
+    & "$Msys\usr\bin\bsdtar.exe" -xf $Package.Replace('\', '/') -C $Out.Replace('\', '/') mingw32/include mingw32/lib
     if ($LASTEXITCODE) { throw 'Unpacking failed' }
 
     # GCC 15 built the package with emulated thread-local storage. GCC 16 uses the
@@ -30,8 +27,8 @@ try {
         '___emutls_v._ZSt11__once_call ___emutls_v.llvm_once_call',
         '___emutls_v._ZSt15__once_callable ___emutls_v.llvm_once_callable',
         '___once_proxy _llvm_once_proxy')
-    foreach ($name in & "$Msys\usr\bin\grep.exe" -l 'emutls_v._ZSt11__once_call' @(Get-ChildItem libLLVM*.a | ForEach-Object Name)) {
-        & "$Msys\mingw32\bin\objcopy.exe" --redefine-syms=once.map $name
+    foreach ($name in & "$Msys\usr\bin\grep.exe" -l 'emutls_v._ZSt11__once_call' @(Get-ChildItem libLLVM*.a | ForEach-Object { $_.Name })) {
+        & "$Mingw\bin\objcopy.exe" --redefine-syms=once.map $name
         if ($LASTEXITCODE) { throw "objcopy failed for $name" }
     }
     Set-Content once.c -Encoding ascii -Value @(
@@ -41,13 +38,13 @@ try {
         'struct emutls callable __asm__("___emutls_v.llvm_once_callable") = {4, 4, 0, 0};',
         'struct emutls call __asm__("___emutls_v.llvm_once_call") = {4, 4, 0, 0};',
         'void llvm_once_proxy(void) { (*(void (**)(void))__emutls_get_address(&call))(); }')
-    & "$Msys\mingw32\bin\gcc.exe" -O2 -c once.c -o once.o
+    & "$Mingw\bin\gcc.exe" -O2 -c once.c -o once.o
     if ($LASTEXITCODE) { throw 'The compiler failed' }
-    & "$Msys\mingw32\bin\ar.exe" crs libLLVMFri915Once.a once.o
+    & "$Mingw\bin\ar.exe" crs libLLVMFri915Once.a once.o
     if ($LASTEXITCODE) { throw 'ar failed' }
     Remove-Item once.map, once.c, once.o
 } finally {
     $env:Path = $path
-    Set-Location $PSScriptRoot
+    Set-Location $here
 }
 "LLVM is ready in $Out\mingw32"

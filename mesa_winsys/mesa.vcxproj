@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- igfxumd32.dll (Direct3D), igfxicd32.dll (OpenGL) and fri915-kmt.dll. They come from
+     mesa-fri915 and need GCC, so this project only runs build-icd.ps1. -->
+<Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332}</ProjectGuid>
+    <Keyword>MakeFileProj</Keyword>
+    <ProjectName>mesa (Direct3D and OpenGL)</ProjectName>
+    <WindowsTargetPlatformVersion>10.0.19041.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Makefile</ConfigurationType>
+    <PlatformToolset>v142</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)out\</OutDir>
+    <IntDir>$(ProjectDir)build\vs\</IntDir>
+    <!-- Flags of the compiler. Another set here rebuilds Mesa. -->
+    <MesaFlags>-march=pentium-m,-mtune=generic,-mfpmath=sse,-mstackrealign</MesaFlags>
+    <MesaBuild>powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)build-icd.ps1" -FlagList "$(MesaFlags)"</MesaBuild>
+    <!-- PowerShell of Windows 7 waits for the end of an open input -->
+    <NoInput>&lt;nul</NoInput>
+    <NMakeBuildCommandLine>$(MesaBuild) $(NoInput)</NMakeBuildCommandLine>
+    <NMakeReBuildCommandLine>$(MesaBuild) -Rebuild $(NoInput)</NMakeReBuildCommandLine>
+    <NMakeCleanCommandLine>$(MesaBuild) -Clean $(NoInput)</NMakeCleanCommandLine>
+    <NMakeOutput>$(ProjectDir)out\igfxumd32.dll</NMakeOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="build-icd.ps1" />
+    <None Include="setup.ps1" />
+    <None Include="prepare-llvm.ps1" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

@@ -2,10 +2,14 @@
 /kmd/build/
 /umd/igfxumd32/build/
 /mesa_winsys/build/
+/mesa_winsys/build.ini
 /mesa_winsys/out/
 
 # LLVM libraries unpacked by mesa_winsys/prepare-llvm.ps1
 /mesa_winsys/llvm/
+
+# Compiler and Python modules downloaded by mesa_winsys/setup.ps1
+/mesa_winsys/toolchain/
 
 # Working folders of build-i915.ps1 and build-softpipe.ps1
 .build-tools/
