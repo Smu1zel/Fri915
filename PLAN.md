@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.26) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.27) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -140,6 +140,13 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Cycles per vertex before and after on the Q35, shaders of 2001 SE: three lights with 107 instructions 987 and 402, three lights with 80 instructions 557 and 162, skinned 146 and 111, transformed only 51 and 38. Making the code takes 0.1 to 0.2 ms for simple shaders and 0.7 to 1.8 ms for lit ones.
     - An address register that was read by its own instruction got the new value too early (`ARL ADDR[0].xy, CONST[ADDR[0].x+1]`).
     - Lobby in high detail waits for the graphics chip and gains nothing: 54.6 to 59.1 frames per second in seven runs, 58.3 to 59.7 in three with 8.14.1.25. Half-Life 2 stays level (54.4 and 54.7, before 53.4 and 54.4).
+  - [x] SSE3, SSSE3 and SSE4.1 where the processor has them (8.14.1.27). SSE2 stays the minimum. `GALLIUM_OVERRIDE_CPU_CAPS=sse2`, `sse3` or `ssse3` switches the later ones off for a test.
+    - SSE4.1: `roundps` for FLR, FRC, CEIL, ROUND, TRUNC, ARL, EXP and LOG, `pmulld` and the integer minimum and maximum, `pmovzx` and `pmovsx` when vertices are fetched. SSSE3: `pshufb` for colors, whose bytes are in another order. SSE3: `lddqu` for loads of 16 bytes from any address.
+    - Cycles per vertex on the Q35, before and after, small test shaders: FRC and FLR 92 and 75, integers 117 and 69, skinned with two bones 122 and 119. Fetching a color takes 8.7 instead of 9.3, UBYTE4 7.5 instead of 8.4, SHORT4N 7.5 instead of 8.6. The recorded shaders of 2001 SE take 2 to 3 % less in all.
+    - `lddqu` makes no difference on the Q35. It is meant for the later Pentium 4, where it has not been measured.
+    - Left out because they were no faster on the Q35: `haddps` (a matrix times four vertices takes 15.8 cycles per vertex with and without), `blendvps` and `insertps`.
+    - All 2^32 floats round the same with `roundps` and with the SSE2 code, but for signalling NaN, which `roundps` makes quiet. Two of 36,000 random shaders differ because of that. 36,000 without SSE4.1 give the same bits as 8.14.1.26. Fetching gives the same bits on all four levels for 661 combinations of input and output format.
+    - Whole programs gain nothing that stands out from the spread between runs, because most scenes wait for the graphics chip. Half-Life 2: 53.3 and 53.8 frames per second, with 8.14.1.26 in between 53.8 and 54.8.
     - 144,000 random shaders with conditions, loops and indirect constants gave the same bits as the compiler of 8.14.1.25. The one that differed uses the sign of NaN.
     - `light-check` draws 400 random scenes with up to eight lights and compares the pixels with the software of the Direct3D 9 runtime. The largest difference is 3 of 255, the same as with 8.14.1.25.
   - Shaders with textures, subroutines or indirect temporaries still go to the interpreter.
@@ -253,8 +260,8 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     | 3DMark 99 Max | 800x600x32 | 6157 | CPU 81394 | | |
     | 3DMark 2000 | 1024x768x16 | 6239 | Helicopter 111 / 81 / 38, Adventure 106 / 100 / 85, CPU 656 | 6064, games only 6199 | 6294. 8.14.1.26: 6411 |
     | 3DMark 2000 | 1024x768x32 | 5211 | Helicopter 89 / 69 / 30, Adventure 86 / 82 / 77 | | |
-    | 3DMark 2001 SE | 1024x768x32 | 5988 | Car Chase 70.1 / 36.9, Dragothic 91.5 / 58.9, Lobby 90.7 / 55.4, Nature 22.0 | 5975 | 5821: 59.9 / 31.9, 96.5 / 51.1, 94.6 / 59.7, 22.9. 8.14.1.26: 6590: 93.5 / 52.8, 98.5 / 56.6, 88.2 / 57.6, 22.4 |
-    | 3DMark03 | 1024x768 | 1608 | 48.1, 10.3, 8.9, 11.8 | 1716: 59.0, 10.2, 9.4, 12.0 | 1696: 59.0, 10.1, 9.3, 11.7. 8.14.1.26: 1745: 62.8, 10.1, 9.5, 12.1 |
+    | 3DMark 2001 SE | 1024x768x32 | 5988 | Car Chase 70.1 / 36.9, Dragothic 91.5 / 58.9, Lobby 90.7 / 55.4, Nature 22.0 | 5975 | 5821: 59.9 / 31.9, 96.5 / 51.1, 94.6 / 59.7, 22.9. 8.14.1.26: 6590: 93.5 / 52.8, 98.5 / 56.6, 88.2 / 57.6, 22.4. 8.14.1.27: 6713: 90.1 / 52.5, 100.7 / 58.1, 95.8 / 59.0, 22.7 |
+    | 3DMark03 | 1024x768 | 1608 | 48.1, 10.3, 8.9, 11.8 | 1716: 59.0, 10.2, 9.4, 12.0 | 1696: 59.0, 10.1, 9.3, 11.7. 8.14.1.26: 1745: 62.8, 10.1, 9.5, 12.1. 8.14.1.27: 1763: 63.0, 10.3, 9.5, 12.3 |
     | 3DMark05 | 1024x768 | 824 | 4.0, 2.4, 3.8 | 825: 4.0, 2.4, 3.8 | 823: 3.9, 2.4, 3.8. 8.14.1.26: 831: 4.0, 2.4, 3.8 |
     | 3DMark06 | 1280x720 | 239 | 0.95, 0.86 | 242: 0.97, 0.86 | 241: 0.96, 0.86. 8.14.1.26: 240 |
 
@@ -269,7 +276,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Up to 8.14.1.15, many tests of 3DMark 2000 and 2001 SE stopped at 120 or 60 frames per second (see "Fullscreen games without VSync"). In 2000 the texture tests went from 120 to between 222 and 254.
     - The picture around the 3DMark splash screens is black. Their window covers the whole screen and only draws the logo, and at the same time Windows switches Aero off for them. A small program that does the same looks the same.
     - `FRI915_UMD_TRACE=shaders` with `FRI915_UMD_LOG` writes only the shaders of a program.
-  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.26, and so do the host tests of Mesa. `sleep-check` was last run with 8.14.1.16. `shader-check` only checks pixels in versions without a shader store. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
+  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.27, and so do the host tests of Mesa. `sleep-check` was last run with 8.14.1.16. `shader-check` only checks pixels in versions without a shader store. Half-Life 2 (one place on the canals map) and the first screens of Chess Titans, Angry Birds and Tinker draw correctly.
   - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. On 2026-12-24 it also scrambled whole pictures after changes of the mode. Two pictures of the same still desktop differed. That is the capture and not the driver: reset its stream. Once everything was pure white, also the BIOS screens, until the signal had been off for 20 seconds. A screen capture on the PC itself shows the real picture.
   - [x] Errors found by reading the code (8.14.1.22). Each was reproduced on the build PC with the old `igfxumd32.dll` and is gone with the new one.
     - Lost drawing: cube faces and mip levels with a depth buffer (the kernel refused the stream), everything after one failed vertex buffer, clears that start left of or above the target.
@@ -316,5 +323,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is running 8.14.1.26 on other chips (5.1), then more games and programs (4.5).
+- **Next action** is running 8.14.1.27 on other chips (5.1), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.
