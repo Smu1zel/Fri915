@@ -45,7 +45,6 @@ static NTSTATUS Gen3GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Apert
 static VOID Gen3ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset);
 static VOID Gen3DropCopy(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3StartShadow(_Inout_ INTEL_HW_DEVICE* Dev);
-static VOID Gen3ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible);
 static VOID Gen3StopShadow(_Inout_ INTEL_HW_DEVICE* Dev);
 static BOOLEAN Gen3ShadowBusy(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3ReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev);
@@ -715,7 +714,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     // example. Setting it anew would leave the monitor without a signal for a moment.
     if (Gen3HasMode(Dev, Timing))
     {
-        Gen3ShowPrimary(Dev, TRUE);
+        Dev->PlaneWaits = !(IntelRead32(Dev, INTEL_REG_DSPACNTR) & GEN3_DISPPLANE_ENABLE);
         Gen3SetOutput(Dev, TRUE);
         Gen3CursorAllow(Dev, TRUE);
         IGFX_LOG_INFO("Gen3SetMode: %lux%lu is already set", Timing->HActive, Timing->VActive);
@@ -889,12 +888,13 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, INTEL_REG_ADPA, AdpaVal);
     IntelPostingRead32(Dev, INTEL_REG_ADPA);
 
-    // 9. Program and enable Primary Plane A (linear)
+    // 9. Program Primary Plane A (linear). The memory at FbOffset is not the picture yet, so the
+    // plane stays black until SetVidPnSourceAddress.
     IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Timing->Pitch);
     IntelWrite32(Dev, INTEL_REG_DSPASIZE, ((Timing->VActive - 1) << 16) | (Timing->HActive - 1));
     IntelWrite32(Dev, INTEL_REG_DSPAPOS, 0);
     IntelWrite32(Dev, INTEL_REG_DSPACNTR,
-                 GEN3_DISPPLANE_ENABLE | GEN3_DISPPLANE_GAMMA_ENABLE |
+                 GEN3_DISPPLANE_GAMMA_ENABLE |
                      (Dev->PipeB ? GEN3_DISPPLANE_SEL_PIPE_B : GEN3_DISPPLANE_SEL_PIPE_A) |
                      (Timing->BitsPerPixel == 16 ? GEN3_DISPPLANE_BGRX565 : GEN3_DISPPLANE_BGRX888));
     LARGE_INTEGER Frequency;
@@ -915,6 +915,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     Dev->OutputOn = TRUE;
     Dev->Mode = *Timing;
     Dev->ModeSet = TRUE;
+    Dev->PlaneWaits = TRUE;
     Gen3CursorAllow(Dev, TRUE);
     Gen3DumpState(Dev);
     return STATUS_SUCCESS;
@@ -1127,8 +1128,13 @@ static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
     if (Pitch == 0) Pitch = Dev->ScanPitch;
     const KIRQL OldIrql = Gen3LockFlip(Dev);
     if (Immediate) Gen3WatchFlips(Dev);
+    // Takes effect together with the address
+    const BOOLEAN Enable = Dev->PlaneWaits;
+    if (Enable) IntelWrite32(Dev, INTEL_REG_DSPACNTR, IntelRead32(Dev, INTEL_REG_DSPACNTR) | GEN3_DISPPLANE_ENABLE);
+    Dev->PlaneWaits = FALSE;
     if (Gen3FlipTo(Dev->Flip, Offset, Pitch, Immediate != FALSE, Pitch == Dev->ScanPitch))
         Gen3ShowPicture(Dev, Dev->Flip.Front);
+    else if (Enable) IntelWrite32(Dev, INTEL_REG_DSPABASE, IntelRead32(Dev, INTEL_REG_DSPABASE));
     if (Gen3FlipCanRelease(Dev->Flip)) Gen3StartRing(Dev);
     Gen3UnlockFlip(Dev, OldIrql);
 
@@ -1138,6 +1144,7 @@ static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
 static VOID Gen3ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible)
 {
     if (Dev->MmioBase == NULL) return;
+    Dev->PlaneWaits = FALSE;
     Gen3CursorAllow(Dev, Visible);
     ULONG Control = IntelRead32(Dev, INTEL_REG_DSPACNTR);
     const ULONG Wanted = Visible ? (Control | GEN3_DISPPLANE_ENABLE) : (Control & ~GEN3_DISPPLANE_ENABLE);

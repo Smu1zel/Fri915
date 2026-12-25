@@ -237,6 +237,7 @@ typedef struct _INTEL_HW_DEVICE
     volatile BOOLEAN       Powered;
     BOOLEAN                OutputOn;        // Signal to the monitor
     BOOLEAN                ModeSet;         // Mode is what the pipe runs with
+    volatile BOOLEAN       PlaneWaits;      // Off until Windows says where the picture is
     INTEL_DISPLAY_TIMING   Mode;
     ULONG*                 SavedGtt;        // Stands in for the page table during sleep
     ULONG                  SavedPgtblCtl;
