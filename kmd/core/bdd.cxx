@@ -325,6 +325,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->NumberOfSwizzlingRanges = 0;
             pDriverCaps->MaxOverlays = 0;
             pDriverCaps->GammaRampCaps.Value = 0;
+            pDriverCaps->GammaRampCaps.Gamma_Rgb256x3x16 = 1;
             pDriverCaps->PresentationCaps.NoScreenToScreenBlt = 1;
             pDriverCaps->PresentationCaps.NoOverlapScreenBlt = 1;
             // GDI hardware acceleration, which is what makes this a WDDM 1.1 driver.

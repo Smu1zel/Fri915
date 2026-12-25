@@ -89,6 +89,13 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - A program that starts OpenGL while Windows is going to sleep (a few seconds) gets no context. It works again after waking, and programs already running are not affected. The failing call was not identified; the display being off by then is the likely reason.
   - [ ] Hibernation is written (the display stays on for Windows' progress screen) but not tested. It is turned off on the Q35.
   - [ ] SX280 not tested.
+- [x] **2.9 Gamma ramps** (`hw/gen3_gamma.hxx`, 8.14.1.18), verified on the Q35 on 2026-12-24.
+  - [x] Windows 7 fades from the welcome screen to the desktop with gamma ramps only: about 0.5 s down to black and 0.5 s up, seen in the driver's log of a logon. The driver used to refuse every ramp, so there was no fade, with or without Aero. Brightness settings of games had no effect either.
+  - [x] The palette of pipe A has 256 entries with 8 bits per color. The picture and the pointer go through it in all modes. Every mode change writes it again. The default is exactly linear, so colors stay the same.
+  - [x] Ramps from `SetDeviceGammaRamp`, from Direct3D 9 in full screen and from the logon fade reach the chip, and the old ramp is back afterwards. The palette is also right after the monitor was off, after 16-bit modes and after one sleep. This was read back from the chip with a test build.
+  - [x] `gamma-check` sets ramps, `gamma-test` checks the conversion on the build PC. Windows remembers a ramp even if the driver refuses it, so `gamma-check` alone proves nothing: look at the screen (`gamma-check show 60 5`).
+  - [ ] Look at the colors of a 16-bit mode on a display. The capture device was stuck when this was tested.
+  - [ ] SX280 not tested.
 
 ### Milestone 3: OpenGL 2.1 via Mesa 25.1 `i915g` (Path A)
 - [x] **3.1 Build Mesa 25.1 for Windows x86** — build `i915g` with `libgl-gdi` (WGL).
@@ -227,7 +234,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Up to 8.14.1.15, many tests of 3DMark 2000 and 2001 SE stopped at 120 or 60 frames per second (see "Fullscreen games without VSync"). In 2000 the texture tests went from 120 to between 222 and 254.
     - The picture around the 3DMark splash screens is black. Their window covers the whole screen and only draws the logo, and at the same time Windows switches Aero off for them. A small program that does the same looks the same.
     - `FRI915_UMD_TRACE=shaders` with `FRI915_UMD_LOG` writes only the shaders of a program.
-  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.16, as do the host tests. `sleep-check` was last run with 8.14.1.16, an empty shader store with 8.14.1.9. Half-Life 2 (one place on the canals map) draws correctly. The first screens of Chess Titans, Angry Birds and Tinker did so with 8.14.1.9.
+  - [x] All tests in `tests/` pass on the Q35 with 8.14.1.18. The host tests of Mesa were last run with 8.14.1.17, `sleep-check` with 8.14.1.16, an empty shader store with 8.14.1.9. Half-Life 2 (one place on the canals map) draws correctly. The first screens of Chess Titans, Angry Birds and Tinker did so with 8.14.1.9.
   - PiKVM can get stuck on vertical stripes, 128 pixels wide, that stay even on the BIOS screen. On 2026-12-24 it also scrambled whole pictures after changes of the mode. Two pictures of the same still desktop differed. That is the capture and not the driver: reset its stream. A screen capture on the PC itself shows the real picture.
   - [ ] White textures that flash in other games: check them again with this fix.
   - [ ] Give `igfxumd32.dll` a version resource. Programs see driver version 0 (`GetAdapterIdentifier`).

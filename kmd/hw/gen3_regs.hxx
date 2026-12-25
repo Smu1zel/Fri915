@@ -143,6 +143,7 @@ Environment:
 // transparent, 0xFF shows the color and all others invert the screen (tried on a Q35).
 #define GEN3_CURSOR_MODE_MASKED         0x07u
 #define GEN3_CURSOR_MODE_ARGB           0x27u
+#define GEN3_CURSOR_GAMMA_ENABLE        (1u << 26)
 #define GEN3_CURSOR_POS_SIGN            0x8000u
 #define GEN3_CURSOR_OPAQUE              0xFF000000u
 #define GEN3_CURSOR_INVERT              0x80000000u

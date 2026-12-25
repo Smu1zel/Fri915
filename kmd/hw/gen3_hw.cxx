@@ -24,6 +24,7 @@ Environment:
 #include "gen3_blt.hxx"
 #include "gen3_sdvo.hxx"
 #include "gen3_cursor.hxx"
+#include "gen3_gamma.hxx"
 #include "gen3_power.hxx"
 #include "intel_render.hxx"
 #include "gen3_smoke.hxx"
@@ -550,6 +551,7 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
     Gen3InitChipsetFlush(Dev);
     Gen3DetectOutput(Dev);
     Gen3CursorInit(Dev);
+    Gen3GammaLinear(Dev->Gamma);
     return Gen3InitRingBuffer(Dev);
 }
 
@@ -705,6 +707,17 @@ static VOID Gen3DumpState(_In_ INTEL_HW_DEVICE* Dev)
                   IntelRead32(Dev, INTEL_REG_CURAPOS));
 }
 
+static VOID Gen3SetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(GEN3_GAMMA_ENTRIES) const ULONG* Entries)
+{
+    PAGED_CODE();
+
+    if (Entries != Dev->Gamma) RtlCopyMemory(Dev->Gamma, Entries, sizeof(Dev->Gamma));
+    // Without its clock the palette cannot be written. The next mode change does it.
+    if (Dev->MmioBase == NULL || !Dev->Powered || !(IntelRead32(Dev, INTEL_REG_PIPEACONF) & GEN3_PIPECONF_ENABLE)) return;
+    for (ULONG i = 0; i < GEN3_GAMMA_ENTRIES; ++i) IntelWrite32(Dev, INTEL_REG_PALETTE_A + i * 4, Dev->Gamma[i]);
+    IntelPostingRead32(Dev, INTEL_REG_PALETTE_A);
+}
+
 static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                             _In_    ULONG                       Pipe,
                             _In_    const INTEL_DISPLAY_TIMING* Timing)
@@ -847,6 +860,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, INTEL_REG_PIPEACONF, GEN3_PIPECONF_ENABLE);
     IntelPostingRead32(Dev, INTEL_REG_PIPEACONF);
     Gen3SleepMs(5);
+    Gen3SetGamma(Dev, Dev->Gamma);
 
     // 8. Program the analog port on Pipe A with mode sync polarities. Off for DVI.
     ULONG AdpaVal = (Dev->SdvoPort ? 0 : GEN3_ADPA_DAC_ENABLE) | GEN3_ADPA_PIPE_SELECT_A;
@@ -866,7 +880,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, INTEL_REG_DSPASIZE, ((Timing->VActive - 1) << 16) | (Timing->HActive - 1));
     IntelWrite32(Dev, INTEL_REG_DSPAPOS, 0);
     IntelWrite32(Dev, INTEL_REG_DSPACNTR,
-                 GEN3_DISPPLANE_ENABLE | GEN3_DISPPLANE_SEL_PIPE_A |
+                 GEN3_DISPPLANE_ENABLE | GEN3_DISPPLANE_GAMMA_ENABLE | GEN3_DISPPLANE_SEL_PIPE_A |
                      (Timing->BitsPerPixel == 16 ? GEN3_DISPPLANE_BGRX565 : GEN3_DISPPLANE_BGRX888));
     LARGE_INTEGER Frequency;
     KeQueryPerformanceCounter(&Frequency);
@@ -1598,6 +1612,7 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3SetPointerShape,
     Gen3SetPointerPosition,
     Gen3KillPointer,
+    Gen3SetGamma,
     Gen3SetPower,
     Gen3SetOutput,
     Gen3CopyPicture,

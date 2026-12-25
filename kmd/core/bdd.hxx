@@ -456,8 +456,9 @@ private:
     }
 
     // These two functions make checks on the values of some of the fields of their respective structures to ensure
-    // that the specified fields are supported by BDD, i.e. gamma ramp must be D3DDDI_GAMMARAMP_DEFAULT
+    // that the specified fields are supported by BDD, i.e. the gamma ramp must have its data
     NTSTATUS IsVidPnPathFieldsValid(CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath) const;
+    VOID SetGammaRamp(CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath);
     NTSTATUS IsVidPnSourceModeFieldsValid(CONST D3DKMDT_VIDPN_SOURCE_MODE* pSourceMode) const;
 
     VOID BlackOutScreen(D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId);

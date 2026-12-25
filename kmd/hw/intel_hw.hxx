@@ -107,6 +107,7 @@ typedef struct _INTEL_HW_OPS
     NTSTATUS (*SetPointerShape)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
     NTSTATUS (*SetPointerPosition)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
     VOID     (*KillPointer)(_In_ INTEL_HW_DEVICE* Dev);
+    VOID     (*SetGamma)(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(256) const ULONG* Entries);
     VOID     (*SetPower)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);
     VOID     (*SetOutput)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
     VOID     (*CopyPicture)(_Inout_ INTEL_HW_DEVICE* Dev);
@@ -217,6 +218,8 @@ typedef struct _INTEL_HW_DEVICE
     BOOLEAN                CursorAllowed;   // The pipe is running and not blanked
     BOOLEAN                CursorShown;
 
+    ULONG                  Gamma[256];      // Palette of the pipe: red << 16 | green << 8 | blue
+
     // Power. While Powered is FALSE the registers read as all ones.
     volatile BOOLEAN       Powered;
     BOOLEAN                OutputOn;        // Signal to the monitor
@@ -297,6 +300,9 @@ NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* 
 NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
 NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
 VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev); // Before a bug check, at any IRQL
+
+// For the picture and the pointer. Stays through mode changes and sleep.
+VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(256) const ULONG* Entries);
 
 // Going down keeps what is needed to come back up. KeepDisplay leaves the screen on, for hibernation.
 VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);

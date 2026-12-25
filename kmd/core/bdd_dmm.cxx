@@ -8,6 +8,7 @@
 \**************************************************************************/
 
 #include "BDD.hxx"
+#include "gen3_gamma.hxx"
 
 #pragma code_seg("PAGE")
 
@@ -716,6 +717,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::UpdateActiveVidPnPresentPath(_In_ CONST DXGKARG_U
         return Status;
     }
 
+    SetGammaRamp(&(pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo));
+
     // Mark the next present as fullscreen to make sure the full rotation comes through
     m_CurrentModes[pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.VidPnSourceId].Flags.FullscreenPresent = TRUE;
 
@@ -727,6 +730,18 @@ NTSTATUS BASIC_DISPLAY_DRIVER::UpdateActiveVidPnPresentPath(_In_ CONST DXGKARG_U
 //
 // Private BDD DMM functions
 //
+
+// The path must have passed IsVidPnPathFieldsValid. Windows fades and games set their brightness with it.
+VOID BASIC_DISPLAY_DRIVER::SetGammaRamp(CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath)
+{
+    PAGED_CODE();
+
+    ULONG Entries[GEN3_GAMMA_ENTRIES];
+    if (pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_RGB256x3x16) Gen3GammaFromRgb(*pPath->GammaRamp.Data.pRgb256x3x16, Entries);
+    else if (pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_DXGI_1) Gen3GammaFromDxgi(*pPath->GammaRamp.Data.pDxgi1, Entries);
+    else Gen3GammaLinear(Entries);
+    IntelHwSetGamma(&m_HwDevice, Entries);
+}
 
 NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_MODE* pSourceMode,
                                                     CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath)
@@ -767,6 +782,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     // VidMm allocates the primary surface in Segment 1 and updates DSPABASE via SetVidPnSourceAddress.
     IGFX_LOG_INFO("CommitVidPn -> SetSourceModeAndPath: %ux%ux%u (TargetId=%u)", Width, Height,
                   Timing.BitsPerPixel, pPath->VidPnTargetId);
+    SetGammaRamp(pPath);
     NTSTATUS Status = IntelHwSetMode(&m_HwDevice, 0, &Timing);
     if (!NT_SUCCESS(Status))
     {
@@ -797,7 +813,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::IsVidPnPathFieldsValid(CONST D3DKMDT_VIDPN_PRESEN
                         pPath->VidPnTargetId, MAX_CHILDREN);
         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
     }
-    else if (pPath->GammaRamp.Type != D3DDDI_GAMMARAMP_DEFAULT)
+    else if (!((pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_DEFAULT) ||
+               ((pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_RGB256x3x16) && (pPath->GammaRamp.Data.pRgb256x3x16 != NULL) &&
+                (pPath->GammaRamp.DataSize >= sizeof(D3DDDI_GAMMA_RAMP_RGB256x3x16))) ||
+               ((pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_DXGI_1) && (pPath->GammaRamp.Data.pDxgi1 != NULL) &&
+                (pPath->GammaRamp.DataSize >= sizeof(D3DDDI_GAMMA_RAMP_DXGI_1)))))
     {
         BDD_LOG_ERROR1("pPath contains a gamma ramp (0x%I64x)", pPath->GammaRamp.Type);
         return STATUS_GRAPHICS_GAMMA_RAMP_NOT_SUPPORTED;

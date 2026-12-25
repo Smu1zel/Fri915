@@ -97,7 +97,7 @@ static VOID Gen3CursorApply(_Inout_ INTEL_HW_DEVICE* Dev)
                          X + (LONG)Dev->CursorWidth > 0 && Y + (LONG)Dev->CursorHeight > 0;
     if (!Show && !Dev->CursorShown) return;
 
-    IntelWrite32(Dev, INTEL_REG_CURACNTR, Show ? Dev->CursorMode : 0);
+    IntelWrite32(Dev, INTEL_REG_CURACNTR, Show ? Dev->CursorMode | GEN3_CURSOR_GAMMA_ENABLE : 0);
     if (Show)
     {
         // Sign and magnitude, not two's complement

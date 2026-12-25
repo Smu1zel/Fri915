@@ -110,6 +110,9 @@ Environment:
 #define INTEL_REG_PIPEBDSL          0x71000
 #define INTEL_REG_PIPEBCONF         0x71008
 
+// Colors of pipe A, 256 entries. Can be written only while its PLL runs.
+#define INTEL_REG_PALETTE_A         0x0A000
+
 // Common Primary Plane A / B Registers
 #define INTEL_REG_DSPARB            0x70030
 #define INTEL_REG_CURACNTR          0x70080
