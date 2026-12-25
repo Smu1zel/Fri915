@@ -807,24 +807,28 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RegisterHWInfo()
     Status = WriteHWInfoStr(DevInstRegKeyHandle, L"HardwareInformation.ChipType", StrHWInfoChipType);
     if (!NT_SUCCESS(Status))
     {
+        ZwClose(DevInstRegKeyHandle);
         return Status;
     }
 
     Status = WriteHWInfoStr(DevInstRegKeyHandle, L"HardwareInformation.DacType", StrHWInfoDacType);
     if (!NT_SUCCESS(Status))
     {
+        ZwClose(DevInstRegKeyHandle);
         return Status;
     }
 
     Status = WriteHWInfoStr(DevInstRegKeyHandle, L"HardwareInformation.AdapterString", StrHWInfoAdapterString);
     if (!NT_SUCCESS(Status))
     {
+        ZwClose(DevInstRegKeyHandle);
         return Status;
     }
 
     Status = WriteHWInfoStr(DevInstRegKeyHandle, L"HardwareInformation.BiosString", StrHWInfoBiosString);
     if (!NT_SUCCESS(Status))
     {
+        ZwClose(DevInstRegKeyHandle);
         return Status;
     }
 
@@ -841,9 +845,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RegisterHWInfo()
     if (!NT_SUCCESS(Status))
     {
         BDD_LOG_ERROR1("ZwSetValueKey for MemorySize failed with Status: 0x%I64x", Status);
+        ZwClose(DevInstRegKeyHandle);
         return Status;
     }
 
+    ZwClose(DevInstRegKeyHandle);
     return Status;
 }
 
