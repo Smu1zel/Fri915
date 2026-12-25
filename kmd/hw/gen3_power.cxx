@@ -233,6 +233,7 @@ static VOID PowerUp(_Inout_ INTEL_HW_DEVICE* Dev)
     Gen3KillPointer(Dev);
     Dev->CursorShown = FALSE;
     Dev->OutputOn = FALSE;
+    Dev->ModeSet = FALSE; // The BIOS may have used the display since
     Dev->Powered = TRUE;
     Gen3ProgramRing(Dev);
     Dev->Flip.Watch = 0; // The interrupt source is off now

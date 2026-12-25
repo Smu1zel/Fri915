@@ -45,6 +45,7 @@ static NTSTATUS Gen3GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Apert
 static VOID Gen3ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset);
 static VOID Gen3DropCopy(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3StartShadow(_Inout_ INTEL_HW_DEVICE* Dev);
+static VOID Gen3ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible);
 static VOID Gen3StopShadow(_Inout_ INTEL_HW_DEVICE* Dev);
 static BOOLEAN Gen3ShadowBusy(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3ReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev);
@@ -678,6 +679,21 @@ static VOID Gen3SetFifo(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG ClockKHz, _I
     IGFX_LOG_INFO("Display FIFO: DSPARB=%08X FW_BLC=%08X, was %08X", Split, Levels, Before);
 }
 
+// Does the pipe already run with this mode? Where the picture lies does not matter.
+static BOOLEAN Gen3HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* t)
+{
+    const INTEL_DISPLAY_TIMING* m = &Dev->Mode;
+    return Dev->ModeSet && Dev->Powered &&
+           m->PixelClockKHz == t->PixelClockKHz &&
+           m->HActive == t->HActive && m->HSyncStart == t->HSyncStart && m->HSyncEnd == t->HSyncEnd && m->HTotal == t->HTotal &&
+           m->VActive == t->VActive && m->VSyncStart == t->VSyncStart && m->VSyncEnd == t->VSyncEnd && m->VTotal == t->VTotal &&
+           m->HSyncPositive == t->HSyncPositive && m->VSyncPositive == t->VSyncPositive &&
+           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel &&
+           (IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE) &&
+           (IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A)) & GEN3_DPLL_VCO_ENABLE) &&
+           IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASRC)) == (((t->HActive - 1) << 16) | (t->VActive - 1));
+}
+
 static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                             _In_    ULONG                       Pipe,
                             _In_    const INTEL_DISPLAY_TIMING* Timing)
@@ -693,6 +709,17 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     {
         IGFX_LOG_ERR("Gen3SetMode: Only Pipe A (0) is currently implemented (requested Pipe %lu)", Pipe);
         return STATUS_NOT_SUPPORTED;
+    }
+
+    // Windows commits the same mode again when it shows the UAC prompt or the logon screen, for
+    // example. Setting it anew would leave the monitor without a signal for a moment.
+    if (Gen3HasMode(Dev, Timing))
+    {
+        Gen3ShowPrimary(Dev, TRUE);
+        Gen3SetOutput(Dev, TRUE);
+        Gen3CursorAllow(Dev, TRUE);
+        IGFX_LOG_INFO("Gen3SetMode: %lux%lu is already set", Timing->HActive, Timing->VActive);
+        return STATUS_SUCCESS;
     }
 
     // A panel gets its own timing in every mode, and the fitter fills it.
@@ -724,6 +751,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                   Pll.N, Pll.M1, Pll.M2, Pll.P1, Pll.P2,
                   Timing->Pitch, Timing->FbOffset);
 
+    Dev->ModeSet = FALSE;
     Gen3CursorAllow(Dev, FALSE);
 
     // The BIOS may have lit either port from either pipe. Blank both ports first.
@@ -885,6 +913,8 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     if (Dev->SdvoPort) Gen3SdvoEnable(Dev);
     if (Dev->Panel) Gen3PanelPower(Dev, TRUE);
     Dev->OutputOn = TRUE;
+    Dev->Mode = *Timing;
+    Dev->ModeSet = TRUE;
     Gen3CursorAllow(Dev, TRUE);
     Gen3DumpState(Dev);
     return STATUS_SUCCESS;

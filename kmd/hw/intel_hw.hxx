@@ -236,6 +236,8 @@ typedef struct _INTEL_HW_DEVICE
     // Power. While Powered is FALSE the registers read as all ones.
     volatile BOOLEAN       Powered;
     BOOLEAN                OutputOn;        // Signal to the monitor
+    BOOLEAN                ModeSet;         // Mode is what the pipe runs with
+    INTEL_DISPLAY_TIMING   Mode;
     ULONG*                 SavedGtt;        // Stands in for the page table during sleep
     ULONG                  SavedPgtblCtl;
     ULONG                  SavedChipsetFlush[2];
