@@ -162,6 +162,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVI
         BDD_LOG_ERROR2("pfnAcquireFirstPathInfo failed with Status = 0x%I64x, hVidPnTopology = 0x%I64x", Status, hVidPnTopology);
         return Status;
     }
+    if (Status == STATUS_GRAPHICS_DATASET_IS_EMPTY) return STATUS_SUCCESS; // A success code, but there is no path
 
     // Loop through all available paths.
     while (Status != STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET)
