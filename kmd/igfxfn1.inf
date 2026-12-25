@@ -28,6 +28,8 @@ CatalogFile=igfxkmd.cat
 [IntelGfx.NTx86]
 %Second_915G%  = NoDriver_Inst, PCI\VEN_8086&DEV_2782
 %Second_915GM% = NoDriver_Inst, PCI\VEN_8086&DEV_2792
+%Second_945G%  = NoDriver_Inst, PCI\VEN_8086&DEV_2776
+%Second_945GM% = NoDriver_Inst, PCI\VEN_8086&DEV_27A6
 %Second_G33%   = NoDriver_Inst, PCI\VEN_8086&DEV_29C3
 %Second_Q35%   = NoDriver_Inst, PCI\VEN_8086&DEV_29B3
 %Second_Q33%   = NoDriver_Inst, PCI\VEN_8086&DEV_29D3
@@ -45,6 +47,8 @@ ProviderString   = "OpenIntelWDDM"
 ManufacturerName = "OpenIntelWDDM"
 Second_915G      = "Intel(R) GMA 900 (915G/GV) - second function, not used"
 Second_915GM     = "Intel(R) GMA 900 (915GM) - second function, not used"
+Second_945G      = "Intel(R) GMA 950 (945G) - second function, not used"
+Second_945GM     = "Intel(R) GMA 950 (945GM/GME) - second function, not used"
 Second_G33       = "Intel(R) GMA 3100 (G31/G33) - second function, not used"
 Second_Q35       = "Intel(R) GMA 3100 (Q35) - second function, not used"
 Second_Q33       = "Intel(R) GMA 3100 (Q33) - second function, not used"
