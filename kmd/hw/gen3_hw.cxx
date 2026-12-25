@@ -23,6 +23,7 @@ Environment:
 #include "gen3_regs.hxx"
 #include "gen3_blt.hxx"
 #include "gen3_sdvo.hxx"
+#include "gen3_panel.hxx"
 #include "gen3_timing.hxx"
 #include "gen3_cursor.hxx"
 #include "gen3_gamma.hxx"
@@ -265,7 +266,7 @@ VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     // Enable MI_USER_INTERRUPT in HWSTAM / IIR / IMR / IER.
     IntelWrite32(Dev, INTEL_REG_HWSTAM, 0xFFFFFFFFu);
     IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
-    const ULONG Sources = GEN3_IRQ_USER_INTERRUPT | GEN3_IRQ_PIPE_A_EVENT;
+    const ULONG Sources = GEN3_IRQ_USER_INTERRUPT | Gen3PipeEvent(Dev);
     IntelWrite32(Dev, INTEL_REG_IMR, ~Sources);
     IntelWrite32(Dev, INTEL_REG_IER, Sources);
     IntelPostingRead32(Dev, INTEL_REG_IER);
@@ -626,22 +627,22 @@ static VOID Gen3DumpState(_In_ INTEL_HW_DEVICE* Dev)
                   IntelRead32(Dev, INTEL_REG_VGACNTRL));
     IGFX_LOG_INFO("  ADPA       = 0x%08X   DPLL_A     = 0x%08X   FPA0 = 0x%08X",
                   IntelRead32(Dev, INTEL_REG_ADPA),
-                  IntelRead32(Dev, INTEL_REG_DPLL_A),
-                  IntelRead32(Dev, INTEL_REG_FPA0));
+                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A)),
+                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_FPA0)));
     IGFX_LOG_INFO("  PIPEACONF  = 0x%08X   PIPEASRC   = 0x%08X",
-                  IntelRead32(Dev, INTEL_REG_PIPEACONF),
-                  IntelRead32(Dev, INTEL_REG_PIPEASRC));
+                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)),
+                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASRC)));
     IGFX_LOG_INFO("  HTOTAL_A   = 0x%08X   VTOTAL_A   = 0x%08X",
-                  IntelRead32(Dev, INTEL_REG_HTOTAL_A),
-                  IntelRead32(Dev, INTEL_REG_VTOTAL_A));
+                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_HTOTAL_A)),
+                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_VTOTAL_A)));
     IGFX_LOG_INFO("  DSPACNTR   = 0x%08X   DSPASTRIDE = 0x%08X   DSPABASE = 0x%08X",
                   IntelRead32(Dev, INTEL_REG_DSPACNTR),
                   IntelRead32(Dev, INTEL_REG_DSPASTRIDE),
                   IntelRead32(Dev, INTEL_REG_DSPABASE));
     IGFX_LOG_INFO("  CURACNTR   = 0x%08X   CURABASE   = 0x%08X   CURAPOS  = 0x%08X",
-                  IntelRead32(Dev, INTEL_REG_CURACNTR),
-                  IntelRead32(Dev, INTEL_REG_CURABASE),
-                  IntelRead32(Dev, INTEL_REG_CURAPOS));
+                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURACNTR)),
+                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURABASE)),
+                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURAPOS)));
 }
 
 static VOID Gen3SetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(GEN3_GAMMA_ENTRIES) const ULONG* Entries)
@@ -650,9 +651,9 @@ static VOID Gen3SetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(GEN3_GAMMA_ENT
 
     if (Entries != Dev->Gamma) RtlCopyMemory(Dev->Gamma, Entries, sizeof(Dev->Gamma));
     // Without its clock the palette cannot be written. The next mode change does it.
-    if (Dev->MmioBase == NULL || !Dev->Powered || !(IntelRead32(Dev, INTEL_REG_PIPEACONF) & GEN3_PIPECONF_ENABLE)) return;
-    for (ULONG i = 0; i < GEN3_GAMMA_ENTRIES; ++i) IntelWrite32(Dev, INTEL_REG_PALETTE_A + i * 4, Dev->Gamma[i]);
-    IntelPostingRead32(Dev, INTEL_REG_PALETTE_A);
+    if (Dev->MmioBase == NULL || !Dev->Powered || !(IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE)) return;
+    for (ULONG i = 0; i < GEN3_GAMMA_ENTRIES; ++i) IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PALETTE_A) + i * 4, Dev->Gamma[i]);
+    IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PALETTE_A));
 }
 
 // How early the display asks for memory. The BIOS set this up for its own mode, and too late
@@ -694,11 +695,24 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
         return STATUS_NOT_SUPPORTED;
     }
 
+    // A panel gets its own timing in every mode, and the fitter fills it.
+    const INTEL_DISPLAY_TIMING* Link = Dev->Panel ? &Dev->PanelTiming : Timing;
+    GEN3_PIPE_TIMING Wire = Gen3PipeTiming(*Link);
+    GEN3_PANEL_FIT Fit = {};
+    if (Dev->Panel)
+    {
+        if (Timing->HActive > Link->HActive || Timing->VActive > Link->VActive) return STATUS_NOT_SUPPORTED;
+        Fit = Gen3FitPanel(Timing->HActive, Timing->VActive, &Wire);
+    }
+
     const BOOLEAN Pineview = Dev->ChipInfo->IsPineview;
-    GEN3_PLL Pll;
-    const ULONG Multiplier = Dev->SdvoPort ? Gen3SdvoMultiplier(Timing->PixelClockKHz) : 1;
-    const ULONG ClockKHz = Timing->PixelClockKHz * Multiplier;
-    if (!Gen3FindPll(Gen3PllLimits(Pineview, ClockKHz), ClockKHz, &Pll))
+    const BOOLEAN BiosClock = Dev->Panel && Dev->PanelDpll;
+    const ULONG Multiplier = Dev->SdvoPort ? Gen3SdvoMultiplier(Link->PixelClockKHz) : 1;
+    const ULONG ClockKHz = Link->PixelClockKHz * Multiplier;
+    GEN3_PLL Pll = {};
+    if (!BiosClock &&
+        !Gen3FindPll(Gen3PllLimits(Pineview, Dev->Panel, (Dev->PanelPort & GEN3_LVDS_CLOCK_B) != 0, ClockKHz),
+                     ClockKHz, &Pll))
     {
         IGFX_LOG_ERR("Gen3SetMode: Failed to find DPLL parameters for %lu kHz", ClockKHz);
         return STATUS_NOT_SUPPORTED;
@@ -706,7 +720,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     IGFX_LOG_INFO("Gen3SetMode: %lux%lu (clk=%lu kHz -> actual=%lu kHz, N=%lu M1=%lu M2=%lu P1=%lu P2=%lu, stride=%lu, off=0x%X)",
                   Timing->HActive, Timing->VActive,
-                  Timing->PixelClockKHz, Pll.DotKHz,
+                  Link->PixelClockKHz, BiosClock ? Link->PixelClockKHz : Pll.DotKHz,
                   Pll.N, Pll.M1, Pll.M2, Pll.P1, Pll.P2,
                   Timing->Pitch, Timing->FbOffset);
 
@@ -714,6 +728,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     // The BIOS may have lit either port from either pipe. Blank both ports first.
     Gen3SdvoDisable(Dev);
+    Gen3PanelDark(Dev);
     ULONG Adpa = IntelRead32(Dev, INTEL_REG_ADPA);
     if (Adpa & GEN3_ADPA_DAC_ENABLE)
     {
@@ -731,17 +746,17 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
         Gen3SleepMs(20);
     }
 
-    // 2. Disable Pipe A before reprogramming DPLL and timings
-    ULONG PipeConf = IntelRead32(Dev, INTEL_REG_PIPEACONF);
+    // 2. Disable the pipe before reprogramming DPLL and timings
+    ULONG PipeConf = IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF));
     if (PipeConf & GEN3_PIPECONF_ENABLE)
     {
-        IntelWrite32(Dev, INTEL_REG_PIPEACONF, PipeConf & ~GEN3_PIPECONF_ENABLE);
-        IntelPostingRead32(Dev, INTEL_REG_PIPEACONF);
+        IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF), PipeConf & ~GEN3_PIPECONF_ENABLE);
+        IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF));
         Gen3ReleaseRing(Dev);
         Gen3SleepMs(20);
     }
 
-    // This driver scans out through pipe A only. Stop a pipe B left on by the BIOS.
+    // This driver uses plane A and one pipe. Stop whatever else the BIOS left on.
     ULONG DspBCntr = IntelRead32(Dev, INTEL_REG_DSPBCNTR);
     if (DspBCntr & GEN3_DISPPLANE_ENABLE)
     {
@@ -763,71 +778,78 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, INTEL_REG_VGACNTRL, VgaCntrl | GEN3_VGA_DISP_DISABLE);
     IntelPostingRead32(Dev, INTEL_REG_VGACNTRL);
 
-    ULONG PipeBConf = IntelRead32(Dev, INTEL_REG_PIPEBCONF);
-    if (PipeBConf & GEN3_PIPECONF_ENABLE)
+    const ULONG OtherConf = Dev->PipeB ? INTEL_REG_PIPEACONF : INTEL_REG_PIPEBCONF;
+    const ULONG OtherDpll = Dev->PipeB ? INTEL_REG_DPLL_A : INTEL_REG_DPLL_B;
+    const ULONG OtherValue = IntelRead32(Dev, OtherConf);
+    if (OtherValue & GEN3_PIPECONF_ENABLE)
     {
-        IntelWrite32(Dev, INTEL_REG_PIPEBCONF, PipeBConf & ~GEN3_PIPECONF_ENABLE);
-        IntelPostingRead32(Dev, INTEL_REG_PIPEBCONF);
+        IntelWrite32(Dev, OtherConf, OtherValue & ~GEN3_PIPECONF_ENABLE);
+        IntelPostingRead32(Dev, OtherConf);
         Gen3SleepMs(20);
-        IntelWrite32(Dev, INTEL_REG_DPLL_B, IntelRead32(Dev, INTEL_REG_DPLL_B) & ~GEN3_DPLL_VCO_ENABLE);
-        IntelPostingRead32(Dev, INTEL_REG_DPLL_B);
+        IntelWrite32(Dev, OtherDpll, IntelRead32(Dev, OtherDpll) & ~GEN3_DPLL_VCO_ENABLE);
+        IntelPostingRead32(Dev, OtherDpll);
     }
 
-    // 4. Program FPA0 / FPA1 divisors
-    const ULONG FpVal = Gen3PllDivisors(Pineview, Pll);
-    IntelWrite32(Dev, INTEL_REG_FPA0, FpVal);
-    IntelWrite32(Dev, INTEL_REG_FPA1, FpVal);
+    // 4. Program the FP0 / FP1 divisors
+    const ULONG FpVal = BiosClock ? Dev->PanelDivisors : Gen3PllDivisors(Pineview, Pll);
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_FPA0), FpVal);
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_FPA1), FpVal);
 
-    // 5. Program DPLL_A and wait 150 us for PLL warmup
+    // 5. Program the DPLL and wait 150 us for PLL warmup
     ULONG P1Shift = Dev->ChipInfo->IsPineview ? GEN3_DPLL_P1_DIV_SHIFT_PNV : GEN3_DPLL_P1_DIV_SHIFT;
     ULONG DpllVal = GEN3_DPLL_VCO_ENABLE
                   | GEN3_DPLL_VGA_MODE_DIS
-                  | GEN3_DPLL_MODE_DAC_SERIAL
-                  | ((Pll.P2 == 5) ? GEN3_DPLL_P2_DAC_DIV_5 : GEN3_DPLL_P2_DAC_DIV_10)
-                  | ((1u << (Pll.P1 - 1)) << P1Shift)
                   | GEN3_DPLL_REF_SEL_DREFCLK;
+    if (BiosClock) DpllVal |= Dev->PanelDpll;
+    else DpllVal |= (Dev->Panel ? GEN3_DPLL_MODE_LVDS : GEN3_DPLL_MODE_DAC_SERIAL)
+                  | ((Pll.P2 == 5 || Pll.P2 == 7) ? GEN3_DPLL_P2_FAST : 0)
+                  | ((1u << (Pll.P1 - 1)) << P1Shift);
     if (Dev->SdvoPort)
     {
         DpllVal |= GEN3_DPLL_SDVO_HIGH_SPEED;
         if (Dev->ChipInfo->HasDpllMultiplier) DpllVal |= (Multiplier - 1) << GEN3_DPLL_SDVO_MULTIPLIER_SHIFT;
     }
 
-    IntelWrite32(Dev, INTEL_REG_DPLL_A, DpllVal & ~GEN3_DPLL_VCO_ENABLE);
-    IntelPostingRead32(Dev, INTEL_REG_DPLL_A);
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A), DpllVal & ~GEN3_DPLL_VCO_ENABLE);
+    IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A));
     KeStallExecutionProcessor(150);
+
+    // The PLL works differently for a panel, so its port has to be on first.
+    if (Dev->Panel) Gen3PanelPort(Dev, Fit.Border);
 
     // The pixel multiplier only latches while the PLL runs, so write the value
     // again. Otherwise the previous mode's multiplier stays and the refresh rate is wrong.
     for (ULONG Pass = 0; Pass < 2; ++Pass)
     {
-        IntelWrite32(Dev, INTEL_REG_DPLL_A, DpllVal);
-        IntelPostingRead32(Dev, INTEL_REG_DPLL_A);
+        IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A), DpllVal);
+        IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A));
         KeStallExecutionProcessor(150);
     }
 
-    // 6. Program Pipe A horizontal & vertical timings
-    IntelWrite32(Dev, INTEL_REG_HTOTAL_A, ((Timing->HTotal - 1) << 16) | (Timing->HActive - 1));
-    IntelWrite32(Dev, INTEL_REG_HBLANK_A, ((Timing->HTotal - 1) << 16) | (Timing->HActive - 1));
-    IntelWrite32(Dev, INTEL_REG_HSYNC_A,  ((Timing->HSyncEnd - 1) << 16) | (Timing->HSyncStart - 1));
-    IntelWrite32(Dev, INTEL_REG_VTOTAL_A, ((Timing->VTotal - 1) << 16) | (Timing->VActive - 1));
-    IntelWrite32(Dev, INTEL_REG_VBLANK_A, ((Timing->VTotal - 1) << 16) | (Timing->VActive - 1));
-    IntelWrite32(Dev, INTEL_REG_VSYNC_A,  ((Timing->VSyncEnd - 1) << 16) | (Timing->VSyncStart - 1));
-    IntelWrite32(Dev, INTEL_REG_PIPEASRC, ((Timing->HActive - 1) << 16) | (Timing->VActive - 1));
+    // 6. Program the horizontal & vertical timings of the pipe
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_HTOTAL_A), ((Wire.HTotal - 1) << 16) | (Wire.HActive - 1));
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_HBLANK_A), ((Wire.HBlankEnd - 1) << 16) | (Wire.HBlankStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_HSYNC_A),  ((Wire.HSyncEnd - 1) << 16) | (Wire.HSyncStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_VTOTAL_A), ((Wire.VTotal - 1) << 16) | (Wire.VActive - 1));
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_VBLANK_A), ((Wire.VBlankEnd - 1) << 16) | (Wire.VBlankStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_VSYNC_A),  ((Wire.VSyncEnd - 1) << 16) | (Wire.VSyncStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASRC), ((Timing->HActive - 1) << 16) | (Timing->VActive - 1));
 
     // The encoder needs its timings before the link starts.
     if (Dev->SdvoPort) Gen3SdvoProgram(Dev, Timing, Multiplier);
+    if (Dev->Panel) Gen3PanelFit(Dev, &Fit);
+    Gen3SetFifo(Dev, Link->PixelClockKHz, Timing->BitsPerPixel / 8);
 
-    Gen3SetFifo(Dev, Timing->PixelClockKHz, Timing->BitsPerPixel / 8);
-
-    // 7. Enable Pipe A
-    const BOOLEAN DoubleWide = Timing->PixelClockKHz > Dev->CoreClockKHz * 9 / 10;
-    IntelWrite32(Dev, INTEL_REG_PIPEACONF, GEN3_PIPECONF_ENABLE | (DoubleWide ? GEN3_PIPECONF_DOUBLE_WIDE : 0));
-    IntelPostingRead32(Dev, INTEL_REG_PIPEACONF);
+    // 7. Enable the pipe. Pipe B cannot send pixels in pairs.
+    const BOOLEAN DoubleWide = !Dev->PipeB && Link->PixelClockKHz > Dev->CoreClockKHz * 9 / 10;
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF),
+                 GEN3_PIPECONF_ENABLE | (DoubleWide ? GEN3_PIPECONF_DOUBLE_WIDE : 0));
+    IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF));
     Gen3SleepMs(5);
     Gen3SetGamma(Dev, Dev->Gamma);
 
-    // 8. Program the analog port on Pipe A with mode sync polarities. Off for DVI.
-    ULONG AdpaVal = (Dev->SdvoPort ? 0 : GEN3_ADPA_DAC_ENABLE) | GEN3_ADPA_PIPE_SELECT_A;
+    // 8. Program the analog port on Pipe A with mode sync polarities. Off for DVI and a panel.
+    ULONG AdpaVal = (Dev->SdvoPort || Dev->Panel ? 0 : GEN3_ADPA_DAC_ENABLE) | GEN3_ADPA_PIPE_SELECT_A;
     if (Timing->HSyncPositive)
     {
         AdpaVal |= GEN3_ADPA_HSYNC_ACTIVE_HIGH;
@@ -844,14 +866,16 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, INTEL_REG_DSPASIZE, ((Timing->VActive - 1) << 16) | (Timing->HActive - 1));
     IntelWrite32(Dev, INTEL_REG_DSPAPOS, 0);
     IntelWrite32(Dev, INTEL_REG_DSPACNTR,
-                 GEN3_DISPPLANE_ENABLE | GEN3_DISPPLANE_GAMMA_ENABLE | GEN3_DISPPLANE_SEL_PIPE_A |
+                 GEN3_DISPPLANE_ENABLE | GEN3_DISPPLANE_GAMMA_ENABLE |
+                     (Dev->PipeB ? GEN3_DISPPLANE_SEL_PIPE_B : GEN3_DISPPLANE_SEL_PIPE_A) |
                      (Timing->BitsPerPixel == 16 ? GEN3_DISPPLANE_BGRX565 : GEN3_DISPPLANE_BGRX888));
     LARGE_INTEGER Frequency;
     KeQueryPerformanceCounter(&Frequency);
     Dev->HActive = Timing->HActive;
     Dev->VActive = Timing->VActive;
-    Dev->VBlankTicks = Frequency.QuadPart * (Timing->VTotal - Timing->VActive) * Timing->HTotal /
-                       ((LONGLONG)Timing->PixelClockKHz * 1000);
+    Dev->ScanLines = Wire.VBlankStart;
+    Dev->VBlankTicks = Frequency.QuadPart * (Wire.VBlankEnd - Wire.VBlankStart) * Wire.HTotal /
+                       ((LONGLONG)Link->PixelClockKHz * 1000);
     Dev->ScanPitch = Timing->Pitch;
     Dev->ScanBits = Timing->BitsPerPixel;
     Gen3ResetFlip(Dev, Timing->FbOffset);
@@ -859,6 +883,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     Dev->ShadowFailed = FALSE;
 
     if (Dev->SdvoPort) Gen3SdvoEnable(Dev);
+    if (Dev->Panel) Gen3PanelPower(Dev, TRUE);
     Dev->OutputOn = TRUE;
     Gen3CursorAllow(Dev, TRUE);
     Gen3DumpState(Dev);
@@ -981,23 +1006,23 @@ static VOID Gen3WatchFlips(_Inout_ INTEL_HW_DEVICE* Dev)
     // Nobody followed the flips until now. The last one is on the screen.
     Dev->Flip.Shown = Dev->Flip.Primary;
     Dev->Flip.Late = FALSE;
-    IntelWrite32(Dev, INTEL_REG_PIPEASTAT, GEN3_PIPESTAT_VBLANK_ENABLE | GEN3_PIPESTAT_VBLANK_STATUS);
-    IntelPostingRead32(Dev, INTEL_REG_PIPEASTAT);
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASTAT), GEN3_PIPESTAT_VBLANK_ENABLE | GEN3_PIPESTAT_VBLANK_STATUS);
+    IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASTAT));
 }
 
 // With FlipLock held
 static VOID Gen3ShowPicture(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const GEN3_PICTURE& Picture)
 {
-    const ULONG Before = IntelRead32(Dev, INTEL_REG_PIPEADSL) & GEN3_PIPEDSL_LINE_MASK;
+    const ULONG Before = IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK;
     const ULONG Pitch = Gen3FlipPitch(Dev->Flip, Picture);
     if (Pitch) IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Pitch);
     IntelWrite32(Dev, INTEL_REG_DSPABASE, Picture.Offset);
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
     // Has this frame's switch already happened, with its interrupt still to come?
     // Then that interrupt must not report the new address.
-    const ULONG After = IntelRead32(Dev, INTEL_REG_PIPEADSL) & GEN3_PIPEDSL_LINE_MASK;
-    BOOLEAN Late = (IntelRead32(Dev, INTEL_REG_PIPEASTAT) & GEN3_PIPESTAT_VBLANK_STATUS) != 0;
-    if (!Late && (After + 1 >= Dev->VActive || After < Before))
+    const ULONG After = IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK;
+    BOOLEAN Late = (IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASTAT)) & GEN3_PIPESTAT_VBLANK_STATUS) != 0;
+    if (!Late && (After + 1 >= Dev->ScanLines || After < Before))
         Late = KeQueryPerformanceCounter(NULL).QuadPart - Dev->VSyncTime > Dev->VBlankTicks;
     if (!Gen3VBlankWanted(Dev)) Late = FALSE;
     if (Late) Dev->LateFlips++;
@@ -1052,7 +1077,7 @@ static BOOLEAN Gen3ShadowBusy(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     const KIRQL OldIrql = Gen3LockFlip(Dev);
     const BOOLEAN Busy = Dev->HwsCpuBase[GEN3_HWS_COPY_INDEX] != Dev->CopySequence ||
-        ((IntelRead32(Dev, INTEL_REG_PIPEACONF) & GEN3_PIPECONF_ENABLE) &&
+        ((IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE) &&
          (Gen3OnDisplay(Dev->Flip, Dev->ShadowArea) || Gen3OnDisplay(Dev->Flip, Dev->ShadowArea + Dev->ShadowSize)));
     Gen3UnlockFlip(Dev, OldIrql);
     return Busy;
@@ -1166,8 +1191,11 @@ static ULONG Gen3GetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
         return 0;
     }
 
-    ULONG Reg = (Pipe == 0) ? INTEL_REG_PIPEADSL : INTEL_REG_PIPEBDSL;
-    return IntelRead32(Dev, Reg) & GEN3_PIPEDSL_LINE_MASK;
+    UNREFERENCED_PARAMETER(Pipe); // There is only the one in use
+    const ULONG Line = IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK;
+    // A panel has more lines than a picture that is scaled up to it.
+    if (Dev->ScanLines == Dev->VActive || !Dev->ScanLines) return Line;
+    return Line >= Dev->ScanLines ? Dev->VActive + Line - Dev->ScanLines : Line * Dev->VActive / Dev->ScanLines;
 }
 
 static __inline VOID Gen3RingEmit(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Dword)
@@ -1249,7 +1277,7 @@ static BOOLEAN Gen3MustHold(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_B
         // Nobody else draws into the private surfaces.
         if (Visible[i] < Base || Visible[i] - Base >= Dev->VidMmApertureSize) continue;
         if (IntelBltWrites(*Blt, Visible[i] - Base) &&
-            (IntelRead32(Dev, INTEL_REG_PIPEACONF) & GEN3_PIPECONF_ENABLE) && Gen3FlipMustHold(f, Visible[i]))
+            (IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE) && Gen3FlipMustHold(f, Visible[i]))
             return TRUE;
     }
     return FALSE;
@@ -1458,9 +1486,9 @@ VOID Gen3EnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable)
     if (Dev->Powered && !Dev->Flip.Watch)
     {
         // Also clears any status latched while the source was off.
-        IntelWrite32(Dev, INTEL_REG_PIPEASTAT,
+        IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASTAT),
                      (Enable ? GEN3_PIPESTAT_VBLANK_ENABLE : 0) | GEN3_PIPESTAT_VBLANK_STATUS);
-        IntelPostingRead32(Dev, INTEL_REG_PIPEASTAT);
+        IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASTAT));
     }
     Gen3UnlockFlip(Dev, OldIrql);
 }
@@ -1478,18 +1506,18 @@ static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
     }
 
     ULONG Iir = IntelRead32(Dev, INTEL_REG_IIR);
-    Iir &= GEN3_IRQ_USER_INTERRUPT | GEN3_IRQ_PIPE_A_EVENT;
+    Iir &= GEN3_IRQ_USER_INTERRUPT | Gen3PipeEvent(Dev);
     if (Iir == 0)
     {
         return FALSE;
     }
 
     // PIPESTAT feeds IIR, so clear it first or the event is latched again.
-    if (Iir & GEN3_IRQ_PIPE_A_EVENT)
+    if (Iir & Gen3PipeEvent(Dev))
     {
         GEN3_FLIP_ACTION Action = GEN3_FLIP_NOTHING;
         KeAcquireSpinLockAtDpcLevel(&Dev->FlipLock);
-        const ULONG Stat = IntelRead32(Dev, INTEL_REG_PIPEASTAT) & GEN3_PIPESTAT_STATUS_MASK;
+        const ULONG Stat = IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASTAT)) & GEN3_PIPESTAT_STATUS_MASK;
         const BOOLEAN VBlank = (Stat & GEN3_PIPESTAT_VBLANK_STATUS) && Gen3VBlankWanted(Dev);
         if (VBlank)
         {
@@ -1498,9 +1526,9 @@ static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
             Action = Gen3FlipVBlank(Dev->Flip, Gen3GpuWaits(Dev) != FALSE);
             if (Gen3FlipCanRelease(Dev->Flip)) Gen3StartRing(Dev);
         }
-        IntelWrite32(Dev, INTEL_REG_PIPEASTAT,
+        IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASTAT),
                      (Gen3VBlankWanted(Dev) ? GEN3_PIPESTAT_VBLANK_ENABLE : 0) | Stat);
-        IntelPostingRead32(Dev, INTEL_REG_PIPEASTAT);
+        IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASTAT));
         if (Action == GEN3_FLIP_SHOW)
         {
             Gen3ShowPicture(Dev, Dev->Flip.Front);

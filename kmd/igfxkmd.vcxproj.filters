@@ -27,6 +27,7 @@
     <ClCompile Include="hw\gen3_sdvo.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
     <ClCompile Include="hw\gen3_cursor.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
     <ClCompile Include="hw\gen3_power.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
+    <ClCompile Include="hw\gen3_panel.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="core\bdd.hxx"><Filter>Core</Filter></ClInclude>
@@ -41,11 +42,12 @@
     <ClInclude Include="hw\intel_regs_common.hxx"><Filter>Hardware</Filter></ClInclude>
     <ClInclude Include="hw\gen3_hw.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_regs.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
-    <ClInclude Include="hw\gen3_timing.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_sdvo.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_cursor.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_gamma.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_power.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
+    <ClInclude Include="hw\gen3_panel.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
+    <ClInclude Include="hw\gen3_timing.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_flip.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="..\common\igfx_shared.h"><Filter>Core</Filter></ClInclude>
   </ItemGroup>

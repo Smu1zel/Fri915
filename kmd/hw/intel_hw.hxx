@@ -52,6 +52,7 @@ typedef struct _INTEL_CHIP_INFO
     BOOLEAN          HasSeparateGttBar; // GTT exposed through BAR 3 (all Gen 3)
     BOOLEAN          NeedsGfxHws;       // HWS_PGA holds a GTT offset (G33 family / Pineview)
     BOOLEAN          HasDpllMultiplier; // SDVO pixel multiplier lives in the DPLL (945 and later)
+    BOOLEAN          HasPanelPort;      // LVDS for a laptop panel (mobile chips and all Pineview)
     const CHAR*      Name;
 } INTEL_CHIP_INFO;
 
@@ -181,6 +182,15 @@ typedef struct _INTEL_HW_DEVICE
     USHORT                 SdvoOutput;
     UCHAR                  SdvoSlave;
     UCHAR                  SdvoDdcBus;
+    // Laptop panel. On Gen 3 it needs pipe B, everything else runs on pipe A. Plane A feeds both.
+    BOOLEAN                PipeB;
+    BOOLEAN                Panel;           // Drives the internal panel
+    BOOLEAN                PanelDither;
+    INTEL_DISPLAY_TIMING   PanelTiming;     // The only one it takes
+    ULONG                  PanelDpll;       // As set by the BIOS, zero if the panel was dark
+    ULONG                  PanelDivisors;
+    ULONG                  PanelPort;       // LVDS register without the border bit
+    ULONG                  Backlight;       // BLC_PWM_CTL while the panel is on
     USHORT                 Gcfgc;           // Clock settings in the configuration space
     ULONG                  CoreClockKHz;    // Of the display engine
     // Flip tracking, see gen3_flip.hxx. Work that must wait stays in the ring, with all
@@ -191,8 +201,9 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  RingReady;       // Tail to write when held work may start
     ULONG                  RingHolds;
     ULONG                  WouldWaitStart;  // Where the work behind Flip.WouldWait begins in the ring
-    ULONG                  HActive;
+    ULONG                  HActive;         // Of the picture. The pointer moves in it.
     ULONG                  VActive;
+    ULONG                  ScanLines;       // That the pipe sends before vertical blank
     ULONG                  ScanPitch;       // Of the mode
     ULONG                  ScanBits;
     // Private surfaces that fast fullscreen programs are shown from
@@ -313,7 +324,9 @@ VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN
 VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
 
 // Fill the mode list. The first detailed timing of a validated EDID becomes the preferred mode.
-VOID IntelHwSetupModes(_In_reads_opt_(128) const UCHAR* Edid);
+// A laptop panel has one timing. Smaller modes are scaled up to it.
+VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_opt_(128) const UCHAR* Edid);
+BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_TIMING* Timing);
 
 ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev);
 

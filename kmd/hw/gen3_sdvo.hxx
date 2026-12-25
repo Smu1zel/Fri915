@@ -1,6 +1,6 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 //
-// Display output selection for Gen 3: analog VGA, or DVI through an SDVO encoder.
+// Display output selection for Gen 3: internal panel, analog VGA, or DVI through an SDVO encoder.
 #ifndef _GEN3_SDVO_HXX_
 #define _GEN3_SDVO_HXX_
 
@@ -10,6 +10,8 @@
 VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev);
 
 NTSTATUS Gen3ReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
+// Of the internal panel, with the right checksum
+NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
 
 // SDVO needs a 100-200 MHz link clock, so slow modes repeat each pixel 2 or 4 times.
 ULONG Gen3SdvoMultiplier(_In_ ULONG PixelClockKHz);

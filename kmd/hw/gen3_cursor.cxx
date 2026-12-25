@@ -8,7 +8,7 @@ Module Name:
 
 Abstract:
 
-    Hardware mouse pointer of pipe A. Images are 64x64 with 32 bits per pixel,
+    Hardware mouse pointer of the pipe in use. Images are 64x64 with 32 bits per pixel,
     either blended or masked.
 
 Environment:
@@ -18,6 +18,7 @@ Environment:
 --*/
 
 #include "bdd.hxx"
+#include "gen3_hw.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_cursor.hxx"
 
@@ -97,16 +98,17 @@ static VOID Gen3CursorApply(_Inout_ INTEL_HW_DEVICE* Dev)
                          X + (LONG)Dev->CursorWidth > 0 && Y + (LONG)Dev->CursorHeight > 0;
     if (!Show && !Dev->CursorShown) return;
 
-    IntelWrite32(Dev, INTEL_REG_CURACNTR, Show ? Dev->CursorMode | GEN3_CURSOR_GAMMA_ENABLE : 0);
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURACNTR), Show ? Dev->CursorMode | GEN3_CURSOR_GAMMA_ENABLE |
+                                                               (Dev->PipeB ? GEN3_CURSOR_PIPE_B : 0) : 0);
     if (Show)
     {
         // Sign and magnitude, not two's complement
         const ULONG PosX = X < 0 ? GEN3_CURSOR_POS_SIGN | (ULONG)-X : (ULONG)X;
         const ULONG PosY = Y < 0 ? GEN3_CURSOR_POS_SIGN | (ULONG)-Y : (ULONG)Y;
-        IntelWrite32(Dev, INTEL_REG_CURAPOS, PosY << 16 | PosX);
+        IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURAPOS), PosY << 16 | PosX);
     }
-    IntelWrite32(Dev, INTEL_REG_CURABASE, Show ? Dev->CursorHwAddress + Dev->CursorSlot * CURSOR_BYTES : 0);
-    IntelPostingRead32(Dev, INTEL_REG_CURABASE);
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURABASE), Show ? Dev->CursorHwAddress + Dev->CursorSlot * CURSOR_BYTES : 0);
+    IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURABASE));
     Dev->CursorShown = Show;
 }
 

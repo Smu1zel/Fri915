@@ -23,6 +23,7 @@ Environment:
 #include "gen3_hw.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_sdvo.hxx"
+#include "gen3_panel.hxx"
 #include "gen3_cursor.hxx"
 #include "gen3_power.hxx"
 
@@ -30,7 +31,8 @@ Environment:
 
 // Set up by the BIOS and hardly touched by this driver. The upper half of a masked
 // register selects the bits that a write changes.
-static const struct { ULONG Reg; BOOLEAN Masked; BOOLEAN PineviewOnly; } g_BiosRegs[] =
+enum { ANY_CHIP, PINEVIEW_ONLY, PANEL_ONLY };
+static const struct { ULONG Reg; BOOLEAN Masked; UCHAR Chips; } g_BiosRegs[] =
 {
     { INTEL_REG_INSTPM,        TRUE  },
     { INTEL_REG_MI_ARB_STATE,  TRUE  },
@@ -42,9 +44,12 @@ static const struct { ULONG Reg; BOOLEAN Masked; BOOLEAN PineviewOnly; } g_BiosR
     { INTEL_REG_DSPCLK_GATE_D, FALSE },
     { INTEL_REG_RENCLK_GATE_D1, FALSE },
     { INTEL_REG_RENCLK_GATE_D2, FALSE },
-    { INTEL_REG_DSPFW1,        FALSE, TRUE },
-    { INTEL_REG_DSPFW2,        FALSE, TRUE },
-    { INTEL_REG_DSPFW3,        FALSE, TRUE },
+    { INTEL_REG_DSPFW1,        FALSE, PINEVIEW_ONLY },
+    { INTEL_REG_DSPFW2,        FALSE, PINEVIEW_ONLY },
+    { INTEL_REG_DSPFW3,        FALSE, PINEVIEW_ONLY },
+    { INTEL_REG_PP_ON_DELAYS,  FALSE, PANEL_ONLY },
+    { INTEL_REG_PP_OFF_DELAYS, FALSE, PANEL_ONLY },
+    { INTEL_REG_PP_DIVISOR,    FALSE, PANEL_ONLY },
 };
 // Scratch registers that the video BIOS keeps its own state in
 static const struct { ULONG Reg; ULONG Count; } g_BiosScratch[] =
@@ -96,7 +101,8 @@ VOID Gen3PowerCleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 
 static BOOLEAN ChipHasReg(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG i)
 {
-    return !g_BiosRegs[i].PineviewOnly || Dev->ChipInfo->IsPineview;
+    return g_BiosRegs[i].Chips == ANY_CHIP ||
+           (g_BiosRegs[i].Chips == PINEVIEW_ONLY ? Dev->ChipInfo->IsPineview : Dev->ChipInfo->HasPanelPort);
 }
 
 static VOID SaveBiosRegs(_Inout_ INTEL_HW_DEVICE* Dev)
@@ -118,6 +124,7 @@ static VOID SaveBiosRegs(_Inout_ INTEL_HW_DEVICE* Dev)
 static VOID RestoreBiosRegs(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     ULONG n = 0;
+    Gen3PanelUnlock(Dev); // Else the panel delays stay as they are
     for (ULONG i = 0; i < RTL_NUMBER_OF(g_BiosRegs); ++i, ++n)
     {
         if (!ChipHasReg(Dev, i)) continue;
@@ -146,16 +153,17 @@ static VOID DisplayOff(_Inout_ INTEL_HW_DEVICE* Dev)
         IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
         PowerSleepMs(20);
     }
-    Value = IntelRead32(Dev, INTEL_REG_PIPEACONF);
+    Value = IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF));
     if (Value & GEN3_PIPECONF_ENABLE)
     {
-        IntelWrite32(Dev, INTEL_REG_PIPEACONF, Value & ~GEN3_PIPECONF_ENABLE);
-        IntelPostingRead32(Dev, INTEL_REG_PIPEACONF);
+        IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF), Value & ~GEN3_PIPECONF_ENABLE);
+        IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF));
         Gen3ReleaseRing(Dev);
         PowerSleepMs(20);
     }
-    IntelWrite32(Dev, INTEL_REG_DPLL_A, IntelRead32(Dev, INTEL_REG_DPLL_A) & ~GEN3_DPLL_VCO_ENABLE);
-    IntelPostingRead32(Dev, INTEL_REG_DPLL_A);
+    if (Dev->Panel) Gen3PanelDark(Dev);
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A), IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A)) & ~GEN3_DPLL_VCO_ENABLE);
+    IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A));
 }
 
 static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
@@ -196,8 +204,8 @@ static VOID PowerUp(_Inout_ INTEL_HW_DEVICE* Dev)
     const ULONG Entries = GttEntries(Dev);
     const ULONG Control = IntelRead32(Dev, INTEL_REG_PGTBL_CTL);
     IGFX_LOG_INFO("After sleep: PGTBL_CTL=%08X was %08X, DPLL_A=%08X PIPEA=%08X SDVOB=%08X VGACNTRL=%08X",
-                  Control, Dev->SavedPgtblCtl, IntelRead32(Dev, INTEL_REG_DPLL_A),
-                  IntelRead32(Dev, INTEL_REG_PIPEACONF), IntelRead32(Dev, INTEL_REG_SDVOB),
+                  Control, Dev->SavedPgtblCtl, IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A)),
+                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)), IntelRead32(Dev, INTEL_REG_SDVOB),
                   IntelRead32(Dev, INTEL_REG_VGACNTRL));
 
     IntelWrite32(Dev, INTEL_REG_IER, 0);
@@ -251,12 +259,13 @@ VOID Gen3SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
 
     if (!Dev->Powered || Dev->OutputOn == On) return;
     // Without a running pipe there is nothing to send. Setting a mode turns the output on.
-    if (On && !(IntelRead32(Dev, INTEL_REG_PIPEACONF) & GEN3_PIPECONF_ENABLE)) return;
+    if (On && !(IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE)) return;
     if (Dev->SdvoPort)
     {
         if (On) Gen3SdvoEnable(Dev);
         else Gen3SdvoDisable(Dev);
     }
+    else if (Dev->Panel) Gen3PanelPower(Dev, On);
     else
     {
         // Monitors go to standby when both sync signals stop.

@@ -1,9 +1,13 @@
-// Checks kmd/hw/gen3_timing.hxx on the build PC: the clock of every mode on every chip and the
-// FIFO levels.
+// Checks kmd/hw/gen3_timing.hxx on the build PC: the clock of every mode on every chip, panel
+// scaling and the FIFO levels.
 // cl /nologo /W4 /O2 /EHsc timing-test.cpp
 #include <windows.h>
 #include <math.h>
 #include <stdio.h>
+struct INTEL_DISPLAY_TIMING
+{
+    ULONG PixelClockKHz, HActive, HSyncStart, HSyncEnd, HTotal, VActive, VSyncStart, VSyncEnd, VTotal;
+};
 #include "../kmd/hw/gen3_timing.hxx"
 
 static int checks, failures;
@@ -14,12 +18,12 @@ static void Check(bool ok, const char* what, ULONG a, ULONG b, ULONG c)
 }
 
 // The chip's own view: decode the registers again, with formulas written down separately.
-static double Dot(bool pineview, ULONG dpll, ULONG fp)
+static double Dot(bool pineview, bool lvds, ULONG dpll, ULONG fp)
 {
     ULONG n = fp >> 16 & 0xff, m1 = fp >> 8 & 0x3f, m2 = fp & 0xff, p1 = 0;
     const ULONG bits = pineview ? dpll >> 15 & 0x1ff : dpll >> 16 & 0xff;
     for (ULONG i = 0; i < 9; ++i) if (bits & 1u << i) { p1 = i + 1; break; }
-    const ULONG p2 = dpll >> 24 & 1 ? 5 : 10;
+    const ULONG p2 = lvds ? (dpll >> 24 & 1 ? 7 : 14) : (dpll >> 24 & 1 ? 5 : 10);
     if (!p1) return 0;
     if (pineview)
     {
@@ -33,21 +37,56 @@ static double Dot(bool pineview, ULONG dpll, ULONG fp)
 int main()
 {
     for (int pineview = 0; pineview < 2; ++pineview)
-        for (ULONG khz = 25000; khz <= 210000; khz += 250)
-        {
-            const GEN3_PLL_LIMITS l = Gen3PllLimits((BOOLEAN)pineview, khz);
-            GEN3_PLL p;
-            if (!Gen3FindPll(l, khz, &p)) { Check(false, "no clock", pineview, khz, 0); continue; }
-            Check(p.VcoKHz >= l.VcoMin && p.VcoKHz <= l.VcoMax, "VCO", p.VcoKHz, pineview, khz);
-            Check(p.P1 * p.P2 >= l.PMin && p.P1 * p.P2 <= l.PMax && p.P1 >= 1 && p.P1 <= 8, "P", p.P1, p.P2, khz);
-            const ULONG fp = Gen3PllDivisors((BOOLEAN)pineview, p);
-            const ULONG dpll = 1u << (p.P1 - 1) << (pineview ? 15 : 16) | (p.P2 == 5 ? 1u << 24 : 0);
-            const double got = Dot(pineview != 0, dpll, fp);
-            Check(fabs(got - khz) <= khz * 0.0125, "clock off", khz, (ULONG)got, pineview);
-            if (pineview) Check((fp >> 16 & 0xff) >= 8 && !(fp >> 8 & 0xff), "Pineview divisors", fp, khz, 0);
-        }
+        for (int kind = 0; kind < 3; ++kind) // DAC or SDVO, panel, panel with two channels
+            for (ULONG khz = 25000; khz <= 210000; khz += 250)
+            {
+                if (kind == 1 && khz > 112000) continue;
+                if (kind == 2 && (khz < 80000 || pineview)) continue;
+                const GEN3_PLL_LIMITS l = Gen3PllLimits((BOOLEAN)pineview, kind != 0, kind == 2, khz);
+                GEN3_PLL p;
+                if (!Gen3FindPll(l, khz, &p)) { Check(false, "no clock", pineview, kind, khz); continue; }
+                Check(p.VcoKHz >= l.VcoMin && p.VcoKHz <= l.VcoMax, "VCO", p.VcoKHz, kind, khz);
+                Check(p.P1 * p.P2 >= l.PMin && p.P1 * p.P2 <= l.PMax && p.P1 >= 1 && p.P1 <= 8, "P", p.P1, p.P2, khz);
+                const ULONG fp = Gen3PllDivisors((BOOLEAN)pineview, p);
+                const ULONG dpll = 1u << (p.P1 - 1) << (pineview ? 15 : 16) | (p.P2 == 5 || p.P2 == 7 ? 1u << 24 : 0);
+                const double got = Dot(pineview != 0, kind != 0, dpll, fp);
+                Check(fabs(got - khz) <= khz * 0.0125, "clock off", khz, (ULONG)got, pineview * 10 + kind);
+                if (pineview) Check((fp >> 16 & 0xff) >= 8 && !(fp >> 8 & 0xff), "Pineview divisors", fp, khz, 0);
+                if (kind) Check(labs((long)Gen3PanelClock((BOOLEAN)pineview, dpll, fp, 96000) - (long)p.DotKHz) <= 1,
+                                "read back", khz, p.DotKHz, Gen3PanelClock((BOOLEAN)pineview, dpll, fp, 96000));
+            }
     GEN3_PLL none;
-    Check(!Gen3FindPll(Gen3PllLimits(FALSE, 1000), 1000, &none), "too slow a clock", 0, 0, 0);
+    Check(!Gen3FindPll(Gen3PllLimits(FALSE, FALSE, FALSE, 1000), 1000, &none), "too slow a clock", 0, 0, 0);
+    Check(Gen3PanelClock(TRUE, 0, 0, 96000) == 0 && Gen3PanelClock(FALSE, 0, 0, 96000) == 0, "empty registers", 0, 0, 0);
+
+    static const INTEL_DISPLAY_TIMING panels[] = {
+        { 45000, 1024, 1072, 1104, 1200, 600, 603, 609, 625 },  // Netbook
+        { 33300, 800, 840, 968, 1056, 480, 490, 492, 525 },
+        { 65000, 1024, 1048, 1184, 1344, 768, 771, 777, 806 },
+        { 71000, 1280, 1328, 1360, 1440, 800, 803, 809, 823 },
+        { 76000, 1366, 1414, 1446, 1610, 768, 771, 776, 788 },
+        { 162000, 1600, 1664, 1856, 2160, 1200, 1201, 1204, 1250 },
+    };
+    static const ULONG modes[][2] = { {640,480}, {800,600}, {1024,768}, {1280,720}, {1280,768}, {1280,800}, {1024,600}, {1600,1200} };
+    for (const auto& panel : panels)
+        for (const auto& m : modes)
+        {
+            if (m[0] > panel.HActive || m[1] > panel.VActive) continue;
+            GEN3_PIPE_TIMING t = Gen3PipeTiming(panel);
+            const GEN3_PANEL_FIT f = Gen3FitPanel(m[0], m[1], &t);
+            Check(t.HTotal == panel.HTotal && t.VTotal == panel.VTotal, "totals change", m[0], m[1], panel.HActive);
+            Check(t.HActive <= t.HBlankStart && t.HBlankStart <= t.HSyncStart && t.HSyncStart < t.HSyncEnd &&
+                  t.HSyncEnd <= t.HBlankEnd && t.HBlankEnd <= t.HTotal, "horizontal order", m[0], m[1], panel.HActive);
+            Check(t.VActive <= t.VBlankStart && t.VBlankStart <= t.VSyncStart && t.VSyncStart < t.VSyncEnd &&
+                  t.VSyncEnd <= t.VBlankEnd && t.VBlankEnd <= t.VTotal, "vertical order", m[0], m[1], panel.HActive);
+            const bool native = m[0] == panel.HActive && m[1] == panel.VActive;
+            Check(native ? !f.Control && !f.Border : f.Control || f.Border, "fitter", m[0], m[1], panel.HActive);
+            const double want = (double)m[0] / m[1], got = (double)t.HActive / t.VActive;
+            Check(fabs(got / want - 1) < 0.02, "shape of the picture", m[0], m[1], panel.HActive);
+            Check(t.HActive == panel.HActive || t.VActive == panel.VActive, "fills one direction", m[0], m[1], panel.HActive);
+            Check((f.Ratios >> 20) < 4096 && !(f.Ratios & 0xf000f) && (f.Ratios >> 20) == (f.Ratios >> 4 & 0xfff),
+                  "ratios", f.Ratios, m[0], m[1]);
+        }
 
     for (ULONG split = 0; split <= 127; ++split)
         for (ULONG khz = 25000; khz <= 210000; khz += 5000)

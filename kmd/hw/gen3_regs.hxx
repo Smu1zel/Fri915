@@ -49,6 +49,7 @@ Environment:
 // Gen 3 Interrupt Bits (IER / IIR / IMR / ISR)
 #define GEN3_IRQ_USER_INTERRUPT         (1u << 1)
 #define GEN3_IRQ_PIPE_A_EVENT           (1u << 6)
+#define GEN3_IRQ_PIPE_B_EVENT           (1u << 4)
 
 // INSTPM and MI_ARB_STATE: the high half selects the bits that a write changes
 #define GEN3_INSTPM_SELF_REFRESH        (1u << 12)  // 915GM only
@@ -102,12 +103,15 @@ Environment:
 #define GEN3_DPLL_SDVO_HIGH_SPEED       (1u << 30)
 #define GEN3_DPLL_SDVO_MULTIPLIER_SHIFT 4       // 945 and later. 915 uses the port register.
 #define GEN3_DPLL_MODE_LVDS             (2u << 26)
-#define GEN3_DPLL_P2_DAC_DIV_10         (0u << 24)
-#define GEN3_DPLL_P2_DAC_DIV_5          (1u << 24)
+#define GEN3_DPLL_MODE_MASK             (3u << 26)
+#define GEN3_DPLL_P2_FAST               (1u << 24)  // 5 instead of 10, for a panel 7 instead of 14
 #define GEN3_DPLL_P1_DIV_MASK           (0xFFu << 16)
 #define GEN3_DPLL_P1_DIV_SHIFT          16
 #define GEN3_DPLL_P1_DIV_SHIFT_PNV      15
 #define GEN3_DPLL_REF_SEL_DREFCLK       (0u << 13)
+#define GEN3_DPLL_REF_SEL_MASK          (3u << 13)
+#define GEN3_DPLL_REF_SEL_SSC           (3u << 13)
+#define GEN3_DPLL_RATE_FPA1             (1u << 8)
 
 // PIPEACONF / PIPEBCONF bits
 #define GEN3_PIPECONF_ENABLE            (1u << 31)
@@ -126,6 +130,7 @@ Environment:
 #define GEN3_CURSOR_MODE_MASKED         0x07u
 #define GEN3_CURSOR_MODE_ARGB           0x27u
 #define GEN3_CURSOR_GAMMA_ENABLE        (1u << 26)
+#define GEN3_CURSOR_PIPE_B              (1u << 28)
 #define GEN3_CURSOR_POS_SIGN            0x8000u
 #define GEN3_CURSOR_OPAQUE              0xFF000000u
 #define GEN3_CURSOR_INVERT              0x80000000u
@@ -147,6 +152,25 @@ Environment:
 #define GEN3_SDVO_BORDER_ENABLE         (1u << 7)
 #define GEN3_SDVOB_PRESERVE             ((1u << 26) | (1u << 17) | (1u << 16) | (1u << 14))
 #define GEN3_SDVOC_PRESERVE             ((1u << 26) | (1u << 17))
+
+// LVDS port. Before Gen 4 only pipe B can drive it.
+#define GEN3_LVDS_ENABLE                (1u << 31)
+#define GEN3_LVDS_PIPE_B                (1u << 30)
+#define GEN3_LVDS_VSYNC_NEGATIVE        (1u << 21)
+#define GEN3_LVDS_HSYNC_NEGATIVE        (1u << 20)
+#define GEN3_LVDS_BORDER                (1u << 15)
+#define GEN3_LVDS_CHANNEL_A             (3u << 8)
+#define GEN3_LVDS_24_BITS               (3u << 6)
+#define GEN3_LVDS_CHANNEL_B             (15u << 2)  // Clock and data of the second channel
+#define GEN3_LVDS_CLOCK_B               (3u << 4)
+
+// Panel power. Without the key the display registers of a lit panel cannot be written.
+#define GEN3_PP_KEY                     0xABCD0000u
+#define GEN3_PP_ON                      (1u << 0)
+#define GEN3_PP_RESET                   (1u << 1)
+#define GEN3_PP_STATUS_ON               (1u << 31)
+#define GEN3_PP_STATUS_BUSY             (3u << 28)
+#define GEN3_PFIT_DITHER                (1u << 3)   // From 8 to 6 bits per color
 
 // VGACNTRL bits
 #define GEN3_VGA_DISP_DISABLE           (1u << 31)

@@ -114,6 +114,7 @@
     <ClCompile Include="hw\gen3_sdvo.cxx" />
     <ClCompile Include="hw\gen3_cursor.cxx" />
     <ClCompile Include="hw\gen3_power.cxx" />
+    <ClCompile Include="hw\gen3_panel.cxx" />
     <ResourceCompile Include="igfxkmd.rc" />
   </ItemGroup>
   <ItemGroup>
@@ -129,11 +130,14 @@
     <ClInclude Include="hw\intel_regs_common.hxx" />
     <ClInclude Include="hw\gen3_hw.hxx" />
     <ClInclude Include="hw\gen3_regs.hxx" />
-    <ClInclude Include="hw\gen3_timing.hxx" />
     <ClInclude Include="hw\gen3_sdvo.hxx" />
     <ClInclude Include="hw\gen3_cursor.hxx" />
     <ClInclude Include="hw\gen3_gamma.hxx" />
     <ClInclude Include="hw\gen3_power.hxx" />
+    <ClInclude Include="hw\gen3_panel.hxx" />
+    <ClInclude Include="hw\gen3_timing.hxx" />
+    <ClInclude Include="hw\gen3_flip.hxx" />
+    <ClInclude Include="..\common\igfx_shared.h" />
   </ItemGroup>
   <ItemGroup>
     <Inf Include="igfxkmd.inf" />

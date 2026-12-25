@@ -1,9 +1,10 @@
-// MS-PL. Display clocks and FIFO levels of Gen 3. No hardware access and no floating point, so
-// tests/timing-test.cpp can check every chip on the build PC.
+// MS-PL. Display clocks, laptop panel scaling and FIFO levels of Gen 3. No hardware access
+// and no floating point, so tests/timing-test.cpp can check every chip on the build PC.
 // The limits and formulas are those of Linux 2.6.39.
 #pragma once
 
 #define GEN3_REFCLK_KHZ 96000u
+#define GEN3_SSC_REFCLK_KHZ 100000u // Spread spectrum input that many panels use
 
 struct GEN3_PLL
 {
@@ -25,7 +26,7 @@ inline ULONG Gen3PllVco(BOOLEAN Pineview, ULONG RefKHz, ULONG N, ULONG M1, ULONG
     return Divisor ? RefKHz * M / Divisor : 0; // At most 100 MHz * 257
 }
 
-inline GEN3_PLL_LIMITS Gen3PllLimits(BOOLEAN Pineview, ULONG TargetKHz)
+inline GEN3_PLL_LIMITS Gen3PllLimits(BOOLEAN Pineview, BOOLEAN Lvds, BOOLEAN DualChannel, ULONG TargetKHz)
 {
     GEN3_PLL_LIMITS l = {};
     l.Pineview = Pineview;
@@ -44,9 +45,18 @@ inline GEN3_PLL_LIMITS Gen3PllLimits(BOOLEAN Pineview, ULONG TargetKHz)
         l.M1Min = 10; l.M1Max = 22;
         l.M2Min = 5;  l.M2Max = 9;
     }
-    l.PMin = 5;
-    l.PMax = 80;
-    l.P2 = TargetKHz < 200000 ? 10 : 5;
+    if (Lvds)
+    {
+        l.PMin = 7;
+        l.PMax = Pineview ? 112 : 98;
+        l.P2 = DualChannel && !Pineview ? 7 : 14;
+    }
+    else
+    {
+        l.PMin = 5;
+        l.PMax = 80;
+        l.P2 = TargetKHz < 200000 ? 10 : 5;
+    }
     return l;
 }
 
@@ -79,6 +89,94 @@ inline BOOLEAN Gen3FindPll(const GEN3_PLL_LIMITS& l, ULONG TargetKHz, GEN3_PLL* 
 inline ULONG Gen3PllDivisors(BOOLEAN Pineview, const GEN3_PLL& p)
 {
     return (Pineview ? 1u << p.N : p.N) << 16 | p.M1 << 8 | p.M2;
+}
+
+inline ULONG Gen3LowestBit(ULONG v) // Counted from 1, zero if there is none
+{
+    ULONG n = 0;
+    if (v) for (n = 1; !(v & 1); v >>= 1) ++n;
+    return n;
+}
+
+// Dot clock of a PLL that the BIOS has set up for a panel, zero if that makes no sense.
+inline ULONG Gen3PanelClock(BOOLEAN Pineview, ULONG Dpll, ULONG Fp, ULONG RefKHz)
+{
+    const ULONG P1 = Gen3LowestBit(Dpll >> (Pineview ? 15 : 16) & (Pineview ? 0x1FFu : 0xFFu));
+    const ULONG P2 = Dpll & (1u << 24) ? 7 : 14;
+    ULONG N = Fp >> 16 & 0x3F;
+    if (Pineview)
+    {
+        N = Gen3LowestBit(Fp >> 16 & 0xFF);
+        if (N) --N;
+    }
+    if (!P1 || (Pineview && !N)) return 0;
+    return Gen3PllVco(Pineview, RefKHz, N, Fp >> 8 & 0x3F, Pineview ? Fp & 0xFF : Fp & 0x3F) / (P1 * P2);
+}
+
+// What the pipe sends. Blanking starts after the picture and its borders.
+struct GEN3_PIPE_TIMING
+{
+    ULONG HActive, HBlankStart, HBlankEnd, HSyncStart, HSyncEnd, HTotal;
+    ULONG VActive, VBlankStart, VBlankEnd, VSyncStart, VSyncEnd, VTotal;
+};
+
+struct GEN3_PANEL_FIT
+{
+    ULONG Control, Ratios; // Of the panel fitter, zero if it is off
+    BOOLEAN Border;
+};
+
+inline GEN3_PIPE_TIMING Gen3PipeTiming(const INTEL_DISPLAY_TIMING& t)
+{
+    return { t.HActive, t.HActive, t.HTotal, t.HSyncStart, t.HSyncEnd, t.HTotal,
+             t.VActive, t.VActive, t.VTotal, t.VSyncStart, t.VSyncEnd, t.VTotal };
+}
+
+inline void Gen3Center(ULONG Size, BOOLEAN Even, ULONG* Active, ULONG* BlankStart, ULONG* BlankEnd,
+                       ULONG* SyncStart, ULONG* SyncEnd)
+{
+    const ULONG Sync = *SyncEnd - *SyncStart, Blank = *BlankEnd - *BlankStart;
+    ULONG Border = (*Active - Size + 1) / 2;
+    if (Even) Border += Border & 1;
+    *Active = Size;
+    *BlankStart = Size + Border;
+    *BlankEnd = *BlankStart + Blank;
+    *SyncStart = *BlankStart + (Blank - Sync + 1) / 2;
+    *SyncEnd = *SyncStart + Sync;
+}
+
+// A panel always gets its own timing. The fitter enlarges smaller pictures and keeps their shape.
+inline GEN3_PANEL_FIT Gen3FitPanel(ULONG Width, ULONG Height, GEN3_PIPE_TIMING* t)
+{
+    const ULONG Bilinear = 1u << 31 | 1u << 10 | 1u << 6;
+    GEN3_PANEL_FIT f = {};
+    if (Width == t->HActive && Height == t->VActive) return f;
+    const ULONG Wide = t->HActive * Height, High = Width * t->VActive;
+    const ULONG FitWidth = High / Height & ~1u, FitHeight = Wide / Width;
+    // Bars of a few pixels are not worth it, and rounding could push them past the end of a line.
+    if (Wide == High || (Wide > High ? t->HActive - FitWidth : t->VActive - FitHeight) <= 8)
+    {
+        f.Control = Bilinear | 1u << 9 | 1u << 5; // Both directions by themselves
+        return f;
+    }
+    ULONG Ratio = 0;
+    f.Border = TRUE;
+    if (Wide > High) // Bars at the sides
+    {
+        if (Height != t->VActive) Ratio = Height * 4096 / t->VActive;
+        Gen3Center(FitWidth, TRUE, &t->HActive, &t->HBlankStart, &t->HBlankEnd, &t->HSyncStart, &t->HSyncEnd);
+    }
+    else // Bars above and below
+    {
+        if (Width != t->HActive) Ratio = Width * 4096 / t->HActive;
+        Gen3Center(FitHeight, FALSE, &t->VActive, &t->VBlankStart, &t->VBlankEnd, &t->VSyncStart, &t->VSyncEnd);
+    }
+    if (Ratio)
+    {
+        f.Control = Bilinear;
+        f.Ratios = Ratio << 20 | Ratio << 4;
+    }
+    return f;
 }
 
 // Entries of 64 bytes left in a display FIFO when it asks for more. Memory may take 5 us.

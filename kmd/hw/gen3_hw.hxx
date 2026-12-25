@@ -20,8 +20,26 @@ Environment:
 #define _GEN3_HW_HXX_
 
 #include "intel_hw.hxx"
+#include "gen3_regs.hxx"
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID);
+
+// The register of the pipe in use, given the one of pipe A. For the clock, the timing, the
+// status, the palette and the pointer. Plane A feeds either pipe.
+static __forceinline ULONG Gen3PipeReg(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Reg)
+{
+    if (!Dev->PipeB) return Reg;
+    if (Reg == INTEL_REG_DPLL_A) return INTEL_REG_DPLL_B;
+    if (Reg == INTEL_REG_FPA0 || Reg == INTEL_REG_FPA1) return Reg + (INTEL_REG_FPB0 - INTEL_REG_FPA0);
+    if (Reg < INTEL_REG_HTOTAL_A) return Reg + 0x800; // Palette
+    if (Reg >= INTEL_REG_CURACNTR && Reg <= INTEL_REG_CURAPOS) return Reg + (INTEL_REG_CURBCNTR - INTEL_REG_CURACNTR);
+    return Reg + (INTEL_REG_HTOTAL_B - INTEL_REG_HTOTAL_A);
+}
+
+static __forceinline ULONG Gen3PipeEvent(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->PipeB ? GEN3_IRQ_PIPE_B_EVENT : GEN3_IRQ_PIPE_A_EVENT;
+}
 
 // Shared with gen3_power.cxx. The ring starts empty, while nothing is submitted.
 VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev);

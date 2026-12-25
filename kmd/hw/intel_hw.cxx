@@ -25,25 +25,25 @@ Environment:
 
 static const INTEL_CHIP_INFO g_IntelChipTable[] =
 {
-    // Columns: device, generation, mobile, Pineview, GTT BAR, graphics-address HWS, DPLL multiplier, name.
+    // Columns: device, generation, mobile, Pineview, GTT BAR, graphics-address HWS, DPLL multiplier, panel, name.
     // Every Gen 3 part exposes the GTT through its own PCI BAR (BAR 3).
 
     // Gen 3 (GMA 900 / 915 family)
-    { PCI_DEVICE_ID_INTEL_915G,   INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA 900 (915G/GV)" },
-    { PCI_DEVICE_ID_INTEL_E7221,  INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA 900 (E7221)" },
-    { PCI_DEVICE_ID_INTEL_915GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, FALSE, "Intel GMA 900 (915GM)" },
+    { PCI_DEVICE_ID_INTEL_915G,   INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, "Intel GMA 900 (915G/GV)" },
+    { PCI_DEVICE_ID_INTEL_E7221,  INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, "Intel GMA 900 (E7221)" },
+    { PCI_DEVICE_ID_INTEL_915GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, FALSE, TRUE,  "Intel GMA 900 (915GM)" },
 
     // Gen 3 (GMA 950 / 945 family)
-    { PCI_DEVICE_ID_INTEL_945G,   INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, TRUE,  "Intel GMA 950 (945G)" },
-    { PCI_DEVICE_ID_INTEL_945GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, TRUE,  "Intel GMA 950 (945GM)" },
-    { PCI_DEVICE_ID_INTEL_945GME, INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, TRUE,  "Intel GMA 950 (945GME)" },
+    { PCI_DEVICE_ID_INTEL_945G,   INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, TRUE,  FALSE, "Intel GMA 950 (945G)" },
+    { PCI_DEVICE_ID_INTEL_945GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, TRUE,  TRUE,  "Intel GMA 950 (945GM)" },
+    { PCI_DEVICE_ID_INTEL_945GME, INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, TRUE,  TRUE,  "Intel GMA 950 (945GME)" },
 
     // Gen 3.5 (G33 family / Pineview). HWS_PGA takes a GTT offset, not a physical address.
-    { PCI_DEVICE_ID_INTEL_G33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  "Intel GMA 3100 (G33)" },
-    { PCI_DEVICE_ID_INTEL_Q35_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  "Intel GMA 3100 (Q35)" },
-    { PCI_DEVICE_ID_INTEL_Q33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  "Intel GMA 3100 (Q33)" },
-    { PCI_DEVICE_ID_INTEL_PNV_D,  INTEL_GEN_3, FALSE, TRUE,  TRUE, TRUE,  TRUE,  "Intel GMA 3150 (Pineview Desktop)" },
-    { PCI_DEVICE_ID_INTEL_PNV_M,  INTEL_GEN_3, TRUE,  TRUE,  TRUE, TRUE,  TRUE,  "Intel GMA 3150 (Pineview Mobile)" },
+    { PCI_DEVICE_ID_INTEL_G33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  FALSE, "Intel GMA 3100 (G33)" },
+    { PCI_DEVICE_ID_INTEL_Q35_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  FALSE, "Intel GMA 3100 (Q35)" },
+    { PCI_DEVICE_ID_INTEL_Q33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  FALSE, "Intel GMA 3100 (Q33)" },
+    { PCI_DEVICE_ID_INTEL_PNV_D,  INTEL_GEN_3, FALSE, TRUE,  TRUE, TRUE,  TRUE,  TRUE,  "Intel GMA 3150 (Pineview Desktop)" },
+    { PCI_DEVICE_ID_INTEL_PNV_M,  INTEL_GEN_3, TRUE,  TRUE,  TRUE, TRUE,  TRUE,  TRUE,  "Intel GMA 3150 (Pineview Mobile)" },
 };
 
 // Standard VESA DMT / CEA modes at 60 Hz. A display without an EDID is offered all of them,
@@ -128,7 +128,7 @@ NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* 
     return Dev->Ops->ReadEdid(Dev, Edid);
 }
 
-static VOID AdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
+BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_TIMING* Timing)
 {
     PAGED_CODE();
 
@@ -161,8 +161,19 @@ static VOID AdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
         (m.VSyncEnd <= m.VSyncStart) || (m.VSyncEnd > m.VTotal))
     {
         IGFX_LOG_WARN("EDID detailed timing %lux%lu @ %lu kHz ignored", m.HActive, m.VActive, m.PixelClockKHz);
-        return;
+        RtlZeroMemory(Timing, sizeof(*Timing));
+        return FALSE;
     }
+    *Timing = m;
+    return TRUE;
+}
+
+static VOID AdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
+{
+    PAGED_CODE();
+
+    INTEL_DISPLAY_TIMING m;
+    if (!IntelHwParseEdid(Edid, &m)) return;
 
     ULONG slot = g_ModeCount;
     for (ULONG i = 0; i < g_ModeCount; ++i)
@@ -175,9 +186,41 @@ static VOID AdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
     IGFX_LOG_INFO("EDID preferred mode %lux%lu @ %lu kHz", m.HActive, m.VActive, m.PixelClockKHz);
 }
 
-VOID IntelHwSetupModes(_In_reads_opt_(128) const UCHAR* Edid)
+static VOID SetupPanelModes(_In_ const INTEL_DISPLAY_TIMING* Panel)
 {
     PAGED_CODE();
+
+    g_Modes[0] = *Panel;
+    g_ModeCount = 1;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_StandardModes); ++i)
+    {
+        const INTEL_DISPLAY_TIMING* s = &g_StandardModes[i];
+        if (s->HActive > Panel->HActive || s->VActive > Panel->VActive ||
+            (s->HActive == Panel->HActive && s->VActive == Panel->VActive)) continue;
+        // The panel keeps its clock and totals, so all modes have the same refresh rate.
+        g_Modes[g_ModeCount] = *Panel;
+        g_Modes[g_ModeCount].HActive = s->HActive;
+        g_Modes[g_ModeCount].VActive = s->VActive;
+        ++g_ModeCount;
+    }
+    for (ULONG i = 0; i < g_ModeCount; ++i)
+    {
+        g_Modes[i].Pitch = IgfxPitch(g_Modes[i].HActive * 4);
+        g_Modes[i].BitsPerPixel = 32;
+        g_Modes[i].Preferred = i == 0;
+    }
+    IGFX_LOG_INFO("%lu display modes on a %lux%lu panel", g_ModeCount, Panel->HActive, Panel->VActive);
+}
+
+VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_opt_(128) const UCHAR* Edid)
+{
+    PAGED_CODE();
+
+    if (Dev->Panel)
+    {
+        SetupPanelModes(&Dev->PanelTiming);
+        return;
+    }
 
     g_ModeCount = Edid ? INTEL_COMMON_MODES : RTL_NUMBER_OF(g_StandardModes);
     for (ULONG i = 0; i < g_ModeCount; ++i)

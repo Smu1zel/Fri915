@@ -21,6 +21,7 @@ Environment:
 #include "bdd.hxx"
 #include "gen3_sdvo.hxx"
 #include "gen3_regs.hxx"
+#include "gen3_panel.hxx"
 
 #pragma code_seg("PAGE")
 
@@ -257,11 +258,11 @@ static BOOLEAN SdvoProbe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ UCH
     return TRUE;
 }
 
-// The monitor's EDID over the pins of the analog port, or through the encoder.
-static BOOLEAN ReadEdidOver(_In_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Sdvo, _Out_writes_(128) UCHAR* Edid)
+// An EDID over one of the pin pairs. The encoder uses GPIOE for the monitor behind it.
+static BOOLEAN ReadEdidOver(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Gpio, _Out_writes_(128) UCHAR* Edid)
 {
     static const UCHAR Header[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
-    const ULONG Gpio = Sdvo ? INTEL_REG_GPIOE : INTEL_REG_GPIOA;
+    const BOOLEAN Sdvo = Gpio == INTEL_REG_GPIOE;
     const ULONG Saved = IntelRead32(Dev, Gpio) & GEN3_GPIO_PULLUP_DISABLE;
     BOOLEAN Ok = FALSE;
     for (ULONG Retry = 0; Retry < 4 && !Ok; ++Retry)
@@ -282,11 +283,24 @@ static __inline BOOLEAN EdidIsDigital(_In_reads_(128) const UCHAR* Edid)
     return (Edid[20] & 0x80) != 0;
 }
 
+NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
+{
+    PAGED_CODE();
+
+    UCHAR Sum = 0;
+    const BOOLEAN Read = ReadEdidOver(Dev, INTEL_REG_GPIOC, Edid);
+    for (ULONG i = 0; Read && i < 128; ++i) Sum = (UCHAR)(Sum + Edid[i]);
+    if (Read && !Sum) return STATUS_SUCCESS;
+    RtlZeroMemory(Edid, 128);
+    return STATUS_NO_SUCH_DEVICE;
+}
+
 NTSTATUS Gen3ReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
 {
     PAGED_CODE();
 
     if (Dev->MmioBase == NULL) return STATUS_DEVICE_NOT_READY;
+    if (Dev->Panel) return Gen3ReadPanelEdid(Dev, Edid);
 
     // Both halves of a DVI-I socket may share either set of pins. Try the usual ones of
     // this output first and skip a monitor that belongs to the other one.
@@ -296,7 +310,7 @@ NTSTATUS Gen3ReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edi
     {
         Sdvo = (i == 0) ? Dvi : !Dvi;
         if (Sdvo && Dev->SdvoDdcBus == 0) continue; // No encoder
-        Ok = ReadEdidOver(Dev, Sdvo, Edid) && EdidIsDigital(Edid) == Dvi;
+        Ok = ReadEdidOver(Dev, Sdvo ? INTEL_REG_GPIOE : INTEL_REG_GPIOA, Edid) && EdidIsDigital(Edid) == Dvi;
     }
     if (!Ok) RtlZeroMemory(Edid, 128);
     IGFX_LOG_INFO("EDID for %s: %s", Dvi ? "DVI" : "VGA", !Ok ? "none" : Sdvo ? "through the encoder" : "analog pins");
@@ -330,6 +344,9 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
     // Release the pins from the hardware I2C engine before bit-banging them.
     IntelWrite32(Dev, INTEL_REG_GMBUS0, 0);
 
+    if (Dev->ChipInfo->HasPanelPort && Gen3PanelLit(Dev)) return;
+    const BOOLEAN DacOn = (IntelRead32(Dev, INTEL_REG_ADPA) & GEN3_ADPA_DAC_ENABLE) != 0;
+
     for (ULONG i = 0; i < RTL_NUMBER_OF(Candidates); ++i)
     {
         BOOLEAN Attached;
@@ -346,6 +363,12 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
         Dev->SdvoPort = 0;
     }
 
+    // Nothing else is lit, for example after the monitor was off while the driver restarted.
+    if (Dev->ChipInfo->HasPanelPort && !DacOn)
+    {
+        UCHAR Edid[128];
+        if (NT_SUCCESS(Gen3ReadPanelEdid(Dev, Edid)) && Gen3PanelFromEdid(Dev, Edid)) return;
+    }
     IGFX_LOG_INFO("Using analog VGA output");
 }
 

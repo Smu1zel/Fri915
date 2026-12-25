@@ -208,9 +208,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildRelations(_Out_writes_bytes_(ChildRelat
     for (UINT ChildIndex = 0; ChildIndex < ChildRelationsCount; ++ChildIndex)
     {
         pChildRelations[ChildIndex].ChildDeviceType = TypeVideoOutput;
-        pChildRelations[ChildIndex].ChildCapabilities.HpdAwareness = HpdAwarenessInterruptible;
+        pChildRelations[ChildIndex].ChildCapabilities.HpdAwareness =
+            m_HwDevice.Panel ? HpdAwarenessAlwaysConnected : HpdAwarenessInterruptible;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.InterfaceTechnology =
-            m_HwDevice.SdvoPort ? D3DKMDT_VOT_DVI : D3DKMDT_VOT_HD15;
+            m_HwDevice.Panel ? D3DKMDT_VOT_INTERNAL : m_HwDevice.SdvoPort ? D3DKMDT_VOT_DVI : D3DKMDT_VOT_HD15;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
         // TODO: Replace 0 with the actual ACPI ID of the child device, if available
@@ -218,7 +219,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildRelations(_Out_writes_bytes_(ChildRelat
         pChildRelations[ChildIndex].ChildUid = ChildIndex;
     }
 
-    IGFX_LOG_INFO("QueryChildRelations OK: Count=%lu (%s)", ChildRelationsCount, m_HwDevice.SdvoPort ? "DVI" : "VGA");
+    IGFX_LOG_INFO("QueryChildRelations OK: Count=%lu (%s)", ChildRelationsCount,
+                  m_HwDevice.Panel ? "internal panel" : m_HwDevice.SdvoPort ? "DVI" : "VGA");
     return STATUS_SUCCESS;
 }
 
@@ -688,7 +690,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetEdid(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId)
     }
     IGFX_LOG_INFO("EDID status=0x%08X header=%u checksum=%u", Status,
                   m_Flags.EDID_ValidHeader, m_Flags.EDID_ValidChecksum);
-    IntelHwSetupModes((m_Flags.EDID_ValidHeader && m_Flags.EDID_ValidChecksum) ? m_EDIDs[TargetId] : NULL);
+    IntelHwSetupModes(&m_HwDevice, (m_Flags.EDID_ValidHeader && m_Flags.EDID_ValidChecksum) ? m_EDIDs[TargetId] : NULL);
 
     return Status;
 }

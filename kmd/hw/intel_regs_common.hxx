@@ -95,6 +95,8 @@ Environment:
 
 // GPIO pair wired to the VGA DDC (EDID) bus
 #define INTEL_REG_GPIOA             0x05010
+// GPIO pair wired to the DDC bus of a laptop panel
+#define INTEL_REG_GPIOC             0x05018
 // GPIO pair wired to the SDVO encoder control bus
 #define INTEL_REG_GPIOE             0x05020
 #define INTEL_REG_GMBUS0            0x05100
@@ -103,6 +105,17 @@ Environment:
 #define INTEL_REG_ADPA              0x61100
 #define INTEL_REG_SDVOB             0x61140
 #define INTEL_REG_SDVOC             0x61160
+
+// Laptop panel: port, power sequence, scaler and backlight
+#define INTEL_REG_LVDS              0x61180
+#define INTEL_REG_PP_STATUS         0x61200
+#define INTEL_REG_PP_CONTROL        0x61204
+#define INTEL_REG_PP_ON_DELAYS      0x61208
+#define INTEL_REG_PP_OFF_DELAYS     0x6120C
+#define INTEL_REG_PP_DIVISOR        0x61210
+#define INTEL_REG_PFIT_CONTROL      0x61230
+#define INTEL_REG_PFIT_RATIOS       0x61234
+#define INTEL_REG_BLC_PWM_CTL       0x61254
 
 // Common Pipe Configuration & Scanline Registers
 #define INTEL_REG_PIPEADSL          0x70000
