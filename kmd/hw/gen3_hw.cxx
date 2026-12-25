@@ -1017,6 +1017,8 @@ static VOID Gen3WatchFlips(_Inout_ INTEL_HW_DEVICE* Dev)
 static VOID Gen3ShowPicture(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const GEN3_PICTURE& Picture)
 {
     const ULONG Before = IntelRead32(Dev, INTEL_REG_PIPEADSL) & GEN3_PIPEDSL_LINE_MASK;
+    const ULONG Pitch = Gen3FlipPitch(Dev->Flip, Picture);
+    if (Pitch) IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Pitch);
     IntelWrite32(Dev, INTEL_REG_DSPABASE, Picture.Offset);
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
     // Has this frame's switch already happened, with its interrupt still to come?
@@ -1034,7 +1036,7 @@ static VOID Gen3ShowPicture(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const GEN3_PICTUR
 static VOID Gen3ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset)
 {
     const KIRQL OldIrql = Gen3LockFlip(Dev);
-    Gen3FlipReset(Dev->Flip, Offset);
+    Gen3FlipReset(Dev->Flip, Offset, Dev->ScanPitch);
     IntelWrite32(Dev, INTEL_REG_DSPABASE, Offset);
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
     if (Dev->Flip.Held) Gen3StartRing(Dev);
@@ -1095,13 +1097,10 @@ static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
         return STATUS_INVALID_PARAMETER;
     }
 
-    if (Pitch != 0)
-    {
-        IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Pitch);
-    }
+    if (Pitch == 0) Pitch = Dev->ScanPitch;
     const KIRQL OldIrql = Gen3LockFlip(Dev);
     if (Immediate) Gen3WatchFlips(Dev);
-    if (Gen3FlipTo(Dev->Flip, Offset, Immediate != FALSE, !Pitch || Pitch == Dev->ScanPitch))
+    if (Gen3FlipTo(Dev->Flip, Offset, Pitch, Immediate != FALSE, Pitch == Dev->ScanPitch))
         Gen3ShowPicture(Dev, Dev->Flip.Front);
     if (Gen3FlipCanRelease(Dev->Flip)) Gen3StartRing(Dev);
     Gen3UnlockFlip(Dev, OldIrql);

@@ -1,8 +1,12 @@
 // MS-PL. What the screen shows, and what it should show next. No hardware access here,
 // so tests/flip-test.cpp can run it against a simulated screen and GPU.
 //
-// Gen 3 takes a new address only when vertical blank starts. After an immediate flip
-// Windows goes on at once, so a program may draw into the picture that is still visible.
+// Gen 3 takes a new address only when vertical blank starts. Until then a write to the pitch
+// register makes it forget that address, even if the pitch stays the same. Doing that at every
+// flip left the screen on one old surface while a program was fast. See Gen3FlipPitch.
+//
+// After an immediate flip Windows goes on at once, so a program may draw into the picture that
+// is still visible.
 // Such work must wait, which costs one refresh per back buffer. To avoid that, a fast
 // program gets its pictures copied into two private surfaces, and only those are shown.
 // One picture per refresh is enough. The others are never copied, except the last one.
@@ -21,6 +25,7 @@ struct GEN3_PICTURE
     ULONG Offset;  // What the hardware reads
     ULONG Surface; // Of Windows, with the same picture
     ULONG Number;  // Counts the flips
+    ULONG Pitch;
 };
 
 struct GEN3_FLIP
@@ -68,9 +73,9 @@ inline ULONG Gen3FreeShadow(const GEN3_FLIP& f)
 }
 
 // The pipe was off. This is what it starts with.
-inline void Gen3FlipReset(GEN3_FLIP& f, ULONG offset)
+inline void Gen3FlipReset(GEN3_FLIP& f, ULONG offset, ULONG pitch)
 {
-    const GEN3_PICTURE p = { offset, offset, f.Front.Number + 1 };
+    const GEN3_PICTURE p = { offset, offset, f.Front.Number + 1, pitch };
     f.Front = f.Primary = f.Shown = p;
     f.Late = f.CopyWanted = f.WouldWait = FALSE;
     f.Direct = offset;
@@ -80,8 +85,9 @@ inline void Gen3FlipReset(GEN3_FLIP& f, ULONG offset)
 
 // Returns true if the register must get the new front now. Else the front is copied when
 // there is room for another picture, and the interrupt takes care of the last one.
-inline bool Gen3FlipTo(GEN3_FLIP& f, ULONG offset, bool immediate, bool copyable)
+inline bool Gen3FlipTo(GEN3_FLIP& f, ULONG offset, ULONG pitch, bool immediate, bool copyable)
 {
+    f.Front.Pitch = pitch;
     f.Front.Offset = f.Front.Surface = offset;
     f.Front.Number++;
     f.Idle = 0;
@@ -99,6 +105,12 @@ inline bool Gen3FlipTo(GEN3_FLIP& f, ULONG offset, bool immediate, bool copyable
     f.CopyWanted = FALSE;
     f.Copy.Offset = 0; // An older picture must not replace this one
     return true;
+}
+
+// The pitch to write right before the address of p, zero to leave that register alone.
+inline ULONG Gen3FlipPitch(const GEN3_FLIP& f, const GEN3_PICTURE& p)
+{
+    return p.Pitch == f.Primary.Pitch ? 0 : p.Pitch;
 }
 
 // The register has a new address. Late: the switch of this refresh had happened already,

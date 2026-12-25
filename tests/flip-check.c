@@ -1,15 +1,19 @@
 // MS-PL. Shows whether a fullscreen program draws into the picture that is still on the screen.
 // Every frame starts red and is green when it is presented, so the monitor may only show green.
 // Software cannot read what the monitor gets: look at it, take photos, or use PiKVM.
-// flip-check [interval: 0 or 1] [back buffers] [seconds] [width] [height] [layers]
+// flip-check [interval: 0 or 1] [back buffers] [seconds] [width] [height] [layers] [bits: 32 or 16]
 // Layers are blended over the whole screen in every frame, so more of them make the GPU slower.
 // Without VSync the frame rate should then fall evenly and not in steps of the refresh rate.
+// flip-check ddraw [back buffers] [bits: 32 or 16] [seconds]: the same with DirectDraw, about 290 frames
+// per second. Finished frames are green, blue and yellow in turn. Any red is a fault, and so is a
+// screen that keeps one color, because then it is stuck on one buffer.
 // flip-check contents: do programs find the right frame in the back buffer and the front buffer?
 // flip-check pace: do frames come evenly when a program waits for the frame before, as many games do?
 // The program goes on after sleep, a locked screen or Ctrl+Alt+Del, as games do. It counts these as losses.
-// gcc -O2 -Wall -static flip-check.c -o flip-check.exe -ld3d9 -luser32 -lgdi32
+// gcc -O2 -Wall -static flip-check.c -o flip-check.exe -ld3d9 -lddraw -ldxguid -luser32 -lgdi32
 #include <windows.h>
 #include <d3d9.h>
+#include <ddraw.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -225,12 +229,70 @@ static HRESULT recover(IDirect3DDevice9* dev, IDirect3DQuery9** query, D3DPRESEN
     return FAILED(hr) ? hr : IDirect3DDevice9_CreateQuery(dev, D3DQUERYTYPE_EVENT, query);
 }
 
+static HRESULT fill(IDirectDrawSurface7* surface, DWORD color)
+{
+    DDBLTFX fx = {0};
+    fx.dwSize = sizeof(fx);
+    fx.dwFillColor = color;
+    return IDirectDrawSurface7_Blt(surface, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx);
+}
+
+static int ddraw(int buffers, int bits, int seconds)
+{
+    static const DWORD colors[2][4] = {{0x00c000, 0x0000ff, 0xffff00, 0xff0000}, {0x0600, 0x001f, 0xffe0, 0xf800}};
+    const DWORD* color = colors[bits == 16];
+    IDirectDraw7* dd;
+    IDirectDrawSurface7 *front, *back;
+    DDSURFACEDESC2 desc = {0};
+    DDSCAPS2 caps = {DDSCAPS_BACKBUFFER};
+    HWND wnd = CreateWindowA("STATIC", "flip-check", WS_POPUP | WS_VISIBLE, 0, 0, 1024, 768, NULL, NULL, NULL, NULL);
+    IGFX_ADAPTER_STATS before, after;
+    DWORD start;
+    int n, i;
+    HRESULT hr = DirectDrawCreateEx(NULL, (void**)&dd, &IID_IDirectDraw7, NULL);
+    if (SUCCEEDED(hr)) hr = IDirectDraw7_SetCooperativeLevel(dd, wnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN);
+    if (SUCCEEDED(hr)) hr = IDirectDraw7_SetDisplayMode(dd, 1024, 768, bits, 0, 0);
+    desc.dwSize = sizeof(desc);
+    desc.dwFlags = DDSD_CAPS | DDSD_BACKBUFFERCOUNT;
+    desc.dwBackBufferCount = buffers;
+    desc.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE | DDSCAPS_FLIP | DDSCAPS_COMPLEX | DDSCAPS_VIDEOMEMORY | DDSCAPS_3DDEVICE;
+    if (SUCCEEDED(hr)) hr = IDirectDraw7_CreateSurface(dd, &desc, &front, NULL);
+    if (SUCCEEDED(hr)) hr = IDirectDrawSurface7_GetAttachedSurface(front, &caps, &back);
+    if (FAILED(hr))
+    {
+        printf("FAIL DirectDraw %08lx\n", hr);
+        return 1;
+    }
+    before = stats();
+    start = GetTickCount();
+    for (n = 0; SUCCEEDED(hr) && GetTickCount() - start < seconds * 1000u; ++n)
+    {
+        MSG m;
+        while (PeekMessage(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&m);
+        for (i = 0; i < (bits == 16 ? 12 : 6) && SUCCEEDED(hr); ++i) hr = fill(back, color[3]);
+        if (SUCCEEDED(hr)) hr = fill(back, color[n % 3]);
+        if (SUCCEEDED(hr)) hr = IDirectDrawSurface7_Flip(front, NULL, DDFLIP_NOVSYNC | DDFLIP_WAIT);
+    }
+    start = GetTickCount() - start;
+    after = stats();
+    printf("%s DirectDraw, %d back buffers, %d bits: %.1f frames/s, %.1f copies/s, %.1f waits/s, last result %08lx\n",
+           FAILED(hr) ? "FAIL" : "ran ", buffers, bits, n * 1000.0 / start, (after.Copies - before.Copies) * 1000.0 / start,
+           (after.Waits - before.Waits) * 1000.0 / start, hr);
+    IDirectDrawSurface7_Release(front);
+    IDirectDraw7_RestoreDisplayMode(dd);
+    IDirectDraw7_Release(dd);
+    DestroyWindow(wnd);
+    return FAILED(hr);
+}
+
 int main(int argc, char** argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "ddraw"))
+        return ddraw(argc > 2 ? atoi(argv[2]) : 2, argc > 3 ? atoi(argv[3]) : 16, argc > 4 ? atoi(argv[4]) : 5);
     if (argc > 1 && !strcmp(argv[1], "pace")) return pace();
     if (argc > 1 && !strcmp(argv[1], "contents")) return contents();
     const int interval = argc > 1 ? atoi(argv[1]) : 0, buffers = argc > 2 ? atoi(argv[2]) : 1;
-    const int seconds = argc > 3 ? atoi(argv[3]) : 5, layers = argc > 6 ? atoi(argv[6]) : 0;
+    const int seconds = argc > 3 ? atoi(argv[3]) : 5, layers = argc > 6 ? atoi(argv[6]) : 0, bits = argc > 7 ? atoi(argv[7]) : 32;
     D3DPRESENT_PARAMETERS pp = {0};
     IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
     IDirect3DDevice9* dev = NULL;
@@ -242,7 +304,7 @@ int main(int argc, char** argv)
     IGFX_ADAPTER_STATS before, after;
     pp.BackBufferWidth = argc > 4 ? atoi(argv[4]) : 1024;
     pp.BackBufferHeight = argc > 5 ? atoi(argv[5]) : 768;
-    pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+    pp.BackBufferFormat = bits == 16 ? D3DFMT_R5G6B5 : D3DFMT_X8R8G8B8;
     pp.BackBufferCount = buffers;
     pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
     pp.PresentationInterval = interval ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
@@ -285,8 +347,8 @@ int main(int argc, char** argv)
     }
     start = GetTickCount() - start - away;
     after = stats();
-    printf("%s interval %d, %d back buffers, %d layers: %.1f frames/s, %.1f copies/s, %.1f waits/s, %d losses, last result %08lx\n",
-           FAILED(hr) ? "FAIL" : "ran ", interval, buffers, layers, frames * 1000.0 / start,
+    printf("%s interval %d, %d back buffers, %d layers, %d bits: %.1f frames/s, %.1f copies/s, %.1f waits/s, %d losses, last result %08lx\n",
+           FAILED(hr) ? "FAIL" : "ran ", interval, buffers, layers, bits, frames * 1000.0 / start,
            (after.Copies - before.Copies) * 1000.0 / start, (after.Waits - before.Waits) * 1000.0 / start, losses, hr);
     if (query) IDirect3DQuery9_Release(query);
     IDirect3DDevice9_Release(dev);

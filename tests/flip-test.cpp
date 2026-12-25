@@ -25,6 +25,7 @@ struct Setup
     double least;   // Frames per refresh
     int copies;     // At most, per 100 refreshes
     bool hidden;    // Draws elsewhere and copies the frame into the back buffer at the end
+    int other;      // One in this many frames is in a surface with another pitch
 };
 
 struct Op { ULONG to; int frame; bool last, copy; ULONG number; int time; long id; };
@@ -39,8 +40,12 @@ static int run(const Setup& s, unsigned seed)
     GEN3_FLIP f = {};
     std::map<ULONG, int> content; // Frame in a surface, -1 while it is drawn
     for (int i = 0; i <= s.buffers; ++i) content[0x1000u * (i + 1)] = 0;
-    Gen3FlipReset(f, 0x1000);
-    ULONG reg = 0x1000, scan = 0x1000;
+    const ULONG PITCH = 2112, OTHER = 4160;
+    std::map<ULONG, ULONG> pitchOf; // Of the program's surfaces. The others have the first one.
+    auto pitch = [&](ULONG surface) { return pitchOf.count(surface) ? pitchOf[surface] : PITCH; };
+    Gen3FlipReset(f, 0x1000, PITCH);
+    ULONG reg = 0x1000, scan = 0x1000, pitchReg = PITCH;
+    bool armed = true;        // The next vertical blank takes the address
 
     std::deque<Op> ring;      // The GPU runs the first "ready" ones of them
     size_t ready = 0;
@@ -56,7 +61,13 @@ static int run(const Setup& s, unsigned seed)
         return 1;
     };
     auto release = [&] { if (Gen3FlipCanRelease(f)) { f.Held = FALSE; ready = ring.size(); } };
-    auto write = [&](const GEN3_PICTURE& p) { reg = p.Offset; Gen3FlipWritten(f, p, irq >= 0); release(); };
+    auto write = [&](const GEN3_PICTURE& p) {
+        if (const ULONG n = Gen3FlipPitch(f, p)) pitchReg = n, armed = false;
+        reg = p.Offset;
+        armed = true;
+        Gen3FlipWritten(f, p, irq >= 0);
+        release();
+    };
     auto copy = [&] {
         if (!Gen3FlipCopy(f)) return;
         copyNumber++;
@@ -73,7 +84,8 @@ static int run(const Setup& s, unsigned seed)
         {
             next += REFRESH;
             refreshes++;
-            scan = reg;
+            if (armed) scan = reg;
+            if (pitchReg != pitch(scan)) return fail("shown with the wrong pitch");
             if (irq < 0) irq = now + pick(1, 12) * STEP;
             const int c = content[scan];
             if (c < 0) return fail("half a picture is shown");
@@ -144,7 +156,8 @@ static int run(const Setup& s, unsigned seed)
             const bool synced = s.synced && pick(1, s.synced) == 1;
             const ULONG to = 0x1000u * (frame % (s.buffers + 1) + 1);
             if (f.ShadowWanted && s.shadows && !f.Shadow[0]) f.Shadow[0] = 0x100000, f.Shadow[1] = 0x200000;
-            if (Gen3FlipTo(f, to, !synced, true)) write(f.Front);
+            pitchOf[to] = s.other && pick(1, s.other) == 1 ? OTHER : PITCH;
+            if (Gen3FlipTo(f, to, pitchOf[to], !synced, pitchOf[to] == PITCH)) write(f.Front);
             release();
             waiting = synced;
             piece = 0;
@@ -190,22 +203,24 @@ static int corners()
     auto check = [&](bool ok, const char* what) { if (!ok) printf("FAIL %s\n", what), bad++; };
 
     GEN3_FLIP f = {};
-    Gen3FlipReset(f, 0x1000);
+    Gen3FlipReset(f, 0x1000, 2112);
     f.Shadow[0] = 0x100000;
     f.Shadow[1] = 0x200000;
-    if (Gen3FlipTo(f, 0x2000, true, true)) Gen3FlipWritten(f, f.Front, false);
+    if (Gen3FlipTo(f, 0x2000, 2112, true, true)) Gen3FlipWritten(f, f.Front, false);
     check(Gen3FlipMustHold(f, 0x1000), "work for the visible surface waits");
     check(!Gen3FlipCanRelease(f), "and goes on waiting");
     f.Fast = 5;
-    check(!Gen3FlipTo(f, 0x3000, true, true) && f.CopyWanted, "the next picture wants a copy");
+    check(!Gen3FlipTo(f, 0x3000, 2112, true, true) && f.CopyWanted, "the next picture wants a copy");
     check(!Gen3FlipCopy(f), "no copy behind held work");
-    Gen3FlipTo(f, 0x1000, true, true);
+    Gen3FlipTo(f, 0x1000, 2112, true, true);
     check(Gen3FlipCanRelease(f), "work for the front surface does not wait");
     f.Held = FALSE;
     check(Gen3FlipCopy(f) && f.Copy.Surface == 0x1000 && f.Copy.Offset == 0x100000, "then it is copied");
-    check(Gen3FlipTo(f, 0x2000, false, true) && !f.Copy.Offset && !f.Fast, "a synchronized flip ends the copying");
+    check(Gen3FlipTo(f, 0x2000, 2112, false, true) && !f.Copy.Offset && !f.Fast, "a synchronized flip ends the copying");
     f.Fast = 5;
-    check(Gen3FlipTo(f, 0x1000, true, false), "another layout is never copied");
+    check(!Gen3FlipPitch(f, f.Front), "the same pitch is not written again");
+    check(Gen3FlipTo(f, 0x1000, 4160, true, false), "another layout is never copied");
+    check(Gen3FlipPitch(f, f.Front) == 4160, "and its pitch is written");
     return bad;
 }
 
@@ -232,10 +247,11 @@ int main()
         {"all flips wait",                   1, 1,  1500,   500, true,  1,  0, 0.4,   0, false},
         {"no private surfaces",              1, 1,  1000,   500, false, 0,  0, 0.4,   0, false},
         {"no private surfaces, two buffers", 2, 1,  1000,   500, false, 0,  0, 0.8,   0, false},
+        {"some with another pitch",          2, 1,  1000,   500, true,  0,  0, 0.8, 130, false, 20},
     };
     int failures = corners();
     for (const Setup& s : setups)
         for (unsigned seed = 0; seed < 60 && !failures; ++seed) failures += run(s, seed);
-    printf(failures ? "flip-test FAILED\n" : "PASS flip logic, 1200 runs of 1500 frames\n");
+    printf(failures ? "flip-test FAILED\n" : "PASS flip logic, 1260 runs of 1500 frames\n");
     return failures != 0;
 }
