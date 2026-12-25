@@ -85,7 +85,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
 
     IntelHwDumpState(&m_HwDevice);
 
-    // Read before choosing the initial mode. Missing EDID keeps the fallback table.
+    // Read before choosing the initial mode. Missing EDID keeps the fallback table. The monitor
+    // and the output may have changed since an earlier start.
+    m_Flags.EDID_Attempted = m_Flags.EDID_Retrieved = FALSE;
+    m_Flags.EDID_ValidHeader = m_Flags.EDID_ValidChecksum = FALSE;
     if (!m_Flags.EDID_Attempted)
     {
         GetEdid(0);
