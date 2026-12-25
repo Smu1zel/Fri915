@@ -197,6 +197,19 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
             }
         }
 
+        // The display reads a primary by itself, with a pitch that came from the program.
+        if (Alloc->IsPrimary &&
+            (!Alloc->Pitch || (Alloc->Pitch & 63) || Alloc->Pitch > 8192 ||
+             (ULONGLONG)Alloc->Width * (Alloc->BitsPerPixel / 8) > Alloc->Pitch ||
+             (ULONGLONG)Alloc->Pitch * Alloc->Height > Alloc->Size))
+        {
+            IGFX_LOG_ERR("CreateAllocation: refused a primary of %lux%lu, pitch %lu, size %lu", Alloc->Width,
+                         Alloc->Height, Alloc->Pitch, Alloc->Size);
+            delete Alloc;
+            while (i--) delete (IGFX_ALLOCATION*)pCreateAllocation->pAllocationInfo[i].hAllocation;
+            return STATUS_INVALID_PARAMETER;
+        }
+
         if (Alloc->Size == 0)
         {
             Alloc->Width = 64;
