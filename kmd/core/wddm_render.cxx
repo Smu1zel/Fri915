@@ -168,6 +168,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
         IGFX_ALLOCATION* Alloc = new (BDD_POOL_TYPE::NonPaged) IGFX_ALLOCATION;
         if (Alloc == NULL)
         {
+            // Windows does not destroy any of them after a failure.
+            while (i--) delete (IGFX_ALLOCATION*)pCreateAllocation->pAllocationInfo[i].hAllocation;
             return STATUS_NO_MEMORY;
         }
         RtlZeroMemory(Alloc, sizeof(*Alloc));
