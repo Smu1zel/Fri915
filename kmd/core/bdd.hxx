@@ -189,6 +189,13 @@ typedef struct _IGFX_ALLOCATION
     ULONG        GdiType;        // D3DKMDT_GDISURFACETYPE or zero
 } IGFX_ALLOCATION;
 
+// What Windows knows as an overlay
+typedef struct _IGFX_OVERLAY_OBJECT
+{
+    BASIC_DISPLAY_DRIVER* Adapter;
+    INTEL_OVERLAY         Shown;
+} IGFX_OVERLAY_OBJECT;
+
 typedef struct _IGFX_DEVICE
 {
     BASIC_DISPLAY_DRIVER*  Adapter;
@@ -329,6 +336,11 @@ public:
     NTSTATUS GetScanLine(_Inout_ DXGKARG_GETSCANLINE* pGetScanLine);
     NTSTATUS ControlInterrupt(_In_ CONST DXGK_INTERRUPT_TYPE InterruptType, _In_ BOOLEAN EnableInterrupt);
     NTSTATUS SetPalette(_In_ CONST DXGKARG_SETPALETTE* pSetPalette);
+
+    NTSTATUS CreateOverlay(_Inout_ DXGKARG_CREATEOVERLAY* pCreateOverlay);
+    NTSTATUS UpdateOverlay(_Inout_ IGFX_OVERLAY_OBJECT* Overlay, _In_ CONST DXGK_OVERLAYINFO* Info);
+    NTSTATUS FlipOverlay(_Inout_ IGFX_OVERLAY_OBJECT* Overlay, _In_ CONST DXGKARG_FLIPOVERLAY* pFlipOverlay);
+    NTSTATUS DestroyOverlay(_In_ IGFX_OVERLAY_OBJECT* Overlay);
 
 
     const CURRENT_BDD_MODE* GetCurrentMode(UINT SourceId) const
@@ -709,6 +721,10 @@ NTSTATUS APIENTRY BddDdiSetVidPnSourceAddress(_In_ CONST HANDLE hAdapter, _In_ C
 NTSTATUS APIENTRY BddDdiGetScanLine(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_GETSCANLINE* pGetScanLine);
 NTSTATUS APIENTRY BddDdiControlInterrupt(_In_ CONST HANDLE hAdapter, _In_ CONST DXGK_INTERRUPT_TYPE InterruptType, _In_ BOOLEAN EnableInterrupt);
 NTSTATUS APIENTRY BddDdiSetPalette(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SETPALETTE* pSetPalette);
+NTSTATUS APIENTRY BddDdiCreateOverlay(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_CREATEOVERLAY* pCreateOverlay);
+NTSTATUS APIENTRY BddDdiUpdateOverlay(_In_ CONST HANDLE hOverlay, _In_ CONST DXGKARG_UPDATEOVERLAY* pUpdateOverlay);
+NTSTATUS APIENTRY BddDdiFlipOverlay(_In_ CONST HANDLE hOverlay, _In_ CONST DXGKARG_FLIPOVERLAY* pFlipOverlay);
+NTSTATUS APIENTRY BddDdiDestroyOverlay(_In_ CONST HANDLE hOverlay);
 NTSTATUS APIENTRY BddDdiAcquireSwizzlingRange(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_ACQUIRESWIZZLINGRANGE* pAcquireSwizzlingRange);
 NTSTATUS APIENTRY BddDdiReleaseSwizzlingRange(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_RELEASESWIZZLINGRANGE* pReleaseSwizzlingRange);
 NTSTATUS APIENTRY BddDdiStopCapture(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_STOPCAPTURE* pStopCapture);

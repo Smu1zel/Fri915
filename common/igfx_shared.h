@@ -157,6 +157,7 @@ typedef struct _IGFX_ADAPTER_STATS
 #define IGFX_FEATURE_TILES 1u
 #define IGFX_FEATURE_PICTURES 2u // Knows IGFX_EXEC_PICTURE
 #define IGFX_FEATURE_VIDEO 4u // Knows IGFX_EXEC_VIDEO
+#define IGFX_FEATURE_OVERLAY 8u
 
 typedef struct _IGFX_ALLOCATION_PRIVDATA
 {
@@ -173,8 +174,29 @@ typedef struct _IGFX_ALLOCATION_PRIVDATA
     UINT32 RefreshNumerator;
     UINT32 RefreshDenominator;
     UINT32 GdiType;      // D3DKMDT_GDISURFACETYPE of a GDI surface, else zero
+    UINT32 Overlay;      // May be shown as an IGFX_OVERLAY
 } IGFX_ALLOCATION_PRIVDATA;
 // Without the refresh rate, as programs built before it was added send it
 #define IGFX_ALLOC_PRIVDATA_MIN_SIZE 32u
+
+// The hardware overlay shows a surface on top of the picture without changing it. Private data
+// of the overlay functions. Needs IGFX_FEATURE_OVERLAY and an allocation made for it.
+#define IGFX_OVERLAY_MAGIC 0x4F474658u
+#define IGFX_OVERLAY_YUY2 0u
+#define IGFX_OVERLAY_UYVY 1u
+#define IGFX_OVERLAY_PLANAR 2u     // Color planes with half the width and height
+#define IGFX_OVERLAY_RGB32 3u
+#define IGFX_OVERLAY_KEY 1u        // Only where the picture has this color
+#define IGFX_OVERLAY_TOP 2u        // Every other row, for interlaced films
+#define IGFX_OVERLAY_BOTTOM 4u
+typedef struct _IGFX_OVERLAY
+{
+    UINT32 Magic, Format, Flags;
+    UINT32 Width, Height;       // Of the surface
+    UINT32 Pitch, ColorPitch;
+    UINT32 OffsetU, OffsetV;
+    UINT32 Key;                 // X8R8G8B8 or R5G6B5, like the picture
+    UINT32 Luma, Chroma;        // Contrast << 18 | brightness, and sine << 16 | cosine of the hue
+} IGFX_OVERLAY;
 
 #endif // _IGFX_SHARED_H_

@@ -24,6 +24,7 @@ Environment:
 #include "intel_regs_common.hxx"
 #include "intel_blt.hxx"
 #include "gen3_flip.hxx"
+#include "../../common/igfx_shared.h"
 
 #define IGFX_LOG_PREFIX "[igfxkmd] "
 
@@ -83,6 +84,14 @@ typedef struct _INTEL_DISPLAY_TIMING
 
 typedef struct _INTEL_HW_DEVICE INTEL_HW_DEVICE;
 
+// A surface that the display shows on top of the picture
+struct INTEL_OVERLAY
+{
+    IGFX_OVERLAY Info;     // Checked against the size of the allocation
+    RECT         Src, Dst; // In the surface and on the screen
+    ULONG        Offset;   // Of the allocation in the aperture
+};
+
 typedef struct _INTEL_HW_OPS
 {
     NTSTATUS (*Init)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo);
@@ -115,6 +124,7 @@ typedef struct _INTEL_HW_OPS
     VOID     (*CopyPicture)(_Inout_ INTEL_HW_DEVICE* Dev);
     VOID     (*ReserveShadow)(_Inout_ INTEL_HW_DEVICE* Dev);
     VOID     (*ReleaseShadow)(_Inout_ INTEL_HW_DEVICE* Dev);
+    NTSTATUS (*SetOverlay)(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay);
 } INTEL_HW_OPS;
 
 // What the GPU was doing when it stopped
@@ -236,6 +246,18 @@ typedef struct _INTEL_HW_DEVICE
     BOOLEAN                CursorAllowed;   // The pipe is running and not blanked
     BOOLEAN                CursorShown;
 
+    // Hardware overlay. NULL without memory for its settings.
+    FAST_MUTEX             OverlayMutex;
+    ULONG*                 OverlayPage;     // Read by the display
+    ULONG*                 OverlayDraft;    // For the CPU
+    ULONG                  OverlayHwAddress; // Physical, or a GTT offset on G33
+    ULONG                  OverlaySequence;
+    INTEL_OVERLAY          Overlay;         // What Windows wants to show
+    BOOLEAN                OverlayWanted;
+    BOOLEAN                OverlayAllowed;  // The pipe is running and not blanked
+    BOOLEAN                OverlayOn;
+    ULONG                  OverlayUnderruns;
+
     ULONG                  Gamma[256];      // Palette of the pipe: red << 16 | green << 8 | blue
 
     // Power. While Powered is FALSE the registers read as all ones.
@@ -331,6 +353,10 @@ NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* 
 NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
 NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
 VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev); // Before a bug check, at any IRQL
+
+// NULL turns it off. What cannot be shown for now appears as soon as that changes. Fails if
+// there is no overlay, or none in this mode. At PASSIVE_LEVEL.
+NTSTATUS IntelHwSetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay);
 
 // For the picture and the pointer. Stays through mode changes and sleep.
 VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(256) const ULONG* Entries);

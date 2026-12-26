@@ -26,6 +26,7 @@ Environment:
 #include "gen3_panel.hxx"
 #include "gen3_timing.hxx"
 #include "gen3_cursor.hxx"
+#include "gen3_overlay_hw.hxx"
 #include "gen3_gamma.hxx"
 #include "gen3_power.hxx"
 #include "intel_render.hxx"
@@ -469,6 +470,7 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
     Gen3InitCoreClock(Dev);
     Gen3DetectOutput(Dev);
     Gen3CursorInit(Dev);
+    Gen3OverlayInit(Dev);
     Gen3GammaLinear(Dev->Gamma);
     return Gen3InitRingBuffer(Dev);
 }
@@ -477,6 +479,7 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
+    Gen3OverlayCleanup(Dev); // Needs the ring
     Gen3CursorCleanup(Dev);
     Gen3PowerCleanup(Dev);
 
@@ -697,6 +700,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
         Dev->PlaneWaits = !(IntelRead32(Dev, INTEL_REG_DSPACNTR) & GEN3_DISPPLANE_ENABLE);
         Gen3SetOutput(Dev, TRUE);
         Gen3CursorAllow(Dev, TRUE);
+        Gen3OverlayAllow(Dev, TRUE);
         IGFX_LOG_INFO("Gen3SetMode: %lux%lu is already set", Timing->HActive, Timing->VActive);
         return STATUS_SUCCESS;
     }
@@ -732,6 +736,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     Dev->ModeSet = FALSE;
     Gen3CursorAllow(Dev, FALSE);
+    Gen3OverlayAllow(Dev, FALSE);
 
     // The BIOS may have lit either port from either pipe. Blank both ports first.
     Gen3SdvoDisable(Dev);
@@ -897,6 +902,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     Dev->ModeSet = TRUE;
     Dev->PlaneWaits = TRUE;
     Gen3CursorAllow(Dev, TRUE);
+    Gen3OverlayAllow(Dev, TRUE);
     Gen3DumpState(Dev);
     return STATUS_SUCCESS;
 }
@@ -1141,6 +1147,7 @@ static VOID Gen3ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible)
     if (Dev->MmioBase == NULL) return;
     Dev->PlaneWaits = FALSE;
     Gen3CursorAllow(Dev, Visible);
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL) Gen3OverlayAllow(Dev, Visible);
     ULONG Control = IntelRead32(Dev, INTEL_REG_DSPACNTR);
     const ULONG Wanted = Visible ? (Control | GEN3_DISPPLANE_ENABLE) : (Control & ~GEN3_DISPPLANE_ENABLE);
     if (Wanted == Control) return;
@@ -1297,6 +1304,50 @@ static VOID Gen3CopyPicture(_Inout_ INTEL_HW_DEVICE* Dev)
     KeAcquireSpinLock(&Dev->RingLock, &OldIrql);
     if (!Dev->SubmissionStopped && Dev->Powered) Gen3EmitCopy(Dev, FALSE);
     KeReleaseSpinLock(&Dev->RingLock, OldIrql);
+}
+
+BOOLEAN Gen3SwitchOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(Count) const ULONG* Packet, _In_ ULONG Count)
+{
+    if (!Dev->RingInitialized) return FALSE;
+    const ULONG Fence[] = { GEN3_MI_STORE_DWORD_INDEX, GEN3_HWS_OVERLAY_INDEX << GEN3_MI_STORE_DWORD_INDEX_SHIFT,
+                            ++Dev->OverlaySequence, GEN3_MI_NOOP };
+    const ULONGLONG End = KeQueryInterruptTime() + 500 * 10000ULL;
+    BOOLEAN Sent = FALSE;
+    while (!Sent && KeQueryInterruptTime() < End)
+    {
+        KIRQL OldIrql;
+        KeAcquireSpinLock(&Dev->RingLock, &OldIrql);
+        if (Dev->SubmissionStopped || !Dev->Powered)
+        {
+            KeReleaseSpinLock(&Dev->RingLock, OldIrql);
+            return FALSE;
+        }
+        const ULONG Bytes = (Count + RTL_NUMBER_OF(Fence)) * sizeof(ULONG);
+        const ULONG Pad = Gen3WrapBytes(Dev->RingTail, Bytes);
+        const ULONG Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
+        Sent = Head < GEN3_RING_SIZE && Gen3FreeBytes(Head, Dev->RingTail) >= Bytes + Pad;
+        if (Sent)
+        {
+            for (ULONG i = 0; i < Pad; i += 4) Gen3RingEmit(Dev, GEN3_MI_NOOP);
+            for (ULONG i = 0; i < Count; ++i) Gen3RingEmit(Dev, Packet[i]);
+            for (ULONG i = 0; i < RTL_NUMBER_OF(Fence); ++i) Gen3RingEmit(Dev, Fence[i]);
+            KeMemoryBarrier();
+            if (Dev->ChipsetFlushPage != NULL) WRITE_REGISTER_ULONG(Dev->ChipsetFlushPage, 1);
+            const KIRQL FlipIrql = Gen3LockFlip(Dev);
+            Dev->RingReady = Dev->RingTail;
+            if (!Dev->Flip.Held) Gen3StartRing(Dev);
+            Gen3UnlockFlip(Dev, FlipIrql);
+        }
+        KeReleaseSpinLock(&Dev->RingLock, OldIrql);
+        if (!Sent) Gen3SleepMs(1);
+    }
+    // A GPU that hangs is about to be reset, and that must not wait for us.
+    while (Sent && !*(volatile BOOLEAN*)&Dev->SubmissionStopped && KeQueryInterruptTime() < End)
+    {
+        if (Dev->HwsCpuBase[GEN3_HWS_OVERLAY_INDEX] == Dev->OverlaySequence) return TRUE;
+        Gen3SleepMs(1);
+    }
+    return FALSE;
 }
 
 // The front surface may have an old picture, see GEN3_TWIN. Copy the right one to it and
@@ -1738,7 +1789,8 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3SetOutput,
     Gen3CopyPicture,
     Gen3ReserveShadow,
-    Gen3ReleaseShadow
+    Gen3ReleaseShadow,
+    Gen3SetOverlay
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

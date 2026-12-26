@@ -262,6 +262,7 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
     RtlZeroMemory(Dev, sizeof(*Dev));
     KeInitializeSpinLock(&Dev->FlipLock);
     ExInitializeFastMutex(&Dev->ShadowMutex);
+    ExInitializeFastMutex(&Dev->OverlayMutex);
 
     // Read standard PCI configuration header (first 64 bytes)
     PCI_COMMON_HEADER PciHeader;
@@ -404,6 +405,17 @@ VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
     {
         Dev->Ops->SetOutput(Dev, On);
     }
+}
+
+NTSTATUS IntelHwSetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay)
+{
+    PAGED_CODE();
+
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetOverlay == NULL))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+    return Dev->Ops->SetOverlay(Dev, Overlay);
 }
 
 VOID IntelHwReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev)

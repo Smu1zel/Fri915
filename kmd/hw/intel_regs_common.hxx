@@ -76,6 +76,9 @@ Environment:
 #define INTEL_REG_DSPCLK_GATE_D     0x06200
 #define INTEL_REG_RENCLK_GATE_D1    0x06204
 #define INTEL_REG_RENCLK_GATE_D2    0x06208
+#define INTEL_REG_OVADD             0x30000 // Address of the settings of the overlay
+#define INTEL_REG_DOVSTA            0x30008
+#define INTEL_REG_OGAMC5            0x30010 // Down to OGAMC0 at 0x30024
 #define INTEL_REG_HTOTAL_A          0x60000
 #define INTEL_REG_HBLANK_A          0x60004
 #define INTEL_REG_HSYNC_A           0x60008

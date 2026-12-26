@@ -328,7 +328,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             }
             pDriverCaps->InterruptMessageNumber = 0;
             pDriverCaps->NumberOfSwizzlingRanges = 0;
-            pDriverCaps->MaxOverlays = 0;
+            pDriverCaps->MaxOverlays = m_HwDevice.OverlayPage != NULL ? 1 : 0;
             pDriverCaps->GammaRampCaps.Value = 0;
             pDriverCaps->GammaRampCaps.Gamma_Rgb256x3x16 = 1;
             pDriverCaps->PresentationCaps.NoScreenToScreenBlt = 1;
@@ -435,7 +435,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             Info->ApertureSize = m_HwDevice.VidMmApertureSize;
             if (pQueryAdapterInfo->OutputDataSize >= sizeof(IGFX_ADAPTER_INFO))
                 Info->Features = (IntelHasUnfencedTiles(&m_HwDevice) ? IGFX_FEATURE_TILES | IGFX_FEATURE_PICTURES : 0) |
-                                 (IntelHasVideo(&m_HwDevice) ? IGFX_FEATURE_VIDEO : 0);
+                                 (IntelHasVideo(&m_HwDevice) ? IGFX_FEATURE_VIDEO : 0) |
+                                 (m_HwDevice.OverlayPage != NULL ? IGFX_FEATURE_OVERLAY : 0);
             if (pQueryAdapterInfo->OutputDataSize >= sizeof(IGFX_ADAPTER_STATS))
             {
                 IGFX_ADAPTER_STATS* Stats = (IGFX_ADAPTER_STATS*)Info;

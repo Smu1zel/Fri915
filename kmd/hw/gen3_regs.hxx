@@ -33,6 +33,7 @@ Environment:
 #define GEN3_GTT_HWS_OFFSET             (GEN3_GTT_VIDMM_BASE - 4096u) // Status page on G33-class parts
 #define GEN3_CURSOR_SIZE                (64u * 1024u)          // Mouse pointer images
 #define GEN3_GTT_CURSOR_OFFSET          (GEN3_GTT_VIDMM_BASE - 128u * 1024u) // G33-class parts
+#define GEN3_GTT_OVERLAY_OFFSET         (GEN3_GTT_VIDMM_BASE - 64u * 1024u) // Settings of the overlay, one page, same parts
 #define GEN3_PIPEDSL_LINE_MASK          0x00000FFFu
 
 // Memory that the BIOS keeps for graphics, from the GMCH graphics control register. The page
@@ -68,6 +69,7 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 #define GEN3_HWS_FENCE_INDEX            0x20u
 #define GEN3_HWS_PREEMPT_INDEX          0x22u   // 0x21 belongs to the debug smoke test
 #define GEN3_HWS_COPY_INDEX             0x23u   // Last picture copied for the screen
+#define GEN3_HWS_OVERLAY_INDEX          0x24u   // Last switch of the overlay
 #define GEN3_SHADOW_MAX                 (10u * 1024u * 1024u)  // Room for one such picture, 1920x1200x32
 
 // Gen 3 Interrupt Bits (IER / IIR / IMR / ISR)
@@ -110,6 +112,13 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 #define GEN3_MI_BATCH_BUFFER_START      GEN3_MI_INSTR(0x31u, 2u << 6)
 #define GEN3_MI_BATCH_BUFFER_END        GEN3_MI_INSTR(0x0Au, 0u)
 #define GEN3_BATCH_NON_SECURE           1u
+#define GEN3_MI_WAIT_FOR_OVERLAY        GEN3_MI_INSTR(0x03u, 1u << 16)
+#define GEN3_MI_OVERLAY_CONTINUE        GEN3_MI_INSTR(0x11u, 0u << 21)
+#define GEN3_MI_OVERLAY_ON              GEN3_MI_INSTR(0x11u, 1u << 21)
+#define GEN3_MI_OVERLAY_OFF             GEN3_MI_INSTR(0x11u, 2u << 21)
+#define GEN3_OVERLAY_LOAD_FILTER        1u          // In the address of the settings
+#define GEN3_DOVSTA_LOADED              (1u << 31)  // The display has read the settings
+#define GEN3_DOVSTA_UNDERRUN            (1u << 17)
 
 // Linear XY blits, including the 32-bit alpha and RGB write enables.
 #define GEN3_XY_COLOR_BLT32             0x54300004u

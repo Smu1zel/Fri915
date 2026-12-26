@@ -25,6 +25,7 @@ Environment:
 #include "gen3_video.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_gdi.hxx"
+#include "gen3_overlay.hxx"
 
 // VidSch tracks relocations in DMA memory. The full command stays in
 // driver-resident private data so SubmitCommand needs no CPU aperture VA.
@@ -181,6 +182,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
             return STATUS_NO_MEMORY;
         }
         RtlZeroMemory(Alloc, sizeof(*Alloc));
+        BOOLEAN Overlay = FALSE;
 
         if ((pInfo->pPrivateDriverData != NULL) &&
             (pInfo->PrivateDriverDataSize >= IGFX_ALLOC_PRIVDATA_MIN_SIZE))
@@ -195,7 +197,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
                 Alloc->Format = (D3DDDIFORMAT)Priv->Format;
                 Alloc->Size = AlignUp(max(Priv->Size, PAGE_SIZE), PAGE_SIZE);
                 Alloc->IsPrimary = (Priv->IsPrimary != 0);
-                if (pInfo->PrivateDriverDataSize >= sizeof(*Priv)) Alloc->GdiType = Priv->GdiType;
+                if (pInfo->PrivateDriverDataSize >= FIELD_OFFSET(IGFX_ALLOCATION_PRIVDATA, Overlay)) Alloc->GdiType = Priv->GdiType;
+                if (pInfo->PrivateDriverDataSize >= sizeof(*Priv)) Overlay = Priv->Overlay != 0;
                 if (Alloc->IsPrimary &&
                     (pInfo->PrivateDriverDataSize >= FIELD_OFFSET(IGFX_ALLOCATION_PRIVDATA, GdiType)))
                 {
@@ -243,6 +246,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
         pInfo->pAllocationUsageHint = NULL;
         pInfo->Flags.Value = 0;
         pInfo->Flags.CpuVisible = 1;
+        if (Overlay && !Alloc->IsPrimary) pInfo->Flags.Overlay = 1;
         // The CPU reads and writes these all the time. The rest stays write-combined.
         if (!Alloc->IsPrimary && (Alloc->GdiType == D3DKMDT_GDISURFACE_STAGING_CPUVISIBLE ||
                                   Alloc->GdiType == D3DKMDT_GDISURFACE_EXISTINGSYSMEM))
@@ -317,6 +321,82 @@ NTSTATUS BASIC_DISPLAY_DRIVER::DescribeAllocation(_Inout_ DXGKARG_DESCRIBEALLOCA
     }
     pDescribeAllocation->PrivateDriverFormatAttribute = 0;
 
+    return STATUS_SUCCESS;
+}
+
+// Take over what the user-mode driver and Windows say about a surface. All of it comes from a
+// program and is checked against the allocation.
+static NTSTATUS SetOverlaySource(_Inout_ INTEL_OVERLAY* Shown, _In_ const INTEL_HW_DEVICE* Dev, _In_ HANDLE hAllocation,
+                                 _In_ PHYSICAL_ADDRESS Address, _In_ UINT SegmentId,
+                                 _In_opt_ const VOID* PrivateData, _In_ UINT PrivateBytes)
+{
+    PAGED_CODE();
+
+    const IGFX_ALLOCATION* Alloc = (const IGFX_ALLOCATION*)hAllocation;
+    if (PrivateData != NULL && PrivateBytes >= sizeof(IGFX_OVERLAY)) RtlCopyMemory(&Shown->Info, PrivateData, sizeof(IGFX_OVERLAY));
+    if (Alloc == NULL || SegmentId != 1 || Address.HighPart != 0 || Address.LowPart >= Dev->VidMmApertureSize ||
+        Alloc->Size > Dev->VidMmApertureSize - Address.LowPart || !Gen3OverlayValid(Shown->Info, Alloc->Size))
+    {
+        IGFX_LOG_ERR("Overlay refused: format %lu, %lux%lu, pitch %lu, segment %u, offset %08X", Shown->Info.Format,
+                     Shown->Info.Width, Shown->Info.Height, Shown->Info.Pitch, SegmentId, Address.LowPart);
+        return STATUS_INVALID_PARAMETER;
+    }
+    Shown->Offset = Dev->VidMmApertureOffset + Address.LowPart;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::CreateOverlay(_Inout_ DXGKARG_CREATEOVERLAY* pCreateOverlay)
+{
+    PAGED_CODE();
+
+    if (pCreateOverlay == NULL || pCreateOverlay->VidPnSourceId >= MAX_VIEWS) return STATUS_INVALID_PARAMETER;
+    IGFX_OVERLAY_OBJECT* Overlay = new (BDD_POOL_TYPE::NonPaged) IGFX_OVERLAY_OBJECT;
+    if (Overlay == NULL) return STATUS_NO_MEMORY;
+    RtlZeroMemory(Overlay, sizeof(*Overlay));
+    Overlay->Adapter = this;
+    const NTSTATUS Status = UpdateOverlay(Overlay, &pCreateOverlay->OverlayInfo);
+    if (!NT_SUCCESS(Status))
+    {
+        delete Overlay;
+        return Status;
+    }
+    pCreateOverlay->hOverlay = Overlay;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::UpdateOverlay(_Inout_ IGFX_OVERLAY_OBJECT* Overlay, _In_ CONST DXGK_OVERLAYINFO* Info)
+{
+    PAGED_CODE();
+
+    INTEL_OVERLAY Shown = Overlay->Shown;
+    Shown.Src = Info->SrcRect;
+    Shown.Dst = Info->DstRect;
+    const NTSTATUS Status = SetOverlaySource(&Shown, &m_HwDevice, Info->hAllocation, Info->PhysicalAddress,
+                                             Info->SegmentId, Info->pPrivateDriverData, Info->PrivateDriverDataSize);
+    if (!NT_SUCCESS(Status)) return Status;
+    Overlay->Shown = Shown;
+    return IntelHwSetOverlay(&m_HwDevice, &Shown);
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::FlipOverlay(_Inout_ IGFX_OVERLAY_OBJECT* Overlay, _In_ CONST DXGKARG_FLIPOVERLAY* pFlipOverlay)
+{
+    PAGED_CODE();
+
+    INTEL_OVERLAY Shown = Overlay->Shown;
+    const NTSTATUS Status = SetOverlaySource(&Shown, &m_HwDevice, pFlipOverlay->hSource, pFlipOverlay->SrcPhysicalAddress,
+                                             pFlipOverlay->SrcSegmentId, pFlipOverlay->pPrivateDriverData,
+                                             pFlipOverlay->PrivateDriverDataSize);
+    if (!NT_SUCCESS(Status)) return Status;
+    Overlay->Shown = Shown;
+    return IntelHwSetOverlay(&m_HwDevice, &Shown);
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::DestroyOverlay(_In_ IGFX_OVERLAY_OBJECT* Overlay)
+{
+    PAGED_CODE();
+
+    IntelHwSetOverlay(&m_HwDevice, NULL);
+    delete Overlay;
     return STATUS_SUCCESS;
 }
 

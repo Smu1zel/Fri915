@@ -26,6 +26,7 @@ Environment:
 #include "gen3_sdvo.hxx"
 #include "gen3_panel.hxx"
 #include "gen3_cursor.hxx"
+#include "gen3_overlay_hw.hxx"
 #include "gen3_power.hxx"
 
 #pragma code_seg("PAGE")
@@ -170,6 +171,7 @@ static VOID DisplayOff(_Inout_ INTEL_HW_DEVICE* Dev)
 static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
 {
     Gen3CursorAllow(Dev, FALSE);
+    if (Dev->SubmissionStopped) Gen3OverlayLost(Dev);
     if (!KeepDisplay)
     {
         Gen3SetOutput(Dev, FALSE);
@@ -192,6 +194,7 @@ static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
 // Windows has stopped sending work. Let the chip finish what it has.
 static VOID FinishWork(_Inout_ INTEL_HW_DEVICE* Dev)
 {
+    Gen3OverlayAllow(Dev, FALSE);
     ULONG Head = 0, Waited = 0;
     for (; Waited < 100; ++Waited)
     {

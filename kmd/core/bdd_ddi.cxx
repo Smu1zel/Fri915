@@ -79,6 +79,10 @@ DriverEntry(
 
     // Display / VidPN DDIs
     InitialData.DxgkDdiSetPalette                   = BddDdiSetPalette;
+    InitialData.DxgkDdiCreateOverlay                = BddDdiCreateOverlay;
+    InitialData.DxgkDdiUpdateOverlay                = BddDdiUpdateOverlay;
+    InitialData.DxgkDdiFlipOverlay                  = BddDdiFlipOverlay;
+    InitialData.DxgkDdiDestroyOverlay               = BddDdiDestroyOverlay;
     InitialData.DxgkDdiSetPointerPosition           = BddDdiSetPointerPosition;
     InitialData.DxgkDdiSetPointerShape              = BddDdiSetPointerShape;
     InitialData.DxgkDdiIsSupportedVidPn             = BddDdiIsSupportedVidPn;
@@ -667,6 +671,33 @@ NTSTATUS APIENTRY BddDdiSetDisplayPrivateDriverFormat(_In_ CONST HANDLE hAdapter
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pSetDisplayPrivateDriverFormat);
     return STATUS_SUCCESS;
+}
+
+NTSTATUS APIENTRY BddDdiCreateOverlay(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_CREATEOVERLAY* pCreateOverlay)
+{
+    PAGED_CODE();
+    return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->CreateOverlay(pCreateOverlay);
+}
+
+NTSTATUS APIENTRY BddDdiUpdateOverlay(_In_ CONST HANDLE hOverlay, _In_ CONST DXGKARG_UPDATEOVERLAY* pUpdateOverlay)
+{
+    PAGED_CODE();
+    IGFX_OVERLAY_OBJECT* Overlay = reinterpret_cast<IGFX_OVERLAY_OBJECT*>(hOverlay);
+    return Overlay->Adapter->UpdateOverlay(Overlay, &pUpdateOverlay->OverlayInfo);
+}
+
+NTSTATUS APIENTRY BddDdiFlipOverlay(_In_ CONST HANDLE hOverlay, _In_ CONST DXGKARG_FLIPOVERLAY* pFlipOverlay)
+{
+    PAGED_CODE();
+    IGFX_OVERLAY_OBJECT* Overlay = reinterpret_cast<IGFX_OVERLAY_OBJECT*>(hOverlay);
+    return Overlay->Adapter->FlipOverlay(Overlay, pFlipOverlay);
+}
+
+NTSTATUS APIENTRY BddDdiDestroyOverlay(_In_ CONST HANDLE hOverlay)
+{
+    PAGED_CODE();
+    IGFX_OVERLAY_OBJECT* Overlay = reinterpret_cast<IGFX_OVERLAY_OBJECT*>(hOverlay);
+    return Overlay->Adapter->DestroyOverlay(Overlay);
 }
 
 NTSTATUS BddDdiLinkDevice(_In_ CONST PDEVICE_OBJECT PhysicalDeviceObject, _In_ CONST PVOID MiniportDeviceContext, _Inout_ PLINKED_DEVICE LinkedDevice)

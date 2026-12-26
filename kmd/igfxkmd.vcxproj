@@ -117,6 +117,7 @@
     <ClCompile Include="hw\gen3_hw.cxx" />
     <ClCompile Include="hw\gen3_sdvo.cxx" />
     <ClCompile Include="hw\gen3_cursor.cxx" />
+    <ClCompile Include="hw\gen3_overlay.cxx" />
     <ClCompile Include="hw\gen3_power.cxx" />
     <ClCompile Include="hw\gen3_panel.cxx" />
     <ResourceCompile Include="igfxkmd.rc" />
@@ -137,6 +138,8 @@
     <ClInclude Include="hw\gen3_regs.hxx" />
     <ClInclude Include="hw\gen3_sdvo.hxx" />
     <ClInclude Include="hw\gen3_cursor.hxx" />
+    <ClInclude Include="hw\gen3_overlay.hxx" />
+    <ClInclude Include="hw\gen3_overlay_hw.hxx" />
     <ClInclude Include="hw\gen3_gamma.hxx" />
     <ClInclude Include="hw\gen3_power.hxx" />
     <ClInclude Include="hw\gen3_panel.hxx" />

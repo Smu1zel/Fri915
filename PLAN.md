@@ -352,7 +352,15 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] The rest of Direct3D 9, all rare (8.14.1.34): the formats L6V5U5 and A4L4, the 4x4 texture filters (pyramidal and Gaussian, `d3d9-check` compares them with calculated values), and color keys for textures of Direct3D 7 and older (`COLORKEYENABLE` and `COLORKEYBLENDENABLE`, checked by `d3d7-check` in five formats). A4L4 uses the palette of the chip and the filters its two tables of coefficients. The stream validator lets these three packets through. The hardware has four color keys for all textures, a fifth one at the same time is ignored.
   - Video, level with it: MPEG-2 motion compensation, bob and adaptive deinterlacing, color controls. The noise and detail filters, inverse telecine, DXVA-HD and the decoders for VC-1 and H.264 are there for other chips. The feature table of the Q35 (`InitBlkGBQ35SkuTable`) leaves them out.
   - [x] The video processors also write YUY2 (8.14.1.34), from every format they read, scaled and deinterlaced as well. The 3D pipeline draws luma and chroma into a surface of full size and packs two pixels into one. `video-check process` tests all formats, including the conversion between BT.601 and BT.709.
-  - [ ] Still missing in video: the hardware overlay, and content protection (OPM and HDCP, which only protected films need).
+  - [x] The hardware overlay (8.14.1.34, `hw/gen3_overlay.cxx`): the display scales a film and converts its colors by itself. YUY2, UYVY, YV12, IMC3 and RGB, with a color key, single fields, brightness, contrast, saturation and hue.
+    - Direct3D 9Ex has it through overlay swap chains on Windows 7 and newer. DirectDraw has it only while Aero is off, so Windows 7 only. Both limits are those of Windows, it does not ask the driver.
+    - `overlay-check` shows a test picture. A copy of the screen has the color key instead of it, so look at the monitor. Colors and edges were compared in the video signal, at 0.75, 1, 1.25 and 1.5 times the size: they are in the right place to the pixel.
+    - `overlay-test` calculates 400,000 windows on the build PC and checks that the display never reads outside of the surface.
+    - Works while the window moves and leaves the screen, in 16-bit modes, after changes of the mode, when the program is killed and after a reset of the GPU.
+    - After a change of the mode Windows itself refuses a new overlay for about four seconds, until Aero is back.
+    - The chip only has the colors of BT.601 and cannot stretch RGB from 16 to 235, so Direct3D gets no RGB overlay. The hue turns by 90 degrees at most, as with Intel's driver.
+    - [ ] The 915 and 945 read the settings from a physical address. Not tested.
+  - Left out: content protection (OPM and HDCP). Only protected films need it, and HDCP takes keys under license.
   - OpenGL, ahead of it: 2.1 with 182 extensions.
   - [x] The six old names of the 74 in `ig4icd32.dll` that ours lacked (8.14.1.34), checked by `gl-check`:
     - `GL_EXT_paletted_texture`: the chip has only one palette for all textures, so the indices stay in system memory and the texture gets the colors that belong to them. A new palette fills it again. Indices have 1 to 16 bits.
