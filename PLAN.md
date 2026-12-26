@@ -382,7 +382,8 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - The 945 and later report it by interrupt, if the DVI encoder can do so as well. The 915 has no such interrupt. There, and with other encoders, a thread asks every 10 seconds whether an EDID answers, which takes 2 ms.
     - Windows always sees a connected monitor, because a screen without an EDID cannot be told from none. Only a different EDID counts as a new monitor. Laptops with a panel stay with what they started with.
     - Tested on the Q35 (Windows 7) with a test build that pretended a changed EDID, once with other modes, with the interrupt set up and with the polling. The driver also looks after sleep.
-    - [ ] No cable has been pulled yet, and the change between VGA and DVI has not run.
+    - [x] The DVI cable of the Q35 was pulled and plugged in again (Windows 10, 2026-12-26). The picture came back at 1280x720 and Windows was not told of a new monitor, as intended for the same EDID. The PC had slept that night, so the cable may have moved during the sleep. No kernel log was running.
+    - [ ] Not seen yet with a real cable: the interrupt in the kernel log, and a different monitor. The change between VGA and DVI has not run.
   - [x] The refresh interrupt stops on a still screen (8.14.1.37, `VSyncPowerSaveAware`). An idle desktop on the Q35 has 60 interrupts per second less.
   - [ ] A second monitor (clone and extended). The driver keeps one mode, one flip queue, one pointer and one palette, so all of these have to exist per pipe. Needs a PC with two monitors for testing.
   - [ ] TV output of the 915GM and 945GM. No such PC for testing.
