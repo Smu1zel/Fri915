@@ -1,4 +1,4 @@
-// MS-PL. Host test of igfxumd32.dll. It plays the Direct3D 9 runtime and needs
+// MS-PL. Host test of igfxumd32.dll and igfxumd64.dll. It plays the Direct3D 9 runtime and needs
 // no graphics hardware:
 //   umd-check pixels [dll]   draws with softpipe and checks the results
 //   umd-check streams [dll]  runs the i915 driver and passes every command
@@ -1186,7 +1186,11 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS* e)
 {
     char name[MAX_PATH] = "";
     HMODULE m = NULL;
+#ifdef _WIN64
+    void** frame = (void**)e->ContextRecord->Rbp; // Often used for something else, then only the first line is right
+#else
     void** frame = (void**)e->ContextRecord->Ebp;
+#endif
     void* at = e->ExceptionRecord->ExceptionAddress;
     printf("CRASH %08lx in \"%s\"\n", e->ExceptionRecord->ExceptionCode, step);
     for (int i = 0; i < 12 && at; ++i)
@@ -1194,7 +1198,7 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS* e)
         GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)at, &m);
         if (m) GetModuleFileNameA(m, name, sizeof(name));
         printf("  %s+%lx\n", m ? strrchr(name, '\\') + 1 : "?", (unsigned long)((BYTE*)at - (BYTE*)m));
-        if (IsBadReadPtr(frame, 8)) break;
+        if (IsBadReadPtr(frame, 2 * sizeof(void*))) break;
         at = frame[1];
         frame = (void**)frame[0];
     }
@@ -1220,7 +1224,8 @@ int main(int argc, char** argv)
     SetUnhandledExceptionFilter(crashed);
     CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
     SetEnvironmentVariableA("FRI915_UMD", pixels ? "softpipe" : NULL);
-    HMODULE dll = LoadLibraryA(argc > 2 ? argv[2] : "igfxumd32.dll");
+    const char* path = argc > 2 ? argv[2] : sizeof(void*) == 8 ? "igfxumd64.dll" : "igfxumd32.dll";
+    HMODULE dll = LoadLibraryA(path);
     PFND3DDDI_OPENADAPTER open = dll ? (PFND3DDDI_OPENADAPTER)(void*)GetProcAddress(dll, "OpenAdapter") : NULL;
     if (!open)
     {
@@ -1292,7 +1297,7 @@ int main(int argc, char** argv)
         step = "unload";
         FreeLibrary(dll); // A thread that still compiles keeps it for a moment
         int wait = 0;
-        while (GetModuleHandleA("igfxumd32.dll") && wait < 500) Sleep(10), ++wait;
+        while (GetModuleHandleA(path) && wait < 500) Sleep(10), ++wait;
         expect(wait < 500, "the driver is still loaded");
     }
     printf("%s: %d checks, %d failures, %u streams\n", pixels ? "pixels" : threads ? "threads" : "streams", checks, failures, streams);
