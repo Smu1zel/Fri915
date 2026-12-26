@@ -3,6 +3,7 @@
  *   d3d9-check          all checks and a short speed test
  *   d3d9-check caps     what the driver reports */
 #define COBJMACROS
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -174,6 +175,8 @@ static void format_checks(void)
       {D3DFMT_G16R16, 4, 0x40008000, 0xbf9fff, 0xffffff, "G16R16"},
       {D3DFMT_L16, 2, 0x4000, 0x9f9f9f, 0xffffff, "L16"},
       {D3DFMT_A8L8, 2, 0x4080, 0xbfbfbf, 0x9f9f9f, "A8L8"},
+      {D3DFMT_L6V5U5, 2, 0x4308, 0xc33ba0, 0xffffff, "L6V5U5"},
+      {D3DFMT_A4L4, 1, 0x4a, 0xd4d4d4, 0xa1a1a1, "A4L4"},
    };
    static const DWORD head[] = {
       0xffff0200, 0x05000051, 0xa00f0000, 0x3f000000, 0x3f000000, 0x3f000000, 0x3f000000, /* def c0, .5 */
@@ -219,6 +222,63 @@ static void format_checks(void)
    OK(IDirect3DDevice9_SetPixelShader(dev, NULL));
    if (color) IDirect3DPixelShader9_Release(color);
    if (alpha) IDirect3DPixelShader9_Release(alpha);
+}
+
+/* What the texel at this distance adds to a pixel */
+static double texel_weight(DWORD filter, double d)
+{
+   const double s = 1 / (2 * .6 * .6), t = d - floor(d);
+   d = fabs(d);
+   if (filter == D3DTEXF_LINEAR) return d < 1 ? 1 - d : 0;
+   if (d >= 2) return 0;
+   if (filter == D3DTEXF_PYRAMIDALQUAD) return (2 - d) / 4;
+   return exp(-d * d * s) / (exp(-t * t * s) + exp(-(1 + t) * (1 + t) * s) +
+                             exp(-(1 - t) * (1 - t) * s) + exp(-(2 - t) * (2 - t) * s));
+}
+
+/* One bright texel, 16 pixels wide, seen through the filters that weigh 4x4 texels */
+static void filter_checks(void)
+{
+   static const struct { DWORD filter, min_cap, mag_cap; const char *name; } all[] = {
+      {D3DTEXF_LINEAR, D3DPTFILTERCAPS_MINFLINEAR, D3DPTFILTERCAPS_MAGFLINEAR, "linear"},
+      {D3DTEXF_PYRAMIDALQUAD, D3DPTFILTERCAPS_MINFPYRAMIDALQUAD, D3DPTFILTERCAPS_MAGFPYRAMIDALQUAD, "pyramidal"},
+      {D3DTEXF_GAUSSIANQUAD, D3DPTFILTERCAPS_MINFGAUSSIANQUAD, D3DPTFILTERCAPS_MAGFGAUSSIANQUAD, "Gaussian"},
+   };
+   IDirect3DTexture9 *t = NULL;
+   D3DLOCKED_RECT l;
+   D3DCAPS9 caps;
+   begin("texture filters");
+   OK(IDirect3DDevice9_GetDeviceCaps(dev, &caps));
+   OK(IDirect3DDevice9_CreateTexture(dev, 8, 8, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t, NULL));
+   if (!t) return;
+   fill(t, 0, 8, 0xff000000, 0xff000000);
+   OK(IDirect3DTexture9_LockRect(t, 0, &l, NULL, 0));
+   ((DWORD *)((BYTE *)l.pBits + 4 * l.Pitch))[4] = 0xffffffff;
+   OK(IDirect3DTexture9_UnlockRect(t, 0));
+   for (unsigned i = 0; i < ARRAYSIZE(all); i++) {
+      if (!(caps.TextureFilterCaps & all[i].min_cap) || !(caps.TextureFilterCaps & all[i].mag_cap)) {
+         printf("  no %s filter\n", all[i].name);
+         continue;
+      }
+      clear(0);
+      OK(IDirect3DDevice9_BeginScene(dev));
+      OK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)t));
+      OK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, all[i].filter));
+      OK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MINFILTER, all[i].filter));
+      rect(0, 0, 128, 128, 0, 0xffffffff);
+      OK(IDirect3DDevice9_EndScene(dev));
+      fetch();
+      for (int y = 26; y < 124; y += 7)
+         for (int x = 26; x < 124; x += 5) {
+            const int c = (int)(255 * texel_weight(all[i].filter, (x + .5) / 16 - 4.5) *
+                                texel_weight(all[i].filter, (y + .5) / 16 - 4.5) + .5);
+            same(pixel_of(copy, x, y), c * 0x010101, 5, all[i].name, x, y);
+         }
+   }
+   OK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT));
+   OK(IDirect3DDevice9_SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT));
+   OK(IDirect3DDevice9_SetTexture(dev, 0, NULL));
+   IDirect3DTexture9_Release(t);
 }
 
 /* U moves the picture below by half its width. Its color is multiplied by L plus a quarter. */
@@ -924,6 +984,8 @@ int main(int argc, char **argv)
       deleted_shader_checks();
       defaults();
       format_checks();
+      defaults();
+      filter_checks();
       defaults();
       bump_checks();
       defaults();

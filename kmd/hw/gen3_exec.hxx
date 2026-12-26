@@ -134,9 +134,12 @@ private:
         case 0x81: return low == 1 ? 2 : Invalid;
         case 0x83: case 0x85: case 0x88: case 0x97: case 0x98: case 0x99: case 0x9a:
             return low == 0 ? 1 : Invalid;
+        case 0x86: return low == 2 ? 3 : Invalid; // Color key
         case 0x89: return low == 2 ? 3 : Invalid;
         case 0x8e: return low == 1 ? 2 : Invalid;
+        case 0x8f: return low == 15 ? 16 : Invalid; // Palette
         case 0x9c: return low == 5 ? 6 : Invalid;
+        case 0x9d: return low == 63 ? 64 : Invalid; // Coefficients of 4x4 filters
         default: return Invalid;
         }
     }

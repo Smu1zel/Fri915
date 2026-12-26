@@ -43,6 +43,75 @@ static DWORD pixel(IDirectDrawSurface7 *s, int x, int y)
    return v & 0xffffff;
 }
 
+/* Texels in the color of the key let the background through, or are transparent and
+ * black with blending. A texture without a key shows everything. */
+static void key_checks(IDirectDraw7 *dd, IDirect3DDevice7 *dev, IDirectDrawSurface7 *target)
+{
+   static const struct { const char *name; DWORD bits, a, r, g, b, key, other, color; } all[] = {
+      {"R5G6B5", 16, 0, 0xf800, 0x07e0, 0x001f, 0xf81f, 0x07e0, 0x00ff00},
+      {"X1R5G5B5", 16, 0, 0x7c00, 0x03e0, 0x001f, 0x3def, 0x7c00, 0xff0000},
+      {"A1R5G5B5", 16, 0x8000, 0x7c00, 0x03e0, 0x001f, 0x801f, 0xfc00, 0xff0000},
+      {"A4R4G4B4", 16, 0xf000, 0x0f00, 0x00f0, 0x000f, 0xf0f0, 0xff00, 0xff0000},
+      {"X8R8G8B8", 32, 0, 0xff0000, 0xff00, 0xff, 0x123456, 0x123457, 0x123457},
+      {"A8R8G8B8", 32, 0xff000000, 0xff0000, 0xff00, 0xff, 0xff123456, 0xff123556, 0x123556},
+   };
+   for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
+      IDirectDrawSurface7 *t = NULL;
+      DDSURFACEDESC2 d = {sizeof(d)}, l = {sizeof(l)};
+      d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+      d.dwWidth = d.dwHeight = 16;
+      d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY;
+      d.ddpfPixelFormat.dwSize = sizeof(d.ddpfPixelFormat);
+      d.ddpfPixelFormat.dwFlags = DDPF_RGB | (all[i].a ? DDPF_ALPHAPIXELS : 0);
+      d.ddpfPixelFormat.dwRGBBitCount = all[i].bits;
+      d.ddpfPixelFormat.dwRBitMask = all[i].r;
+      d.ddpfPixelFormat.dwGBitMask = all[i].g;
+      d.ddpfPixelFormat.dwBBitMask = all[i].b;
+      d.ddpfPixelFormat.dwRGBAlphaBitMask = all[i].a;
+      if (FAILED(IDirectDraw7_CreateSurface(dd, &d, &t, NULL))) {
+         printf("  no %s texture\n", all[i].name);
+         continue;
+      }
+      OK(IDirectDrawSurface7_Lock(t, NULL, &l, DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL));
+      for (int y = 0; y < 16; y++)
+         for (int x = 0; x < 16; x++) {
+            const DWORD c = x < 8 ? all[i].key : all[i].other;
+            memcpy((BYTE *)l.lpSurface + y * l.lPitch + x * all[i].bits / 8, &c, all[i].bits / 8);
+         }
+      OK(IDirectDrawSurface7_Unlock(t, NULL));
+      for (int mode = 0; mode < 4; mode++) { /* no key, off, on, blended */
+         static const char *const modes[] = {"without a key", "key off", "key on", "key blended"};
+         const DWORD left = mode < 2 ? ~0u : mode == 2 ? 0x204060 : 0;
+         DDCOLORKEY key = {all[i].key, all[i].key};
+         char what[64];
+         if (mode == 1) OK(IDirectDrawSurface7_SetColorKey(t, DDCKEY_SRCBLT, &key));
+         OK(IDirect3DDevice7_Clear(dev, 0, NULL, D3DCLEAR_TARGET, 0xff204060, 1, 0));
+         OK(IDirect3DDevice7_BeginScene(dev));
+         IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_LIGHTING, FALSE);
+         IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_ZENABLE, FALSE);
+         IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_CULLMODE, D3DCULL_NONE);
+         IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_COLORKEYENABLE, mode != 1);
+         IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_COLORKEYBLENDENABLE, mode == 3);
+         IDirect3DDevice7_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+         IDirect3DDevice7_SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+         OK(IDirect3DDevice7_SetTexture(dev, 0, t));
+         struct { float x, y, z, w; DWORD c; float u, v; } q[4] = {
+            {-.5f, -.5f, 0, 1, ~0u, 0, 0}, {63.5f, -.5f, 0, 1, ~0u, 1, 0}, {-.5f, 63.5f, 0, 1, ~0u, 0, 1}, {63.5f, 63.5f, 0, 1, ~0u, 1, 1}};
+         OK(IDirect3DDevice7_DrawPrimitive(dev, D3DPT_TRIANGLESTRIP, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1, q, 4, 0));
+         OK(IDirect3DDevice7_SetTexture(dev, 0, NULL));
+         OK(IDirect3DDevice7_EndScene(dev));
+         const DWORD keyed = pixel(target, 10, 20), plain = pixel(target, 50, 20);
+         sprintf(what, "%s %s, keyed half", all[i].name, modes[mode]);
+         expect(left == ~0u ? keyed != 0x204060 && keyed : keyed == left, what, keyed);
+         sprintf(what, "%s %s, other half", all[i].name, modes[mode]);
+         expect(plain == all[i].color, what, plain);
+      }
+      IDirectDrawSurface7_Release(t);
+   }
+   IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_COLORKEYENABLE, FALSE);
+   IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_COLORKEYBLENDENABLE, FALSE);
+}
+
 int main(void)
 {
    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); /* No crash dialog to close by hand */
@@ -114,6 +183,7 @@ int main(void)
          const COLORREF got = GetPixel(dc, r.left + 20, r.bottom - 40);
          ReleaseDC(NULL, dc);
          expect(got == RGB(0, 255, 0), "screen", got);
+         key_checks(dd, dev, target);
          IDirect3DDevice7_Release(dev);
       }
    }
