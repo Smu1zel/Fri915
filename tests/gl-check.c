@@ -7,10 +7,13 @@
 #include <windows.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
+#include <GL/wglext.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define GL_TEXTURE_INDEX_SIZE_EXT 0x80ED
 
 enum { W = 320, H = 240 };
 static HDC dc;
@@ -645,6 +648,269 @@ static void test_gl3(void)
     ((PFNGLDISABLEVERTEXATTRIBARRAYPROC)(void*)wglGetProcAddress("glDisableVertexAttribArray"))(1);
 }
 
+// What Intel's driver has from the time before OpenGL 2
+static void expect(const char* name, int got, int want)
+{
+    const GLenum error = glGetError();
+    if (got == want && !error) return;
+    printf("  %s: got %x want %x, GL error %x\n", name, got, want, error);
+    ++failures;
+}
+
+static void expect_error(const char* name, GLenum want)
+{
+    const GLenum error = glGetError();
+    if (error == want) return;
+    printf("  %s: GL error %x want %x\n", name, error, want);
+    ++failures;
+}
+
+static void normal_rect(float x, const float normals[4])
+{
+    static const float corner[4][2] = {{0, 40}, {60, 40}, {60, 200}, {0, 200}};
+    int i;
+    glBegin(GL_QUADS);
+    for (i = 0; i < 4; ++i) { glNormal3f(0, 0, normals[i]); glVertex3f(x + corner[i][0], corner[i][1], 0); }
+    glEnd();
+}
+
+static void test_cull_vertex(void)
+{
+    static const float front[4] = {1, 1, 1, 1}, back[4] = {-1, -1, -1, -1}, edge[4] = {1, 1, -1, -1};
+    PFNGLCULLPARAMETERFVEXTPROC cull = (void*)wglGetProcAddress("glCullParameterfvEXT");
+    PFNGLCULLPARAMETERDVEXTPROC culld = (void*)wglGetProcAddress("glCullParameterdvEXT");
+    GLfloat pos[4];
+    GLint face;
+    GLuint list;
+    int i;
+    if (!cull || !culld) { puts("FAIL no GL_EXT_cull_vertex"); ++failures; return; }
+    for (i = 0; i < 4; ++i)
+    {
+        static const GLenum faces[4] = {GL_BACK, GL_FRONT, GL_FRONT_AND_BACK, GL_BACK};
+        reset();
+        glCullFace(faces[i]);
+        if (i < 3) glEnable(GL_CULL_VERTEX_EXT);
+        glColor3ub(255, 0, 0); normal_rect(20, front);
+        glColor3ub(0, 255, 0); normal_rect(100, back);
+        glColor3ub(0, 0, 255); normal_rect(180, edge);
+        if (i == 0) CHECK("cull vertex, back", 1, {50, 100, 0xff0000}, {130, 100, 0}, {210, 100, 0x0000ff});
+        if (i == 1) CHECK("cull vertex, front", 1, {50, 100, 0}, {130, 100, 0x00ff00}, {210, 100, 0x0000ff});
+        if (i == 2) CHECK("cull vertex, both", 1, {50, 100, 0}, {130, 100, 0}, {210, 100, 0});
+        if (i == 3) CHECK("cull vertex off", 1, {50, 100, 0xff0000}, {130, 100, 0x00ff00}, {210, 100, 0x0000ff});
+    }
+
+    // The viewer behind the picture, through a modelview matrix, a display list and as doubles
+    reset();
+    glEnable(GL_CULL_VERTEX_EXT);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix(); glRotatef(180, 0, 1, 0);
+    { GLfloat eye[4] = {0, 0, 1, 0}; cull(GL_CULL_VERTEX_EYE_POSITION_EXT, eye); }
+    glPopMatrix();
+    glGetFloatv(GL_CULL_VERTEX_OBJECT_POSITION_EXT, pos);
+    expect("object position", (int)floorf(pos[2] * 100 + .5f), -100);
+    glColor3ub(255, 0, 0); normal_rect(20, front);
+    list = glGenLists(1);
+    glNewList(list, GL_COMPILE);
+    { GLfloat near_[4] = {160, 120, 9, 1}; cull(GL_CULL_VERTEX_OBJECT_POSITION_EXT, near_); }
+    glEndList();
+    glColor3ub(0, 255, 0); normal_rect(100, back);
+    glCallList(list);
+    glColor3ub(0, 0, 255); normal_rect(180, front);
+    { GLdouble far_[4] = {0, 0, -5, 0}; culld(GL_CULL_VERTEX_OBJECT_POSITION_EXT, far_); }
+    glColor3ub(255, 255, 0); normal_rect(250, back);
+    glDeleteLists(list, 1);
+    glGetIntegerv(GL_CULL_VERTEX_EXT, &face);
+    expect("enabled", face, 1);
+    CHECK("cull vertex, positions", 1, {50, 100, 0}, {130, 100, 0x00ff00}, {210, 100, 0x0000ff}, {280, 100, 0xffff00});
+    cull(GL_CULL_FACE, pos);
+    expect_error("cull parameter", GL_INVALID_ENUM);
+}
+
+static void test_palettes(void)
+{
+    static const unsigned colors[4] = {0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff};
+    static const unsigned char lums[4] = {0x20, 0x60, 0xa0, 0xe0};
+    static const unsigned char index[4] = {0, 1, 2, 3}, bits4[2] = {3, 1};
+    PFNGLCOLORTABLEEXTPROC table = (void*)wglGetProcAddress("glColorTableEXT");
+    PFNGLCOLORSUBTABLEEXTPROC sub = (void*)wglGetProcAddress("glColorSubTableEXT");
+    PFNGLGETCOLORTABLEEXTPROC get = (void*)wglGetProcAddress("glGetColorTableEXT");
+    PFNGLGETCOLORTABLEPARAMETERIVEXTPROC getiv = (void*)wglGetProcAddress("glGetColorTableParameterivEXT");
+    unsigned back[4], yellow = 0xff00ffff, i;
+    unsigned char indices_[4];
+    GLint v;
+    GLuint t, list;
+    if (!table || !sub || !get || !getiv) { puts("FAIL no GL_EXT_paletted_texture"); ++failures; return; }
+
+    reset();
+    glEnable(GL_TEXTURE_2D);
+    t = texture(GL_TEXTURE_2D, GL_NEAREST);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_COLOR_INDEX8_EXT, 2, 2, 0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, index);
+    rect(0, 0, 80, 80, 0); // One white entry until there is a palette
+    table(GL_TEXTURE_2D, GL_RGBA8, 4, GL_RGBA, GL_UNSIGNED_BYTE, colors);
+    rect(100, 0, 180, 80, 0);
+    sub(GL_TEXTURE_2D, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &yellow);
+    rect(200, 0, 280, 80, 0);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 1, 2, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, bits4);
+    rect(0, 100, 80, 180, 0);
+    table(GL_TEXTURE_2D, GL_LUMINANCE8, 4, GL_LUMINANCE, GL_UNSIGNED_BYTE, lums);
+    rect(100, 100, 180, 180, 0);
+    list = glGenLists(1);
+    glNewList(list, GL_COMPILE);
+    table(GL_TEXTURE_2D, GL_RGB8, 2, GL_RGBA, GL_UNSIGNED_BYTE, colors);
+    glEndList();
+    glCallList(list);
+    glDeleteLists(list, 1);
+    rect(200, 100, 280, 180, 0); // Index 3 of two entries is 1.
+    CHECK("paletted texture", 1, {20, 20, 0xffffff}, {60, 60, 0xffffff},
+          {120, 20, 0xff0000}, {160, 20, 0x00ff00}, {120, 60, 0x0000ff}, {160, 60, 0xffffff},
+          {220, 20, 0xff0000}, {260, 20, 0xffff00}, {220, 60, 0x0000ff}, {260, 60, 0xffffff},
+          {20, 120, 0xff0000}, {60, 120, 0xffff00}, {20, 160, 0xffffff}, {60, 160, 0xffff00},
+          {120, 120, 0x202020}, {160, 120, 0x606060}, {120, 160, 0xe0e0e0}, {160, 160, 0x606060},
+          {220, 120, 0xff0000}, {260, 120, 0x00ff00}, {220, 160, 0x00ff00}, {260, 160, 0x00ff00});
+
+    getiv(GL_TEXTURE_2D, GL_COLOR_TABLE_WIDTH, &v); expect("table width", v, 2);
+    getiv(GL_TEXTURE_2D, GL_COLOR_TABLE_FORMAT, &v); expect("table format", v, GL_RGB8);
+    getiv(GL_TEXTURE_2D, GL_COLOR_TABLE_ALPHA_SIZE, &v); expect("table alpha", v, 0);
+    getiv(GL_TEXTURE_2D, GL_COLOR_TABLE_RED_SIZE, &v); expect("table red", v, 8);
+    get(GL_TEXTURE_2D, GL_RGBA, GL_UNSIGNED_BYTE, back);
+    expect("table 0", back[0], colors[0]); expect("table 1", back[1], colors[1]);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INDEX_SIZE_EXT, &v); expect("index size", v, 8);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &v);
+    expect("index format", v, GL_COLOR_INDEX8_EXT);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, indices_);
+    expect("indices", indices_[0] | indices_[1] << 8 | indices_[2] << 16 | indices_[3] << 24, 0x01030100);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, back);
+    expect("colors", back[2], colors[1]);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, colors);
+    expect_error("colors into indices", GL_INVALID_OPERATION);
+    table(GL_TEXTURE_2D, GL_RGB8, 3, GL_RGBA, GL_UNSIGNED_BYTE, colors);
+    expect_error("three entries", GL_INVALID_VALUE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_COLOR_INDEX8_EXT, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, colors);
+    expect_error("indices from colors", GL_INVALID_OPERATION);
+    glTexImage2D(GL_PROXY_TEXTURE_2D, 0, GL_COLOR_INDEX4_EXT, 64, 64, 0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, NULL);
+    glGetTexLevelParameteriv(GL_PROXY_TEXTURE_2D, 0, GL_TEXTURE_INDEX_SIZE_EXT, &v); expect("proxy index size", v, 4);
+    table(GL_PROXY_TEXTURE_2D, GL_RGBA8, 256, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    getiv(GL_PROXY_TEXTURE_2D, GL_COLOR_TABLE_WIDTH, &v); expect("proxy table", v, 256);
+    glDeleteTextures(1, &t);
+
+    // Mipmaps, one bit per index, and a normal image in place of indices
+    reset();
+    glEnable(GL_TEXTURE_2D);
+    t = texture(GL_TEXTURE_2D, GL_NEAREST_MIPMAP_NEAREST);
+    table(GL_TEXTURE_2D, GL_RGBA8, 4, GL_RGBA, GL_UNSIGNED_BYTE, colors);
+    for (i = 0; i < 5; ++i)
+    {
+        static unsigned char level[256];
+        memset(level, i & 1 ? 0 : 0x55, sizeof(level));
+        glTexImage2D(GL_TEXTURE_2D, i, GL_COLOR_INDEX4_EXT, 16 >> i, 16 >> i, 0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, level);
+    }
+    rect(0, 0, 16, 16, 0);
+    rect(20, 0, 28, 8, 0);
+    sub(GL_TEXTURE_2D, 0, 2, GL_RGBA, GL_UNSIGNED_BYTE, colors + 2);
+    rect(40, 0, 56, 16, 0);
+    rect(60, 0, 68, 8, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    { static const unsigned char pattern = 0x40;
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_COLOR_INDEX1_EXT, 2, 1, 0, GL_COLOR_INDEX, GL_BITMAP, &pattern);
+      expect_error("bitmap", GL_INVALID_ENUM); }
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, solid(4, 0xff336699));
+    rect(100, 0, 180, 80, 0);
+    table(GL_TEXTURE_2D, GL_RGBA8, 4, GL_RGBA, GL_UNSIGNED_BYTE, colors); // No longer of interest
+    rect(200, 0, 280, 80, 0);
+    CHECK("paletted mipmaps", 1, {8, 8, 0x00ff00}, {24, 4, 0xff0000}, {48, 8, 0xffffff}, {64, 4, 0x0000ff},
+          {120, 20, 0x996633}, {220, 20, 0x996633});
+    glDeleteTextures(1, &t);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+}
+
+static void test_regions(void)
+{
+    PFNWGLCREATEBUFFERREGIONARBPROC create = (void*)wglGetProcAddress("wglCreateBufferRegionARB");
+    PFNWGLDELETEBUFFERREGIONARBPROC destroy = (void*)wglGetProcAddress("wglDeleteBufferRegionARB");
+    PFNWGLSAVEBUFFERREGIONARBPROC save = (void*)wglGetProcAddress("wglSaveBufferRegionARB");
+    PFNWGLRESTOREBUFFERREGIONARBPROC restore = (void*)wglGetProcAddress("wglRestoreBufferRegionARB");
+    HANDLE color, depth, stencil;
+    if (!create || !destroy || !save || !restore) { puts("FAIL no WGL_ARB_buffer_region"); ++failures; return; }
+
+    reset();
+    color = create(dc, 0, WGL_BACK_COLOR_BUFFER_BIT_ARB);
+    glColor3ub(255, 0, 0); rect(0, 0, W, H / 2, 0);
+    glColor3ub(0, 255, 0); rect(0, H / 2, W, H, 0);
+    glColor3ub(0, 0, 255); rect(20, 20, 40, 40, 0);
+    expect("save", save(color, 10, 10, 100, 200), TRUE);
+    glClear(GL_COLOR_BUFFER_BIT);
+    expect("restore", restore(color, 10, 10, 100, 200, 0, 0), TRUE);
+    expect("restore a part", restore(color, 200, 100, 20, 20, 10, 10), TRUE);
+    expect("restore past the edge", restore(color, 300, 220, 100, 100, 50, 150), TRUE);
+    expect("restore outside", restore(color, 150, 0, 50, 50, 80, -20), TRUE);
+    CHECK("buffer region, color", 1, {12, 12, 0xff0000}, {30, 30, 0x0000ff}, {60, 200, 0x00ff00}, {9, 60, 0},
+          {111, 60, 0}, {60, 211, 0}, {205, 105, 0x0000ff}, {221, 105, 0}, {310, 230, 0x00ff00}, {160, 30, 0xff0000},
+          {160, 10, 0}, {175, 30, 0});
+
+    reset();
+    depth = create(dc, 0, WGL_BACK_COLOR_BUFFER_BIT_ARB | WGL_DEPTH_BUFFER_BIT_ARB);
+    stencil = create(dc, 0, WGL_STENCIL_BUFFER_BIT_ARB);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 1, 255); glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glColor3ub(255, 0, 0); rect(0, 0, 100, H, .5f);
+    expect("save depth", save(depth, 0, 0, W, H), TRUE);
+    expect("save stencil", save(stencil, 0, 0, W, H), TRUE);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    expect("restore depth", restore(depth, 0, 0, W, H, 0, 0), TRUE);
+    glStencilFunc(GL_EQUAL, 1, 255); // Not yet back
+    glColor3ub(255, 255, 0); rect(0, 200, W, H, .9f);
+    glStencilFunc(GL_ALWAYS, 1, 255); glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glColor3ub(0, 255, 0); rect(50, 0, 150, 100, 0); // Behind the red one
+    expect("restore stencil", restore(stencil, 0, 0, W, H, 0, 0), TRUE);
+    glStencilFunc(GL_EQUAL, 1, 255);
+    glColor3ub(0, 0, 255); rect(80, 120, 200, 160, .9f);
+    glColor3ub(0, 0, 255); rect(0, 170, 200, 190, 0); // The depth is still there.
+    CHECK("buffer region, depth and stencil", 1, {20, 50, 0xff0000}, {70, 50, 0xff0000}, {120, 50, 0x00ff00},
+          {90, 140, 0x0000ff}, {150, 140, 0}, {50, 180, 0xff0000}, {50, 220, 0xff0000}, {150, 220, 0});
+    destroy(depth);
+    destroy(stencil);
+    destroy(color);
+    expect("deleted region", restore(color, 0, 0, 1, 1, 0, 0), FALSE);
+    expect("its error", GetLastError(), ERROR_INVALID_HANDLE);
+    expect("no buffers", create(dc, 0, 0) != NULL, FALSE);
+    expect("their error", GetLastError(), ERROR_INVALID_DATA);
+}
+
+static void test_intel(void)
+{
+    static const char* const names[] = {"GL_EXT_clip_volume_hint", "GL_EXT_cull_vertex", "GL_EXT_paletted_texture",
+                                        "GL_WIN_swap_hint"};
+    const char* all = (const char*)glGetString(GL_EXTENSIONS);
+    PFNWGLGETEXTENSIONSSTRINGARBPROC wgl = (void*)wglGetProcAddress("wglGetExtensionsStringARB");
+    void (APIENTRY* hint)(GLint, GLint, GLsizei, GLsizei) = (void*)wglGetProcAddress("glAddSwapHintRectWIN");
+    GLint v;
+    int i;
+    for (i = 0; i < 4; ++i) if (!strstr(all, names[i])) { printf("FAIL no %s\n", names[i]); ++failures; }
+    if (!wgl || !strstr(wgl(dc), "WGL_ARB_buffer_region")) { puts("FAIL no WGL_ARB_buffer_region"); ++failures; }
+    reset();
+    glHint(GL_CLIP_VOLUME_CLIPPING_HINT_EXT, GL_FASTEST);
+    glGetIntegerv(GL_CLIP_VOLUME_CLIPPING_HINT_EXT, &v);
+    expect("clip hint", v, GL_FASTEST);
+    if (hint) hint(0, 0, W, H);
+    else { puts("FAIL no glAddSwapHintRectWIN"); ++failures; }
+    test_cull_vertex();
+    test_palettes();
+    test_regions();
+
+    reset();
+    program("#version 110\n#extension GL_3DL_array_objects : require\n"
+            "varying vec3 c; vec3[2] both() { return vec3[2](vec3(1, 0, 0), vec3(0, .4, 0)); }\n"
+            "void main() { vec3 a[2] = both(), b[2]; b = a; gl_Position = ftransform();\n"
+            "c = b == a ? b[0] + b[a.length() - 1] : vec3(0, 0, 1); }",
+            "varying vec3 c; void main() { gl_FragColor = vec4(c, 1); }");
+    rect(0, 0, W, H, 0);
+    CHECK("GLSL array objects", 1, {100, 100, 0xff6600});
+}
+
 static void test_mesh(void)
 {
     int x, y, covered = 0;
@@ -751,6 +1017,7 @@ int main(int argc, char** argv)
         test_shaders();
         test_targets();
         test_vertex_textures();
+        test_intel();
         if (argc > 1 && !strcmp(argv[1], "gl3")) test_gl3();
         test_mesh();
         if (offline) spin(5);
