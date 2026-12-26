@@ -797,8 +797,17 @@ static void play(const char *file, int seconds)
    const double cpu = processor_time(), start = milliseconds();
    hr = IMediaControl_Run(control);
    CHECK(SUCCEEDED(hr), "run: %08lx", hr);
-   while (milliseconds() - start < seconds * 1e3) {
+   for (int last = 0; milliseconds() - start < seconds * 1e3;) {
       MSG m;
+      const int now = (milliseconds() - start) / 5000;
+      if (quality && now != last) { // Also shows when it stops and goes on, for example around a sleep
+         int frames = 0;
+         SYSTEMTIME t;
+         IQualProp_get_FramesDrawn(quality, &frames);
+         GetLocalTime(&t);
+         printf(" %02d:%02d:%02d %d frames\n", t.wHour, t.wMinute, t.wSecond, frames);
+         last = now;
+      }
       while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE))
          DispatchMessageA(&m);
       Sleep(5);

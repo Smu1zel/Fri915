@@ -331,7 +331,8 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - Video processors: progressive and bob, with scaling, color conversion (BT.601, BT.709, SMPTE 240M), brightness, contrast, hue, saturation, and up to one subtitle surface in AYUV, AI44 or A8R8G8B8. `video-check process` finds all colors within 1 of 255 (YUY2 and UYVY textures within 2). They are pixel shaders in a context of their own, so the state of the program stays as it is.
   - Direct3D keeps the buffers for macroblocks and residuals in its own memory and only announces locks. The driver copies the residuals into a buffer for the chip when it decodes.
   - [ ] Intel's driver also has an adaptive deinterlacer of its own and processors that write YUY2. Ours has neither.
-  - [ ] Not tested on a 945, G33 or Pineview, and not with sleep during a film.
+  - [x] Sleep during a film (Q35, 38 seconds in S3, two players decoding at the same time): `video-check play` went on at 30 pictures per second, also behind the lock screen. Windows Media Player stops for the sleep and goes on from there when one presses play. All pictures were still exact afterwards. One sleep only.
+  - [ ] Not tested on a 945, G33 or Pineview.
 
 ### Milestone 5: Broadening Hardware & Polish
 - [ ] **5.1 All Gen 3 chips and laptop panels** (8.14.1.22): written after Linux 2.6.39 and checked on the build PC. Only the G31 has run it so far.
