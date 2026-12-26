@@ -652,6 +652,120 @@ static void test_processor(D3DFORMAT f)
    IDirectXVideoProcessorService_Release(service);
 }
 
+// Processors that write YUY2: patches at the same size and scaled, fields, another matrix, and noise that must
+// come out as it went in.
+static void test_yuy2_target(D3DFORMAT f)
+{
+   static const GUID progressive = {0x5a54a0c9, 0xc7ec, 0x4bd9, {0x8e, 0xde, 0xf3, 0xc7, 0x5d, 0xc4, 0x39, 0x3b}};
+   static const GUID bob = {0x335aa36e, 0x7884, 0x43a4, {0x9c, 0x91, 0x7f, 0x87, 0xfa, 0xf3, 0xe3, 0x7e}};
+   static const char *const names[] = {"same size", "scaled", "second field", "to BT.709", "noise"};
+   enum { W = 576, H = 384, TW = 800, TH = 600 };
+   IDirectXVideoProcessorService *service = NULL;
+   IDirect3DSurface9 *source = NULL, *target = NULL;
+   D3DLOCKED_RECT l, m;
+   HRESULT hr = DXVA2CreateVideoService(device, &IID_IDirectXVideoProcessorService, (void **)&service);
+   if (SUCCEEDED(hr))
+      hr = IDirectXVideoProcessorService_CreateSurface(service, W, H, 0, f, D3DPOOL_DEFAULT, 0, DXVA2_VideoSoftwareRenderTarget, &source, NULL);
+   if (SUCCEEDED(hr))
+      hr = IDirectXVideoProcessorService_CreateSurface(service, TW, TH, 0, D3DFMT_YUY2, D3DPOOL_DEFAULT, 0,
+                                                       DXVA2_VideoProcessorRenderTarget, &target, NULL);
+   CHECK(SUCCEEDED(hr), "%s to YUY2, surfaces: %08lx", format_name(f), hr);
+   for (int way = 0; way < 5 && SUCCEEDED(hr); way++) {
+      const RECT all = {0, 0, W, H}, scaled = {0, 0, TW, TH}, to = way == 1 ? scaled : all;
+      const int fields = way == 2, noise = way == 4;
+      DXVA2_VideoDesc desc = {W, H};
+      DXVA2_VideoProcessBltParams p = {0};
+      DXVA2_VideoSample sample = {0};
+      IDirectXVideoProcessor *processor = NULL;
+      if ((fields && f == D3DFMT_X8R8G8B8) || (noise && f != D3DFMT_YUY2 && f != D3DFMT_UYVY))
+         continue;
+      if (FAILED(IDirect3DSurface9_LockRect(source, &l, NULL, 0)))
+         break;
+      srand(1);
+      for (int y = 0; y < H; y++)
+         for (int x = 0; x < W; x++)
+            if (noise)
+               ((WORD *)((BYTE *)l.pBits + y * l.Pitch))[x] = (16 + rand() % 220) | (16 + rand() % 220) << 8;
+            else
+               put(f, &l, H, x, y, patch(x + (fields && (y >> (f == D3DFMT_YUY2 || f == D3DFMT_UYVY || f == FOURCC_("AYUV") ? 0 : 1) & 1) ? SQUARE : 0), y));
+      // Rows of the planar formats belong to the other field than those of their color, so only color is tested there.
+      IDirect3DSurface9_UnlockRect(source);
+      desc.Format = f;
+      desc.SampleFormat.SampleFormat = fields ? DXVA2_SampleFieldInterleavedEvenFirst : DXVA2_SampleProgressiveFrame;
+      desc.InputSampleFreq.Numerator = 30;
+      desc.OutputFrameFreq.Numerator = fields ? 60 : 30;
+      desc.InputSampleFreq.Denominator = desc.OutputFrameFreq.Denominator = 1;
+      hr = IDirectXVideoProcessorService_CreateVideoProcessor(service, fields ? &bob : &progressive, &desc, D3DFMT_YUY2, 1, &processor);
+      CHECK(SUCCEEDED(hr), "%s to YUY2, processor: %08lx", format_name(f), hr);
+      if (FAILED(hr))
+         break;
+      p.TargetFrame = 3000000 + (fields ? 166667 : 0);
+      p.TargetRect = scaled;
+      p.BackgroundColor.Y = 81 << 8;
+      p.BackgroundColor.Cb = 90 << 8;
+      p.BackgroundColor.Cr = 240 << 8;
+      p.BackgroundColor.Alpha = 0xffff;
+      p.ProcAmpValues.Contrast.Value = p.ProcAmpValues.Saturation.Value = 1;
+      p.Alpha.Value = 1;
+      p.DestFormat.VideoTransferMatrix = way == 3 ? DXVA2_VideoTransferMatrix_BT709 : DXVA2_VideoTransferMatrix_BT601;
+      sample.Start = 3000000;
+      sample.End = 3000000 + 333333;
+      sample.SampleFormat = desc.SampleFormat;
+      sample.SampleFormat.VideoTransferMatrix = DXVA2_VideoTransferMatrix_BT601;
+      sample.SrcSurface = source;
+      sample.SrcRect = all;
+      sample.DstRect = to;
+      sample.PlanarAlpha.Value = 1;
+      hr = IDirectXVideoProcessor_VideoProcessBlt(processor, target, &p, &sample, 1, NULL);
+      CHECK(SUCCEEDED(hr), "%s to YUY2, %s: %08lx", format_name(f), names[way], hr);
+      IDirectXVideoProcessor_Release(processor);
+      if (FAILED(hr) || FAILED(hr = IDirect3DSurface9_LockRect(target, &l, NULL, D3DLOCK_READONLY)))
+         break;
+      int bad = 0, worst = 0, count = 0;
+#define TARGET(x, y) ((const BYTE *)l.pBits + (y) * l.Pitch + ((x) & ~1) * 2)
+      if (noise && SUCCEEDED(IDirect3DSurface9_LockRect(source, &m, NULL, D3DLOCK_READONLY))) {
+         for (int y = 0; y < H; y++)
+            for (int b = 0; b < W * 2; b++, count++) {
+               const int want = ((const BYTE *)m.pBits)[y * m.Pitch + (f == D3DFMT_UYVY ? b ^ 1 : b)];
+               const int d = abs(((const BYTE *)l.pBits)[y * l.Pitch + b] - want);
+               worst = max(worst, d);
+               bad += d > 1;
+            }
+         IDirect3DSurface9_UnlockRect(source);
+      } else
+         for (int y = SQUARE / 2; y < H; y += SQUARE)
+            for (int x = SQUARE / 2; x < W; x += SQUARE, count++) {
+               const int tx = x * to.right / W, ty = y * to.bottom / H;
+               const BYTE *g = TARGET(tx, ty);
+               const struct color got = {g[(tx & 1) * 2], g[1], g[3]}, c = patch(x + (fields ? SQUARE : 0), y);
+               // Colors that RGB cannot hold are cut off in both, so what counts is how they look.
+               const int planar = f != D3DFMT_YUY2 && f != D3DFMT_UYVY && f != FOURCC_("AYUV") && f != D3DFMT_X8R8G8B8;
+               int d = distance(to_rgb(got, way == 3), to_rgb(c, 0));
+               if (f != D3DFMT_X8R8G8B8 && way != 3)
+                  d = max(max(abs(got.u - c.u), abs(got.v - c.v)), planar && fields ? 0 : abs(got.y - c.y));
+               worst = max(worst, d);
+               if (d > (way == 3 || f == D3DFMT_X8R8G8B8 ? 4 : 1) && !bad++)
+                  printf("  %d,%d is %d %d %d instead of %d %d %d\n", x, y, got.y, got.u, got.v, c.y, c.u, c.v);
+            }
+      CHECK(!bad, "%s to YUY2, %s: %d of %d wrong", format_name(f), names[way], bad, count);
+      if (!bad)
+         printf("%s to YUY2, %s: right, within %d\n", format_name(f), names[way], worst);
+      if (way != 1 && way != 3) {
+         const BYTE *g = TARGET(700, 500);
+         CHECK(abs(g[0] - 81) <= 1 && abs(g[1] - 90) <= 1 && abs(g[2] - 81) <= 1 && abs(g[3] - 240) <= 1,
+               "%s to YUY2, background is %d %d %d %d", format_name(f), g[0], g[1], g[2], g[3]);
+      }
+#undef TARGET
+      IDirect3DSurface9_UnlockRect(target);
+   }
+   if (source)
+      IDirect3DSurface9_Release(source);
+   if (target)
+      IDirect3DSurface9_Release(target);
+   if (service)
+      IDirectXVideoProcessorService_Release(service);
+}
+
 // ---- Adaptive deinterlacing ----
 
 // The upper half has columns that move with every field, the lower half stands still and has other
@@ -1058,6 +1172,8 @@ int main(int argc, char **argv)
                                              D3DFMT_UYVY, MAKEFOURCC('A','Y','U','V'), D3DFMT_X8R8G8B8};
          for (unsigned i = 0; i < ARRAYSIZE(formats); i++)
             test_processor(formats[i]);
+         for (unsigned i = 0; i < ARRAYSIZE(formats); i++)
+            test_yuy2_target(formats[i]);
          test_substream(MAKEFOURCC('A','Y','U','V'));
          test_substream(MAKEFOURCC('A','I','4','4'));
          test_substream(D3DFMT_A8R8G8B8);
