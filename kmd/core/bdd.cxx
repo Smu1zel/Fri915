@@ -28,6 +28,10 @@ BASIC_DISPLAY_DRIVER::BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceOb
     RtlZeroMemory(&m_HwDevice, sizeof(m_HwDevice));
     m_LastCompletedFence = 0;
     m_VSyncEnabled = FALSE;
+    m_MonitorThread = NULL;
+    m_MonitorStop = FALSE;
+    KeInitializeEvent(&m_MonitorEvent, SynchronizationEvent, FALSE);
+    KeInitializeMutex(&m_DisplayMutex, 0);
 
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
@@ -108,6 +112,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
     m_CurrentModes[0].DispInfo.AcpiId = 0;
 
     m_Flags.DriverStarted = TRUE;
+    StartMonitorThread();
     *pNumberOfViews = MAX_VIEWS;
     *pNumberOfChildren = MAX_CHILDREN;
 
@@ -130,6 +135,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StopDevice(VOID)
 VOID BASIC_DISPLAY_DRIVER::CleanUp()
 {
     PAGED_CODE();
+
+    StopMonitorThread();
 
     for (UINT Source = 0; Source < MAX_VIEWS; ++Source)
     {
@@ -181,6 +188,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetPowerState(_In_  ULONG              HardwareUi
                 SetVidPnSourceVisibility(&Visibility);
             }
         }
+
+        // Somebody may have changed the monitor during sleep.
+        if (DevicePowerState == PowerDeviceD0) KeSetEvent(&m_MonitorEvent, IO_NO_INCREMENT, FALSE);
 
         // Store new adapter power state
         m_AdapterPowerState = DevicePowerState;
@@ -237,8 +247,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildStatus(_Inout_ DXGK_CHILD_STATUS* pChil
     {
         case StatusConnection:
         {
-            // HpdAwarenessInterruptible was reported since HpdAwarenessNone is deprecated.
-            // However, BDD has no knowledge of HotPlug events, so just always return connected.
+            // Always connected, see monitor.cxx
             pChildStatus->HotPlug.Connected = IsDriverActive();
             IGFX_LOG_INFO("QueryChildStatus(ChildUid=%u, StatusConnection) -> Connected=%u",
                           pChildStatus->ChildUid, pChildStatus->HotPlug.Connected);
@@ -349,6 +358,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->FlipCaps.FlipOnVSyncMmIo = 1;
             pDriverCaps->FlipCaps.FlipImmediateMmIo = 1;
             pDriverCaps->SchedulingCaps.MultiEngineAware = 1;
+            pDriverCaps->SchedulingCaps.VSyncPowerSaveAware = 1; // Windows turns the interrupt off on a still screen
             pDriverCaps->MemoryManagementCaps.OutOfOrderLock = 0;
             pDriverCaps->MemoryManagementCaps.DedicatedPagingEngine = 0;
             pDriverCaps->MemoryManagementCaps.PagingEngineCanSwizzle = 0;
@@ -950,6 +960,7 @@ VOID BASIC_DISPLAY_DRIVER::DpcRoutine(VOID)
 #endif
 
     if (m_HwDevice.Flip.CopyWanted) IntelHwCopyPicture(&m_HwDevice);
+    if (InterlockedExchange(&m_HwDevice.MonitorEvents, 0)) KeSetEvent(&m_MonitorEvent, IO_NO_INCREMENT, FALSE);
 
     m_DxgkInterface.DxgkCbNotifyDpc((HANDLE)m_DxgkInterface.DeviceHandle);
 }

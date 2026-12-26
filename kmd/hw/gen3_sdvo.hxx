@@ -14,6 +14,10 @@ NTSTATUS Gen3ReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edi
 NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
 
 // SDVO needs a 100-200 MHz link clock, so slow modes repeat each pixel 2 or 4 times.
+// See IntelHwWatchMonitors and the ones after it. FindOutput turns the old output off if it changes.
+BOOLEAN Gen3WatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev);
+ULONG Gen3SeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev);
+BOOLEAN Gen3FindOutput(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid, _Out_ BOOLEAN* Changed);
 ULONG Gen3SdvoMultiplier(_In_ ULONG PixelClockKHz);
 
 // Mode set order: Disable, (PLL and timings), Program, (pipe on), Enable.

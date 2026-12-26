@@ -127,6 +127,9 @@ typedef struct _INTEL_HW_OPS
     VOID     (*ReleaseShadow)(_Inout_ INTEL_HW_DEVICE* Dev);
     NTSTATUS (*SetOverlay)(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay);
     NTSTATUS (*FixTiming)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing);
+    BOOLEAN  (*WatchMonitors)(_Inout_ INTEL_HW_DEVICE* Dev);
+    ULONG    (*SeenMonitors)(_Inout_ INTEL_HW_DEVICE* Dev);
+    BOOLEAN  (*FindMonitor)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
 } INTEL_HW_OPS;
 
 // What the GPU was doing when it stopped
@@ -196,6 +199,8 @@ typedef struct _INTEL_HW_DEVICE
     USHORT                 SdvoOutput;
     UCHAR                  SdvoSlave;
     UCHAR                  SdvoDdcBus;
+    BOOLEAN                MonitorIrq;      // The chip reports monitors that come and go
+    volatile LONG          MonitorEvents;   // That the DPC has not seen yet
     // Laptop panel. On Gen 3 it needs pipe B, everything else runs on pipe A. Plane A feeds both.
     BOOLEAN                PipeB;
     BOOLEAN                Panel;           // Drives the internal panel
@@ -359,6 +364,7 @@ NTSTATUS IntelHwPreempt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG PreemptionFence
 #define INTEL_HW_EVENT_VSYNC 2u
 #define INTEL_HW_EVENT_PREEMPT 4u // Dev->ReportedPreempt holds the request that finished
 #define INTEL_HW_EVENT_COPY 8u    // Call IntelHwCopyPicture from the DPC
+#define INTEL_HW_EVENT_MONITOR 16u // A monitor came or went. Dev->MonitorEvents is set until the DPC clears it.
 
 BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEvents, _Out_ ULONG* OutCompletedFence);
 
@@ -392,6 +398,15 @@ NTSTATUS IntelHwFixTiming(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY
 
 // The standard timing of this size, or NULL
 const INTEL_DISPLAY_TIMING* IntelHwFindStandardTiming(_In_ ULONG Width, _In_ ULONG Height);
+
+// For monitors that come later. Not at the same time as mode setting, all at PASSIVE_LEVEL.
+// Watch returns FALSE if there will be no INTEL_HW_EVENT_MONITOR. Then ask Seen now and then,
+// a new bit in its answer means a new monitor. Call Watch again after sleep.
+BOOLEAN IntelHwWatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev);
+ULONG IntelHwSeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev);
+// Read the EDID, and change to the other output if only that one has a monitor with an EDID. The
+// mode stays. FALSE: none was found, nothing has changed.
+BOOLEAN IntelHwFindMonitor(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
 
 // Fill the mode list. The first detailed timing of a validated EDID becomes the preferred mode.
 // A laptop panel or a fixed output has one timing. Smaller modes are scaled up to it.

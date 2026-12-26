@@ -106,6 +106,8 @@ Environment:
 
 // Common Analog CRT / VGA Display Port Control
 #define INTEL_REG_ADPA              0x61100
+#define INTEL_REG_HOTPLUG_EN        0x61110 // 945 and later
+#define INTEL_REG_HOTPLUG_STAT      0x61114
 #define INTEL_REG_SDVOB             0x61140
 #define INTEL_REG_SDVOC             0x61160
 

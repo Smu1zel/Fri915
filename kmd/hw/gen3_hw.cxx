@@ -276,6 +276,7 @@ VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     // Enable MI_USER_INTERRUPT in HWSTAM / IIR / IMR / IER.
     IntelWrite32(Dev, INTEL_REG_HWSTAM, 0xFFFFFFFFu);
     IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
+    Dev->MonitorIrq = FALSE; // Until Gen3WatchMonitors
     const ULONG Sources = GEN3_IRQ_USER_INTERRUPT | Gen3PipeEvent(Dev);
     IntelWrite32(Dev, INTEL_REG_IMR, ~Sources);
     IntelWrite32(Dev, INTEL_REG_IER, Sources);
@@ -492,6 +493,7 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
     // Disable GPU interrupts and stop PRB0
     if (Dev->MmioBase != NULL)
     {
+        if (Dev->ChipInfo->HasDpllMultiplier) IntelWrite32(Dev, INTEL_REG_HOTPLUG_EN, 0);
         IntelWrite32(Dev, INTEL_REG_IER, 0);
         IntelWrite32(Dev, INTEL_REG_IMR, 0xFFFFFFFFu);
         IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
@@ -964,6 +966,26 @@ static NTSTATUS Gen3Restart(_Inout_ INTEL_HW_DEVICE* Dev)
     const NTSTATUS Status = Gen3SetMode(Dev, 0, &Timing);
     if (NT_SUCCESS(Status) && !Dev->ResetOutput) Gen3SetOutput(Dev, FALSE);
     return Status;
+}
+
+static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Offset, _In_ ULONG Pitch, _In_ BOOLEAN Immediate);
+
+// Windows may keep the mode when the monitor changes, so the picture moves to a new output by itself.
+static BOOLEAN Gen3FindMonitor(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
+{
+    PAGED_CODE();
+
+    BOOLEAN Changed;
+    if (!Dev->Powered || Dev->Panel || !Gen3FindOutput(Dev, Edid, &Changed)) return FALSE;
+    if (Changed && Dev->ModeSet)
+    {
+        const INTEL_DISPLAY_TIMING Timing = Dev->Mode;
+        const BOOLEAN Visible = (IntelRead32(Dev, INTEL_REG_DSPACNTR) & GEN3_DISPPLANE_ENABLE) != 0;
+        const ULONG Offset = Dev->Flip.Front.Surface, Pitch = Dev->Flip.Front.Pitch;
+        Dev->ModeSet = FALSE;
+        if (NT_SUCCESS(Gen3SetMode(Dev, 0, &Timing)) && Visible) Gen3SetPrimarySurface(Dev, 0, Offset, Pitch, FALSE);
+    }
+    return TRUE;
 }
 
 // For screens that only show one mode well. The surfaces stay, so a mode change cannot fail for want of memory.
@@ -1783,10 +1805,17 @@ static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
     }
 
     ULONG Iir = IntelRead32(Dev, INTEL_REG_IIR);
-    Iir &= GEN3_IRQ_USER_INTERRUPT | Gen3PipeEvent(Dev);
+    Iir &= GEN3_IRQ_USER_INTERRUPT | Gen3PipeEvent(Dev) | (Dev->MonitorIrq ? GEN3_IRQ_HOTPLUG : 0);
     if (Iir == 0)
     {
         return FALSE;
+    }
+
+    if (Iir & GEN3_IRQ_HOTPLUG)
+    {
+        IntelWrite32(Dev, INTEL_REG_HOTPLUG_STAT, IntelRead32(Dev, INTEL_REG_HOTPLUG_STAT));
+        InterlockedExchange(&Dev->MonitorEvents, 1);
+        *OutEvents |= INTEL_HW_EVENT_MONITOR;
     }
 
     // PIPESTAT feeds IIR, so clear it first or the event is latched again.
@@ -1898,7 +1927,10 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3ReserveShadow,
     Gen3ReleaseShadow,
     Gen3SetOverlay,
-    Gen3FixTiming
+    Gen3FixTiming,
+    Gen3WatchMonitors,
+    Gen3SeenMonitors,
+    Gen3FindMonitor
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

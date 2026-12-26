@@ -96,7 +96,7 @@
     <Inf>
       <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in common\igfx_version.h. -->
       <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
-      <TimeStamp>8.14.1.36</TimeStamp>
+      <TimeStamp>8.14.1.37</TimeStamp>
     </Inf>
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
@@ -109,6 +109,7 @@
     <ClCompile Include="core\bdd_util.cxx" />
     <ClCompile Include="core\bltfuncs.cxx" />
     <ClCompile Include="core\memory.cxx" />
+    <ClCompile Include="core\monitor.cxx" />
     <ClCompile Include="core\wddm_render.cxx">
       <!-- Checks every command stream, which costs too much without this -->
       <Optimization Condition="'$(Configuration)'=='Debug'">MaxSpeed</Optimization>

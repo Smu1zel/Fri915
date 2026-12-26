@@ -139,6 +139,25 @@ NTSTATUS IntelHwFixTiming(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY
     return Dev->Ops->FixTiming(Dev, Timing);
 }
 
+BOOLEAN IntelHwWatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    return Dev->Initialized && Dev->Ops->WatchMonitors && Dev->Ops->WatchMonitors(Dev);
+}
+
+ULONG IntelHwSeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    return Dev->Initialized && Dev->Ops->SeenMonitors ? Dev->Ops->SeenMonitors(Dev) : 0;
+}
+
+BOOLEAN IntelHwFindMonitor(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
+{
+    PAGED_CODE();
+    RtlZeroMemory(Edid, 128);
+    return Dev->Initialized && Dev->Ops->FindMonitor && Dev->Ops->FindMonitor(Dev, Edid);
+}
+
 NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
 {
     PAGED_CODE();

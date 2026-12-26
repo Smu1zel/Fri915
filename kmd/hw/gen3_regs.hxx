@@ -74,6 +74,7 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 
 // Gen 3 Interrupt Bits (IER / IIR / IMR / ISR)
 #define GEN3_IRQ_USER_INTERRUPT         (1u << 1)
+#define GEN3_IRQ_HOTPLUG                (1u << 17)
 #define GEN3_IRQ_PIPE_A_EVENT           (1u << 6)
 #define GEN3_IRQ_PIPE_B_EVENT           (1u << 4)
 
@@ -90,6 +91,12 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 #define GEN3_PIPESTAT_VBLANK_ENABLE     (1u << 17)
 #define GEN3_PIPESTAT_VBLANK_STATUS     (1u << 1)
 #define GEN3_PIPESTAT_STATUS_MASK       0x0000FFFFu
+
+// Sensing of monitors, 945 and later. The status bits are cleared by writing ones.
+#define GEN3_HOTPLUG_SDVOB              (1u << 26)
+#define GEN3_HOTPLUG_SDVOC              (1u << 25)
+#define GEN3_HOTPLUG_VGA                (1u << 9)
+#define GEN3_HOTPLUG_VGA_SETTINGS       (1u << 8 | 1u << 5) // Longer pulses, compare with half the voltage
 
 // GPIO bit-bang control. Lines are open drain: drive low or release.
 #define GEN3_GPIO_CLOCK_DIR_MASK        (1u << 0)

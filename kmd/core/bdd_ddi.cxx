@@ -116,6 +116,16 @@ DriverEntry(
 #pragma code_seg(push)
 #pragma code_seg("PAGE")
 
+// Keeps the monitor thread away from the modes and the output until the function returns.
+class DISPLAY_LOCK
+{
+public:
+    explicit DISPLAY_LOCK(BASIC_DISPLAY_DRIVER* Driver) : m_Driver(Driver) { m_Driver->LockDisplay(); }
+    ~DISPLAY_LOCK() { m_Driver->UnlockDisplay(); }
+private:
+    BASIC_DISPLAY_DRIVER* m_Driver;
+};
+
 //
 // PnP DDIs
 //
@@ -235,6 +245,7 @@ BddDdiSetPowerState(
         // of the hardware in this case.
         return STATUS_SUCCESS;
     }
+    const DISPLAY_LOCK Lock(pBDD);
     return pBDD->SetPowerState(HardwareUid, DevicePowerState, ActionType);
 }
 
@@ -283,6 +294,7 @@ BddDdiQueryDeviceDescriptor(
         BDD_LOG_WARNING1("BDD (0x%I64x) is being called when not active!", pBDD);
         return STATUS_UNSUCCESSFUL;
     }
+    const DISPLAY_LOCK Lock(pBDD);
     return pBDD->QueryDeviceDescriptor(ChildUid, pDeviceDescriptor);
 }
 
@@ -411,6 +423,7 @@ BddDdiRecommendFunctionalVidPn(
         BDD_LOG_ASSERTION1("BDD (0x%I64x) is being called when not active!", pBDD);
         return STATUS_UNSUCCESSFUL;
     }
+    const DISPLAY_LOCK Lock(pBDD);
     return pBDD->RecommendFunctionalVidPn(pRecommendFunctionalVidPn);
 }
 
@@ -447,6 +460,7 @@ BddDdiRecommendMonitorModes(
         BDD_LOG_ASSERTION1("BDD (0x%I64x) is being called when not active!", pBDD);
         return STATUS_UNSUCCESSFUL;
     }
+    const DISPLAY_LOCK Lock(pBDD);
     return pBDD->RecommendMonitorModes(pRecommendMonitorModes);
 }
 
@@ -465,6 +479,7 @@ BddDdiEnumVidPnCofuncModality(
         BDD_LOG_ASSERTION1("BDD (0x%I64x) is being called when not active!", pBDD);
         return STATUS_UNSUCCESSFUL;
     }
+    const DISPLAY_LOCK Lock(pBDD);
     return pBDD->EnumVidPnCofuncModality(pEnumCofuncModality);
 }
 
@@ -501,6 +516,7 @@ BddDdiCommitVidPn(
         BDD_LOG_ASSERTION1("BDD (0x%I64x) is being called when not active!", pBDD);
         return STATUS_UNSUCCESSFUL;
     }
+    const DISPLAY_LOCK Lock(pBDD);
     return pBDD->CommitVidPn(pCommitVidPn);
 }
 
@@ -752,11 +768,13 @@ NTSTATUS APIENTRY BddDdiQueryCurrentFence(_In_ CONST HANDLE hAdapter, _Inout_ DX
 
 NTSTATUS APIENTRY BddDdiResetFromTimeout(_In_ CONST HANDLE hAdapter)
 {
+    const DISPLAY_LOCK Lock(reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter));
     return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->ResetFromTimeout();
 }
 
 NTSTATUS APIENTRY BddDdiRestartFromTimeout(_In_ CONST HANDLE hAdapter)
 {
+    const DISPLAY_LOCK Lock(reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter));
     return reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter)->RestartFromTimeout();
 }
 

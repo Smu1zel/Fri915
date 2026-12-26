@@ -22,6 +22,7 @@ Environment:
 #include "gen3_sdvo.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_panel.hxx"
+#include "gen3_power.hxx"
 
 #pragma code_seg("PAGE")
 
@@ -39,6 +40,8 @@ Environment:
 #define SDVO_SET_ACTIVE_OUTPUTS     0x05
 #define SDVO_SET_IN_OUT_MAP         0x07
 #define SDVO_GET_ATTACHED_DISPLAYS  0x0B
+#define SDVO_GET_HOT_PLUG_SUPPORT   0x0C
+#define SDVO_SET_ACTIVE_HOT_PLUG    0x0D
 #define SDVO_SET_TARGET_INPUT       0x10
 #define SDVO_SET_TARGET_OUTPUT      0x11
 #define SDVO_SET_INPUT_TIMINGS      0x14    // Second half is the next opcode
@@ -230,8 +233,13 @@ static BOOLEAN SdvoProbe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ UCH
 {
     UCHAR Caps[8];
     *Attached = FALSE;
+    const UCHAR Before = Dev->SdvoSlave;
     Dev->SdvoSlave = Slave;
-    if (!SdvoCommand(Dev, SDVO_GET_DEVICE_CAPS, NULL, 0, Caps, sizeof(Caps))) return FALSE;
+    if (!SdvoCommand(Dev, SDVO_GET_DEVICE_CAPS, NULL, 0, Caps, sizeof(Caps)))
+    {
+        Dev->SdvoSlave = Before;
+        return FALSE;
+    }
 
     const USHORT Outputs = (USHORT)(Caps[6] | (Caps[7] << 8));
     IGFX_LOG_INFO("SDVO%c encoder %02X:%02X rev %02X outputs %04X",
@@ -370,6 +378,83 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
         if (NT_SUCCESS(Gen3ReadPanelEdid(Dev, Edid)) && Gen3PanelFromEdid(Dev, Edid)) return;
     }
     IGFX_LOG_INFO("Using analog VGA output");
+}
+
+BOOLEAN Gen3WatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (!Dev->ChipInfo->HasDpllMultiplier || Dev->Panel || !Dev->Powered) return FALSE;
+    ULONG Enable = GEN3_HOTPLUG_VGA | GEN3_HOTPLUG_VGA_SETTINGS;
+    if (Dev->SdvoDdcBus)
+    {
+        UCHAR Can[2] = { 0, 0 };
+        const USHORT Output = Dev->SdvoOutput;
+        if (!SdvoCommand(Dev, SDVO_GET_HOT_PLUG_SUPPORT, NULL, 0, Can, sizeof(Can)) || !((Can[0] | Can[1] << 8) & Output) ||
+            !SdvoSet16(Dev, SDVO_SET_ACTIVE_HOT_PLUG, Output)) return FALSE;
+        Enable |= Dev->SdvoSlave == 0x70 ? GEN3_HOTPLUG_SDVOB : GEN3_HOTPLUG_SDVOC;
+    }
+    IntelWrite32(Dev, INTEL_REG_HOTPLUG_EN, Enable);
+    IntelWrite32(Dev, INTEL_REG_HOTPLUG_STAT, IntelRead32(Dev, INTEL_REG_HOTPLUG_STAT));
+    Dev->MonitorIrq = TRUE;
+    IntelWrite32(Dev, INTEL_REG_IMR, IntelRead32(Dev, INTEL_REG_IMR) & ~GEN3_IRQ_HOTPLUG);
+    IntelWrite32(Dev, INTEL_REG_IER, IntelRead32(Dev, INTEL_REG_IER) | GEN3_IRQ_HOTPLUG);
+    IntelPostingRead32(Dev, INTEL_REG_IER);
+    IGFX_LOG_INFO("Waiting for monitors, %08X", Enable);
+    return TRUE;
+}
+
+// Only whether something answers on the pins, which takes a millisecond
+ULONG Gen3SeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    static const ULONG Pins[] = { INTEL_REG_GPIOA, INTEL_REG_GPIOE };
+    ULONG Seen = 0;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(Pins); ++i)
+    {
+        if (i == 1 && Dev->SdvoDdcBus == 0) break;
+        const ULONG Saved = IntelRead32(Dev, Pins[i]) & GEN3_GPIO_PULLUP_DISABLE;
+        if (i == 0 || SdvoSend(Dev, SDVO_SET_CONTROL_BUS_SWITCH, &Dev->SdvoDdcBus, 1))
+        {
+            I2cStart(Dev, Pins[i]);
+            if (I2cWrite(Dev, Pins[i], 0xA0)) Seen |= 1u << i;
+            I2cStop(Dev, Pins[i]);
+        }
+        IntelWrite32(Dev, Pins[i], Saved);
+        IntelPostingRead32(Dev, Pins[i]);
+    }
+    return Seen;
+}
+
+BOOLEAN Gen3FindOutput(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid, _Out_ BOOLEAN* Changed)
+{
+    PAGED_CODE();
+
+    *Changed = FALSE;
+    if (NT_SUCCESS(Gen3ReadEdid(Dev, Edid))) return TRUE;
+    if (Dev->ChipInfo->HasPanelPort) return FALSE; // Never away from what a laptop started with
+
+    const ULONG Port = Dev->SdvoPort;
+    const USHORT Output = Dev->SdvoOutput;
+    const UCHAR Slave = Dev->SdvoSlave, Bus = Dev->SdvoDdcBus;
+    Gen3DetectOutput(Dev);
+    const ULONG NewPort = Dev->SdvoPort;
+    const USHORT NewOutput = Dev->SdvoOutput;
+    const UCHAR NewSlave = Dev->SdvoSlave, NewBus = Dev->SdvoDdcBus;
+    const BOOLEAN Found = NewPort != Port && NT_SUCCESS(Gen3ReadEdid(Dev, Edid));
+    Dev->SdvoPort = Port;
+    Dev->SdvoOutput = Output;
+    Dev->SdvoSlave = Slave;
+    Dev->SdvoDdcBus = Bus;
+    if (!Found) return FALSE;
+    Gen3SetOutput(Dev, FALSE);
+    Dev->SdvoPort = NewPort;
+    Dev->SdvoOutput = NewOutput;
+    Dev->SdvoSlave = NewSlave;
+    Dev->SdvoDdcBus = NewBus;
+    *Changed = TRUE;
+    return TRUE;
 }
 
 ULONG Gen3SdvoMultiplier(_In_ ULONG PixelClockKHz)

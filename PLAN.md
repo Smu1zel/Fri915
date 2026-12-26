@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.36) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.37) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -378,9 +378,17 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Desktop chips have no panel fitter for VGA and SDVO outputs, so the 3D pipeline scales each finished picture with a linear filter into one of two private surfaces, and the display flips between them. The shape stays, with black bars. The mouse pointer is not scaled, only its place, and the overlay scales by itself.
     - Verified on the Q35 with 1280x720 and 1360x768: rotation at the same time, the overlay, a GPU reset and sleep (Windows 10), 16-bit modes and DirectDraw programs that write to the front buffer (Windows 7). VSync keeps the full frame rate. Drawing without VSync loses speed, up to about half in the fastest cases.
     - `rotate-check` shows its picture in any mode, for example `rotate-check 0 d3d9 10 800x600`.
-  - [ ] Displays: a second monitor (clone and extended), hotplug and TV output. Ours has one monitor, found at the start.
-  - [ ] Power saving: memory self-refresh while the display is on, interrupts that stop when nobody needs them, and on laptops frame buffer compression, lower refresh rates, dimming by content (DPST), brightness keys and the lid.
-  - [ ] No control panel, tray icon or hot keys. Windows' own settings do for one monitor.
+  - [x] Hotplug (8.14.1.37, `core/monitor.cxx`): a monitor that is plugged in or exchanged while Windows runs gets its own modes, and the picture moves between VGA and DVI if only the other output has a monitor with an EDID.
+    - The 945 and later report it by interrupt, if the DVI encoder can do so as well. The 915 has no such interrupt. There, and with other encoders, a thread asks every 10 seconds whether an EDID answers, which takes 2 ms.
+    - Windows always sees a connected monitor, because a screen without an EDID cannot be told from none. Only a different EDID counts as a new monitor. Laptops with a panel stay with what they started with.
+    - Tested on the Q35 (Windows 7) with a test build that pretended a changed EDID, once with other modes, with the interrupt set up and with the polling. The driver also looks after sleep.
+    - [ ] No cable has been pulled yet, and the change between VGA and DVI has not run.
+  - [x] The refresh interrupt stops on a still screen (8.14.1.37, `VSyncPowerSaveAware`). An idle desktop on the Q35 has 60 interrupts per second less.
+  - [ ] A second monitor (clone and extended). The driver keeps one mode, one flip queue, one pointer and one palette, so all of these have to exist per pipe. Needs a PC with two monitors for testing.
+  - [ ] TV output of the 915GM and 945GM. No such PC for testing.
+  - [ ] Memory self-refresh while the display is on. Only the 945, the 915GM and Pineview have it, the Q35 does not. The levels must fit the mode or the picture flickers, so it stays off until such a PC can be tested.
+  - [ ] Laptops: frame buffer compression, lower refresh rates, dimming by content (DPST), brightness keys and the lid.
+  - [ ] No control panel, tray icon or hot keys. Windows' own settings cover the modes and the orientation.
 ### Milestone 5: Broadening Hardware & Polish
 - [ ] **5.1 All Gen 3 chips and laptop panels** (8.14.1.22): written after Linux 2.6.39 and checked on the build PC. Only the G31 has run it so far.
   - [x] G31 (29C2) with a Core 2 Duo, 1680x1050: the desktop, Aero, games and waking up work. `d3d9-check`, `d3d9ex-check ex`, `d3d7-check`, `draw-check`, `fog-check`, `ps-check`, `texture-check pixels`, `gdi-check`, `aero-check`, `mode16-check`, `gl-check` and `gl-window-check` passed on 2026-12-25 with the Mesa of 8.14.1.24.
@@ -403,7 +411,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Fullscreen programs at another size still arrive shifted on that TV. That would take scaling to one fixed mode in the driver. Linux uses the panel fitter only for laptop panels, so the 3D engine would probably have to do it.
   - [x] The SDVO pixel multiplier only latches while the DPLL runs, so the DPLL is written twice. Before that, the BIOS value of 4x stayed and modes that need 2x ran at 30 Hz.
   - [x] The second PCI function of the graphics (8086:29B3 on the Q35) no longer appears as another display adapter. `kmd/igfxfn1.inf` tells Windows that it needs no driver and puts it under System devices. Before, Windows put its own WDDM 1.0 driver on it. Install both INF files of the package. Tested on the Q35 without a restart, the other chips are not tested.
-- [ ] **5.3 Stability & Power Management**: Handle display hotplug and zero checked-build asserts. Sleep and resume are done, see 2.8.
+- [ ] **5.3 Stability & Power Management**: Zero checked-build asserts. Sleep and resume are done, see 2.8, and hotplug, see 4.8.
   - [x] The stream validator refuses the bits that double the distance between rows (8.14.1.22). With them a program could draw beyond its surface. `exec-test` covers it.
   - [ ] The validator does not compare the vertex format with the vertex size and does not look into pixel shaders. A wrong stream may still hang the GPU, which costs the programs their devices but no longer stops Windows.
   - [x] When the GPU stops, the driver records its registers, the ring and the last batch (`CollectDbgInfo`). In a crash dump: `dd igfxkmd!g_GpuState`.
@@ -423,6 +431,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - Windows 10 does not install a package again if its INF file has not changed, version number included. It keeps the files that it already has and reports success. For a new build with the same number, remove the old package first (`pnputil /delete-driver oemN.inf /force`).
   - [x] Sleep: the bitmap and the Direct3D and OpenGL contents survive, and the decoder is still exact. The unlocked desktop was not compared.
   - [x] Windows 7 with 8.14.1.33: the suite, the video tests and one sleep pass.
+  - [x] 8.14.1.37 on both, installed from the package: the whole suite, all `video-check` modes, `mpeg-hw`, `hang-check` and one sleep pass. The hang also came back with the overlay on the screen (Windows 10). Rotation works on Windows 10 too.
   - Five tests expected Windows 7: glass is no longer blurred, the compositor cannot be turned off, 16-bit modes only exist for programs, the lock screen is a window on the same desktop, and the pointer may report its old position for a moment after a mode switch.
 
 ---
@@ -430,5 +439,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is running 8.14.1.33 on other chips (5.1), then more games and programs (4.5).
+- **Next action** is running 8.14.1.37 on other chips (5.1), pulling the monitor cable (4.8), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.

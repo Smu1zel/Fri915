@@ -290,7 +290,17 @@ private:
     UINT            m_LastCompletedFence;
     BOOLEAN         m_VSyncEnabled;
 
+    // Monitors that come later, see monitor.cxx
+    PVOID           m_MonitorThread;
+    KEVENT          m_MonitorEvent;
+    volatile BOOLEAN m_MonitorStop;
+    KMUTEX          m_DisplayMutex;
+
 public:
+    // The monitor, its modes and the output only change with this held. At PASSIVE_LEVEL.
+    VOID LockDisplay(VOID) { KeWaitForSingleObject(&m_DisplayMutex, Executive, KernelMode, FALSE, NULL); }
+    VOID UnlockDisplay(VOID) { KeReleaseMutex(&m_DisplayMutex, FALSE); }
+
     BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceObject);
     ~BASIC_DISPLAY_DRIVER();
 
@@ -444,6 +454,13 @@ private:
     // A number from the driver's registry key, zero if it is not there
     ULONG ReadSetting(_In_ PCWSTR Name);
     VOID FixTiming(_In_reads_opt_(128) const UCHAR* Edid);
+
+    static KSTART_ROUTINE MonitorThreadStart;
+    VOID StartMonitorThread(VOID);
+    VOID StopMonitorThread(VOID);
+    VOID MonitorThread(VOID);
+    BOOLEAN FindMonitor(VOID);
+    VOID ReplugMonitor(VOID);
 
 
     // Given pixel format, give back the bits per pixel. Only supports pixel formats expected by BDD
