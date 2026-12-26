@@ -169,6 +169,8 @@ static void format_checks(void)
       {D3DFMT_V8U8, 2, 0xc040, 0xbf40ff, 0xffffff, "V8U8"},
       {D3DFMT_Q8W8V8U8, 4, 0x20e0c040, 0xbf405f, 0xa0a0a0, "Q8W8V8U8"},
       {D3DFMT_V16U16, 4, 0xc0004000, 0xbf40ff, 0xffffff, "V16U16"},
+      {D3DFMT_X8L8V8U8, 4, 0x0040c040, 0xbf409f, 0xffffff, "X8L8V8U8"},
+      {D3DFMT_A2W10V10U10, 4, 0x780c0100, 0xbf405f, 0xaaaaaa, "A2W10V10U10"},
       {D3DFMT_G16R16, 4, 0x40008000, 0xbf9fff, 0xffffff, "G16R16"},
       {D3DFMT_L16, 2, 0x4000, 0x9f9f9f, 0xffffff, "L16"},
       {D3DFMT_A8L8, 2, 0x4080, 0xbfbfbf, 0x9f9f9f, "A8L8"},
@@ -217,6 +219,48 @@ static void format_checks(void)
    OK(IDirect3DDevice9_SetPixelShader(dev, NULL));
    if (color) IDirect3DPixelShader9_Release(color);
    if (alpha) IDirect3DPixelShader9_Release(alpha);
+}
+
+/* U moves the picture below by half its width. Its color is multiplied by L plus a quarter. */
+static void bump_checks(void)
+{
+   IDirect3DTexture9 *bump = NULL, *picture = NULL;
+   const float one = 1, zero = 0, quarter = .25f;
+   begin("bump mapping with luminance");
+   if (FAILED(IDirect3D9_CheckDeviceFormat(d3d, 0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_X8L8V8U8)))
+      return;
+   OK(IDirect3DDevice9_CreateTexture(dev, 16, 16, 1, 0, D3DFMT_X8L8V8U8, D3DPOOL_MANAGED, &bump, NULL));
+   OK(IDirect3DDevice9_CreateTexture(dev, 16, 16, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &picture, NULL));
+   if (bump && picture) {
+      fill(bump, 0, 16, 0x00800040, 0x00800040);
+      fill(picture, 0, 16, 0xffff0000, 0xff00ff00);
+      clear(0);
+      OK(IDirect3DDevice9_BeginScene(dev));
+      OK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)bump));
+      OK(IDirect3DDevice9_SetTexture(dev, 1, (IDirect3DBaseTexture9 *)picture));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_BUMPENVMAPLUMINANCE));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_BUMPENVMAT00, *(const DWORD *)&one));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_BUMPENVMAT01, *(const DWORD *)&zero));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_BUMPENVMAT10, *(const DWORD *)&zero));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_BUMPENVMAT11, *(const DWORD *)&one));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_BUMPENVLSCALE, *(const DWORD *)&one));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_BUMPENVLOFFSET, *(const DWORD *)&quarter));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_COLOROP, D3DTOP_SELECTARG1));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_COLORARG1, D3DTA_TEXTURE));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_TEXCOORDINDEX, 0));
+      rect(0, 0, 32, 32, 0, 0xffffffff);
+      OK(IDirect3DDevice9_EndScene(dev));
+      fetch();
+      same(pixel_of(copy, 8, 10), 0x00c000, 3, "left", 8, 10);
+      same(pixel_of(copy, 24, 10), 0xc00000, 3, "right", 24, 10);
+      OK(IDirect3DDevice9_SetTexture(dev, 0, NULL));
+      OK(IDirect3DDevice9_SetTexture(dev, 1, NULL));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_COLOROP, D3DTOP_DISABLE));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_TEXCOORDINDEX, 1));
+      OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_MODULATE));
+   }
+   if (bump) IDirect3DTexture9_Release(bump);
+   if (picture) IDirect3DTexture9_Release(picture);
 }
 
 /* Reading decodes 188 to 128, writing encodes 128 to 188. */
@@ -880,6 +924,8 @@ int main(int argc, char **argv)
       deleted_shader_checks();
       defaults();
       format_checks();
+      defaults();
+      bump_checks();
       defaults();
       srgb_checks();
       defaults();

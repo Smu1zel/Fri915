@@ -85,7 +85,7 @@
       <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\displib.lib;$(DDK_LIB_PATH)\ntoskrnl.lib</AdditionalDependencies>
     </Link>
     <ResourceCompile>
-      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(DDK_INC_PATH);$(SDK_INC_PATH)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <ClCompile>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)core;$(ProjectDir)hw;$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH);$(KIT_SHARED_INC_PATH_WDK)</AdditionalIncludeDirectories>
@@ -94,9 +94,9 @@
       </ExceptionHandling>
     </ClCompile>
     <Inf>
-      <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in igfxkmd.rc. -->
+      <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in common\igfx_version.h. -->
       <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
-      <TimeStamp>8.14.1.31</TimeStamp>
+      <TimeStamp>8.14.1.32</TimeStamp>
     </Inf>
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
@@ -143,6 +143,7 @@
     <ClInclude Include="hw\gen3_timing.hxx" />
     <ClInclude Include="hw\gen3_flip.hxx" />
     <ClInclude Include="..\common\igfx_shared.h" />
+    <ClInclude Include="..\common\igfx_version.h" />
   </ItemGroup>
   <ItemGroup>
     <Inf Include="igfxkmd.inf" />

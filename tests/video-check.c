@@ -4,6 +4,7 @@
 //   video-check decode [frames]  decodes random pictures and compares them with the CPU
 //   video-check play file [s]   plays a file with the decoder of Windows and counts the frames
 //   video-check process          converts, scales and deinterlaces patches of known colors
+//   video-check deinterlace      compares the adaptive processor with the real pictures, and its speed
 // Build: gcc -O2 -static -o video-check.exe video-check.c -ld3d9 -ldxva2 -lole32 -lstrmiids -luuid -lgdi32
 #define COBJMACROS
 #define INITGUID
@@ -651,6 +652,190 @@ static void test_processor(D3DFORMAT f)
    IDirectXVideoProcessorService_Release(service);
 }
 
+// ---- Adaptive deinterlacing ----
+
+// The upper half has columns that move with every field, the lower half stands still and has other
+// brightness in every row. A frame of this at one time is what each field should become.
+static struct color scene(int x, int y, int height, int time)
+{
+   const int moving = y < height / 2, column = (moving ? x + time * 8 : x) / 16;
+   unsigned r = column * 2654435761u;
+   struct color c = {40 + (r >> 13 & 3) * 48, 80 + (r >> 17 & 1) * 96, 80 + (r >> 21 & 1) * 96};
+   if (!moving) {
+      r = (x / 2 * 73856093u ^ y * 19349663u) * 2654435761u;
+      c.y = 40 + (r >> 13 & 3) * 48;
+   }
+   return c;
+}
+
+// Rows of the first field are from this time, the others from the next one
+static int paint_scene(IDirect3DSurface9 *surface, D3DFORMAT f, int w, int h, int time, int fields, int noise)
+{
+   D3DLOCKED_RECT l;
+   if (FAILED(IDirect3DSurface9_LockRect(surface, &l, NULL, 0)))
+      return 0;
+   const int planar = f == FOURCC_("NV12") || f == FOURCC_("YV12") || f == FOURCC_("IMC3");
+   for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++) {
+         struct color c = scene(x, y, h, time + (fields && (y & 1)));
+         if (planar) {
+            const struct color row = scene(x, y, h, time + (fields && (y >> 1 & 1)));
+            c.u = row.u;
+            c.v = row.v;
+         }
+         if (noise)
+            c.y += rand() % 3 - 1;
+         put(f, &l, h, x, y, c);
+      }
+   IDirect3DSurface9_UnlockRect(surface);
+   return 1;
+}
+
+static void run_processor(IDirectXVideoProcessor *processor, IDirect3DSurface9 *rt, IDirect3DSurface9 **pictures, int count,
+                          int w, int h, const RECT *to, int format, int second)
+{
+   DXVA2_VideoProcessBltParams p = {0};
+   DXVA2_VideoSample samples[2] = {{0}};
+   const RECT all = {0, 0, w, h};
+   p.TargetFrame = 3000000 + (second ? 166667 : 0);
+   p.TargetRect = *to;
+   p.BackgroundColor.Y = 16 << 8;
+   p.BackgroundColor.Cb = p.BackgroundColor.Cr = 128 << 8;
+   p.BackgroundColor.Alpha = 0xffff;
+   p.ProcAmpValues.Contrast.Value = p.ProcAmpValues.Saturation.Value = 1;
+   p.Alpha.Value = 1;
+   for (int i = 0; i < count; i++) {
+      samples[i].Start = 3000000 - (count - 1 - i) * 333333;
+      samples[i].End = samples[i].Start + 333333;
+      samples[i].SampleFormat.SampleFormat = format;
+      samples[i].SrcSurface = pictures[i];
+      samples[i].SrcRect = all;
+      samples[i].DstRect = *to;
+      samples[i].PlanarAlpha.Value = 1;
+   }
+   const HRESULT hr = IDirectXVideoProcessor_VideoProcessBlt(processor, rt, &p, samples, count, NULL);
+   CHECK(SUCCEEDED(hr), "VideoProcessBlt of %d pictures: %08lx", count, hr);
+}
+
+// Pixels of the two halves that differ from the real picture, without the rows where they meet
+static void count_wrong(IDirect3DSurface9 *got, IDirect3DSurface9 *want, const RECT *to, int wrong[2], int *worst)
+{
+   D3DLOCKED_RECT a, b;
+   wrong[0] = wrong[1] = *worst = 0;
+   if (FAILED(IDirect3DSurface9_LockRect(got, &a, NULL, D3DLOCK_READONLY)))
+      return;
+   if (SUCCEEDED(IDirect3DSurface9_LockRect(want, &b, NULL, D3DLOCK_READONLY))) {
+      for (int y = to->top + 4; y < to->bottom - 4; y++) {
+         if (abs(y - to->bottom / 2) < 8)
+            continue;
+         for (int x = to->left; x < to->right; x++) {
+            const int d = distance(((DWORD *)((BYTE *)a.pBits + y * a.Pitch))[x], ((DWORD *)((BYTE *)b.pBits + y * b.Pitch))[x]);
+            *worst = max(*worst, d);
+            wrong[y > to->bottom / 2] += d > 6;
+         }
+      }
+      IDirect3DSurface9_UnlockRect(want);
+   }
+   IDirect3DSurface9_UnlockRect(got);
+}
+
+static void test_deinterlacer(D3DFORMAT f, int w, int h, int speed)
+{
+   static const GUID progressive = {0x5a54a0c9, 0xc7ec, 0x4bd9, {0x8e, 0xde, 0xf3, 0xc7, 0x5d, 0xc4, 0x39, 0x3b}};
+   static const GUID bob = {0x335aa36e, 0x7884, 0x43a4, {0x9c, 0x91, 0x7f, 0x87, 0xfa, 0xf3, 0xe3, 0x7e}};
+   IDirectXVideoProcessorService *service = NULL;
+   IDirectXVideoProcessor *processors[3] = {NULL}; // Adaptive, bob, progressive
+   IDirect3DSurface9 *pictures[3] = {NULL}, *rt = render_target(1280, 720), *want = render_target(1280, 720);
+   GUID *guids = NULL, adaptive = {0};
+   UINT count = 0;
+   DXVA2_VideoDesc desc = {w, h};
+   DXVA2_VideoProcessorCaps caps = {0};
+   HRESULT hr = DXVA2CreateVideoService(device, &IID_IDirectXVideoProcessorService, (void **)&service);
+   if (SUCCEEDED(hr))
+      hr = IDirectXVideoProcessorService_CreateSurface(service, w, h, 2, f, D3DPOOL_DEFAULT, 0, DXVA2_VideoSoftwareRenderTarget, pictures, NULL);
+   CHECK(SUCCEEDED(hr), "%s surfaces %dx%d: %08lx", format_name(f), w, h, hr);
+   if (FAILED(hr) || !rt || !want)
+      return;
+   desc.Format = f;
+   desc.SampleFormat.SampleFormat = DXVA2_SampleFieldInterleavedEvenFirst;
+   desc.InputSampleFreq.Numerator = 30;
+   desc.OutputFrameFreq.Numerator = 60;
+   desc.InputSampleFreq.Denominator = desc.OutputFrameFreq.Denominator = 1;
+   IDirectXVideoProcessorService_GetVideoProcessorDeviceGuids(service, &desc, &count, &guids);
+   for (UINT i = 0; i < count && !caps.NumBackwardRefSamples; i++) {
+      adaptive = guids[i];
+      IDirectXVideoProcessorService_GetVideoProcessorCaps(service, &adaptive, &desc, D3DFMT_X8R8G8B8, &caps);
+   }
+   CoTaskMemFree(guids);
+   if (w > 768 || h > 576)
+      printf("%s %dx%d: %s adaptive processor\n", format_name(f), w, h, caps.NumBackwardRefSamples ? "has an" : "no");
+   else
+      CHECK(caps.NumBackwardRefSamples == 1 && caps.DeinterlaceTechnology & 0x60, "%s %dx%d: no adaptive processor", format_name(f), w, h);
+   const GUID *ids[3] = {&adaptive, &bob, &progressive};
+   for (int i = caps.NumBackwardRefSamples ? 0 : 1; i < 3; i++) {
+      hr = IDirectXVideoProcessorService_CreateVideoProcessor(service, ids[i], &desc, D3DFMT_X8R8G8B8, 0, &processors[i]);
+      CHECK(SUCCEEDED(hr), "%s processor %d: %08lx", format_name(f), i, hr);
+   }
+   if (processors[0] && processors[1] && processors[2] && !speed) {
+      for (int way = 0; way < 8; way++) { // Second field, scaled, with noise
+         const int second = way & 1, noise = way & 4;
+         const RECT to = {0, 0, way & 2 ? 1280 : w, way & 2 ? 720 : h};
+         int adapted[2], bobbed[2], worst, unused;
+         paint_scene(pictures[0], f, w, h, 10, 1, noise);
+         paint_scene(pictures[1], f, w, h, 12, 1, noise);
+         paint_scene(pictures[2], f, w, h, 12 + second, 0, 0);
+         run_processor(processors[2], want, &pictures[2], 1, w, h, &to, DXVA2_SampleProgressiveFrame, 0);
+         run_processor(processors[1], rt, &pictures[1], 1, w, h, &to, DXVA2_SampleFieldInterleavedEvenFirst, second);
+         count_wrong(rt, want, &to, bobbed, &unused);
+         run_processor(processors[0], rt, pictures, 2, w, h, &to, DXVA2_SampleFieldInterleavedEvenFirst, second);
+         count_wrong(rt, want, &to, adapted, &worst);
+         CHECK(!adapted[0] && !adapted[1], "%s %s field%s%s: %d moving and %d still pixels are wrong, by up to %d", format_name(f),
+               second ? "second" : "first", way & 2 ? " scaled" : "", noise ? " with noise" : "", adapted[0], adapted[1], worst);
+         CHECK(bobbed[1] > 1000, "%s: the simple processor is as good, so this test shows nothing", format_name(f));
+         if (!way)
+            printf("%s: still pixels wrong with the simple processor %d, with the adaptive one %d\n", format_name(f), bobbed[1], adapted[1]);
+         // Without the picture before it is the simple processor
+         if (way < 2) {
+            run_processor(processors[1], want, &pictures[1], 1, w, h, &to, DXVA2_SampleFieldInterleavedEvenFirst, second);
+            run_processor(processors[0], rt, &pictures[1], 1, w, h, &to, DXVA2_SampleFieldInterleavedEvenFirst, second);
+            count_wrong(rt, want, &to, adapted, &worst);
+            CHECK(!adapted[0] && !adapted[1], "%s: the first picture of a film differs", format_name(f));
+         }
+      }
+   }
+   if (processors[0] && processors[1] && speed) {
+      const RECT to = {0, 0, 1280, 720};
+      double ms[2];
+      paint_scene(pictures[0], f, w, h, 10, 1, 0);
+      paint_scene(pictures[1], f, w, h, 12, 1, 0);
+      for (int way = 0; way < 2; way++) {
+         enum { TIMES = 300 };
+         D3DLOCKED_RECT l;
+         double start = 0;
+         for (int i = -10; i < TIMES; i++) {
+            if (!i) {
+               IDirect3DSurface9_LockRect(rt, &l, NULL, D3DLOCK_READONLY);
+               IDirect3DSurface9_UnlockRect(rt);
+               start = milliseconds();
+            }
+            run_processor(processors[way], rt, way ? pictures + 1 : pictures, way ? 1 : 2, w, h, &to, DXVA2_SampleFieldInterleavedEvenFirst, i & 1);
+         }
+         IDirect3DSurface9_LockRect(rt, &l, NULL, D3DLOCK_READONLY);
+         IDirect3DSurface9_UnlockRect(rt);
+         ms[way] = (milliseconds() - start) / TIMES;
+      }
+      printf("%s %dx%d to 1280x720: %.2f ms for a field, simple %.2f ms\n", format_name(f), w, h, ms[0], ms[1]);
+   }
+   for (int i = 0; i < 3; i++) {
+      if (processors[i])
+         IDirectXVideoProcessor_Release(processors[i]);
+      IDirect3DSurface9_Release(pictures[i]);
+   }
+   IDirect3DSurface9_Release(rt);
+   IDirect3DSurface9_Release(want);
+   IDirectXVideoProcessorService_Release(service);
+}
+
 // Subtitles over a picture, as the video renderers do it
 static void test_substream(D3DFORMAT f)
 {
@@ -876,6 +1061,15 @@ int main(int argc, char **argv)
          test_substream(MAKEFOURCC('A','Y','U','V'));
          test_substream(MAKEFOURCC('A','I','4','4'));
          test_substream(D3DFMT_A8R8G8B8);
+      } else if (!strcmp(mode, "deinterlace")) {
+         static const D3DFORMAT formats[] = {MAKEFOURCC('N','V','1','2'), MAKEFOURCC('Y','V','1','2'), MAKEFOURCC('I','M','C','3'), D3DFMT_YUY2,
+                                             D3DFMT_UYVY, MAKEFOURCC('A','Y','U','V')};
+         static const struct { int w, h; } sizes[] = {{720, 480}, {720, 576}, {704, 576}, {544, 576}, {1920, 1080}};
+         for (unsigned i = 0; i < ARRAYSIZE(formats); i++)
+            test_deinterlacer(formats[i], 720, 480, 0);
+         for (unsigned i = 0; i < ARRAYSIZE(sizes); i++)
+            for (unsigned k = 0; k < 5; k++)
+               test_deinterlacer(formats[k], sizes[i].w, sizes[i].h, 1);
       } else {
          list_decoders();
          list_processors();

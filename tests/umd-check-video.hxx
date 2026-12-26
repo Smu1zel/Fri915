@@ -98,10 +98,9 @@ static void decode_pictures(HANDLE decoder, HANDLE frames)
 static void process_format(D3DFORMAT four, HANDLE rt)
 {
     static BYTE memory[128 * 128 * 4];
-    static DXVADDI_VIDEOSAMPLE samples[2];
+    static DXVADDI_VIDEOSAMPLE samples[3];
     const RECT all = {0, 0, 50, 34}, to = {-8, 4, 90, 60}, odd = {2, 2, 40, 30};
-    GUID bob = {0x335aa36e, 0x7884, 0x43a4, {0x9c, 0x91, 0x7f, 0x87, 0xfa, 0xf3, 0xe3, 0x7e}};
-    HANDLE a = create(four, 2, 0, {surf(50, 34)}), b = create(four, 2, 0, {surf(50, 34)});
+    HANDLE a = create(four, 2, 0, {surf(50, 34)}), c = create(four, 2, 0, {surf(50, 34)}), b = create(four, 2, 0, {surf(50, 34)});
     HANDLE m = create(four, 1, 0, {surf(50, 34, 0, memory, 256)});
     D3DDDIARG_LOCK l = {};
     l.hResource = a;
@@ -128,36 +127,54 @@ static void process_format(D3DFORMAT four, HANDLE rt)
         blt.Flags.Linear = 1;
         OK(f.pfnBlt(dev, &blt));
     }
+    // Adaptive, bob and progressive. The first one takes the picture before, too.
+    GUID guids[3] = {};
+    DXVADDI_VIDEODESC desc = {};
+    desc.Format = (D3DDDIFORMAT)four;
+    const D3DDDIARG_GETCAPS list = {D3DDDICAPS_GETVIDEOPROCESSORDEVICEGUIDS, &desc, guids, sizeof(guids)};
+    OK(adapter_functions.pfnGetCaps(adapter, &list));
+  for (UINT way = 0; way < 3; ++way)
+  {
+    DXVADDI_VIDEOPROCESSORINPUT input = {};
+    DXVADDI_VIDEOPROCESSORCAPS caps = {};
+    input.pVideoProcGuid = &guids[way];
+    input.VideoDesc = desc;
+    input.RenderTargetFormat = D3DDDIFMT_X8R8G8B8;
+    const D3DDDIARG_GETCAPS query = {D3DDDICAPS_GETVIDEOPROCESSORCAPS, &input, &caps, sizeof(caps)};
+    OK(adapter_functions.pfnGetCaps(adapter, &query));
+    expect(caps.NumBackwardRefSamples == !way && !caps.NumForwardRefSamples, "references of processor %u", way);
     D3DDDIARG_CREATEVIDEOPROCESSDEVICE cp = {};
-    cp.pVideoProcGuid = &bob;
+    cp.pVideoProcGuid = &guids[way];
     cp.VideoDesc.Format = (D3DDDIFORMAT)four;
     cp.RenderTargetFormat = D3DDDIFMT_X8R8G8B8;
     OK(f.pfnCreateVideoProcessDevice(dev, &cp));
     D3DDDIARG_SETVIDEOPROCESSRENDERTARGET st = {cp.hVideoProcess, rt, 0};
     OK(f.pfnSetVideoProcessRenderTarget(dev, &st));
     OK(f.pfnVideoProcessBeginFrame(dev, cp.hVideoProcess));
-    for (UINT i = 0; i < 2; ++i)
+    for (UINT i = 0; i < 3; ++i) // The one before, the one to show and a substream
     {
-        samples[i].Start = 0;
-        samples[i].End = 100;
-        samples[i].SampleFormat.SampleFormat = i ? DXVADDI_SampleSubStream : DXVADDI_SampleFieldInterleavedOddFirst;
-        samples[i].SrcResource = i ? b : a;
+        samples[i].Start = i ? 0 : -100;
+        samples[i].End = i ? 100 : 0;
+        samples[i].SampleFormat.SampleFormat = i > 1 ? DXVADDI_SampleSubStream : DXVADDI_SampleFieldInterleavedOddFirst;
+        samples[i].SrcResource = i > 1 ? b : i ? a : c;
         samples[i].SrcRect = all;
         samples[i].DstRect = to;
-        samples[i].PlanarAlpha.ll = i ? 0x8000 : 0x10000;
+        samples[i].PlanarAlpha.ll = i > 1 ? 0x8000 : 0x10000;
     }
     D3DDDIARG_VIDEOPROCESSBLT pb = {};
     pb.hVideoProcess = cp.hVideoProcess;
     pb.TargetRect = {0, 0, SIDE, SIDE};
     pb.ProcAmpValues.Contrast.ll = pb.ProcAmpValues.Saturation.ll = pb.Alpha.ll = 0x10000;
-    pb.pSrcSurfaces = samples;
-    pb.NumSrcSurfaces = 2;
+    pb.pSrcSurfaces = samples + (way ? 1 : 0);
+    pb.NumSrcSurfaces = way ? 2 : 3;
     for (pb.TargetFrame = 0; pb.TargetFrame < 100; pb.TargetFrame += 50) OK(f.pfnVideoProcessBlt(dev, &pb));
     D3DDDIARG_VIDEOPROCESSENDFRAME end = {cp.hVideoProcess};
     OK(f.pfnVideoProcessEndFrame(dev, &end));
     OK(f.pfnDestroyVideoProcessDevice(dev, cp.hVideoProcess));
+  }
     destroy(a);
     destroy(b);
+    destroy(c);
     destroy(m);
 }
 
@@ -181,7 +198,7 @@ static void video()
     desc.Format = D3DDDIFMT_X8R8G8B8;
     expect(video_caps(D3DDDICAPS_GETVIDEOPROCESSORDEVICEGUIDCOUNT, &desc) == 1, "processors for RGB");
     desc.Format = (D3DDDIFORMAT)imc3;
-    expect(video_caps(D3DDDICAPS_GETVIDEOPROCESSORDEVICEGUIDCOUNT, &desc) == 2, "processors for YUV");
+    expect(video_caps(D3DDDICAPS_GETVIDEOPROCESSORDEVICEGUIDCOUNT, &desc) == 3, "processors for YUV");
 
     step = "decoder";
     D3DDDIARG_CREATEDECODEDEVICE cd = {};

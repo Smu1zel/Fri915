@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.31) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.32) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -315,7 +315,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - The blitter now waits for drawing on the same surface. This is a precaution.
     - [ ] On the 915 the levels of 2 and 1 pixels of compressed cube maps still share memory between the faces.
   - [ ] White textures that flash in other games: check them again with this fix.
-  - [ ] Give `igfxumd32.dll` a version resource. Programs see driver version 0 (`GetAdapterIdentifier`).
+  - [x] `igfxumd32.dll` has a version resource (8.14.1.32). Before, programs saw driver version 0 (`GetAdapterIdentifier`).
   - [ ] More games and programs.
   - [ ] Enable hardware-accelerated Windows 8.1 DWM (`d3d10level9` FL 9_1) and Direct2D/DirectWrite.
 
@@ -330,18 +330,33 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - Surfaces: NV12, YV12, IMC3, YUY2, UYVY, AYUV and AI44, each a linear buffer with all planes (`video.c`). `StretchRect` converts them to RGB. Textures exist in YUY2 and UYVY, whose colors the chip converts while it samples.
   - Video processors: progressive and bob, with scaling, color conversion (BT.601, BT.709, SMPTE 240M), brightness, contrast, hue, saturation, and up to one subtitle surface in AYUV, AI44 or A8R8G8B8. `video-check process` finds all colors within 1 of 255 (YUY2 and UYVY textures within 2). They are pixel shaders in a context of their own, so the state of the program stays as it is.
   - Direct3D keeps the buffers for macroblocks and residuals in its own memory and only announces locks. The driver copies the residuals into a buffer for the chip when it decodes.
-  - [ ] Intel's driver also has an adaptive deinterlacer (see 4.7) and processors that write YUY2. Ours has neither.
+  - [ ] Intel's driver also has processors that write YUY2. Ours has none. For its adaptive deinterlacer see 4.7.
   - [x] Sleep during a film (Q35, 38 seconds in S3, two players decoding at the same time): `video-check play` went on at 30 pictures per second, also behind the lock screen. Windows Media Player stops for the sleep and goes on from there when one presses play. All pictures were still exact afterwards. One sleep only.
   - [ ] Not tested on a 945, G33 or Pineview.
-- [ ] **4.7 Adaptive deinterlacing** like Intel's driver. Our bob processor shows each field by itself, so parts of the picture that stand still lose half of their rows and may flicker.
-  - What Intel's driver 8.15.10.1867 reports on the Q35: a private processor `{aedc1d5d-8546-440e-aab2-b69fa725af82}` for NV12, YV12, YUY2 and X8R8G8B8, with the technology "field adaptive" (0x20) and one earlier picture as reference. How it decides is not known. No code of it gets copied.
-  - [ ] Offer a processor with a GUID of our own that asks for one earlier picture (`NumBackwardRefSamples`), next to bob and progressive, for YUV surfaces only. `umd_blender_run` draws every sample it gets, so it has to tell the reference from the picture to show.
-  - [ ] Compare the picture with the earlier one in a pixel shader. Weave both fields where nothing moved and use bob where something did, with a soft change in between. A decision for each pixel would go further than "field adaptive" says.
-  - [ ] Stay within the limits of the chip: 64 arithmetic and 32 texture instructions, four levels of dependent reads and eight textures. IMC3 and YV12 need three textures for each picture. Comparing only the luma saves some.
-  - [ ] Fall back to bob for the first picture, after a jump in the film, and if a program passes no reference.
-  - [ ] Test with `video-check process`: a still picture has to keep all rows, a moving one must not show combs, and a mix of both has to do each in its place. Compare Intel's driver with the same pictures.
-  - [ ] Check that the renderer of Windows picks it, and that 1080i still reaches 60 pictures per second without drops on the Q35.
+- [x] **4.7 Adaptive deinterlacing** like Intel's driver (8.14.1.32, `video.c`). Verified on the Q35 on 2026-12-25. The bob processor shows each field by itself, so parts of the picture that stand still lose half of their rows and may flicker.
+  - What Intel's driver 8.15.10.1867 reports on the Q35: a private processor `{aedc1d5d-8546-440e-aab2-b69fa725af82}` for NV12, YV12, YUY2 and X8R8G8B8, with the technology "field adaptive" (0x20) and one earlier picture as reference. No code of it was copied.
+  - Ours is `{bb120ffa-d36b-4a3c-8fe7-7bc5b7634420}`, first in the list before bob and progressive, for all YUV surfaces up to 768x576. It asks for one earlier picture and decides for each pixel ("pixel adaptive", 0x40).
+  - A shader calculates the missing rows into a frame in AYUV at the size of the film. Where the luma and chroma of both fields equal those of the picture before, a row comes from the other field, where they differ by 20 of 255 or more it is the mean of the rows above and below, and in between it is a mix. A second pass copies the rows that are there. After that the frame is scaled and converted like any other.
+  - Without the picture before, or if its size or format differs, it does the same as bob.
+  - Larger pictures only get bob. A field of 1080i would take longer than it is shown. Intel's driver has a switch of its own for more than 768x576 as well.
+  - [x] `video-check deinterlace` compares moving and still parts with the true picture at the time of the field, for both fields, scaled and with noise, in NV12, YV12, IMC3, YUY2, UYVY and AYUV. Of the still detail bob gets 72,972 pixels wrong, the adaptive processor none.
+  - [x] Milliseconds for each field, shown at 1280x720: 720x480 takes 4.2 (YUY2) to 8.4 (YV12), 720x576 4.7 to 7.4, against 2.3 to 2.6 with bob. The planes of a surface now lie apart in the texture cache, which halved the time for IMC3.
+  - [x] The renderer of Windows 7 picks it by itself for MPEG-2 films, interlaced or not, and passes two pictures for each one it shows. 576i plays at 50 pictures per second and 1080i with bob at 60, both without drops.
+  - [x] So does the one of Windows 10, seen with an interlaced H.264 film decoded on the CPU: 720x576 at 50 pictures per second without drops. Windows 10 comes without a decoder for MPEG-2 films, that is an extension from the Microsoft Store and not tested yet. `mpeg-hw` tests our decoder there without it.
+  - [ ] Not compared with the picture of Intel's driver.
 
+- [x] **4.8 Comparison with Intel's driver** 8.15.10.1867 (2026-12-25), from its symbols and tables, for the Q35. Only what it does for this family counts. It contains much more for the GMA 4500 and newer.
+  - Direct3D 9, level with it: shader model 2.0 with vertex shaders on the CPU, one render target, no multisampling, no floating-point or depth textures and no occlusion or timestamp queries. Intel's driver only offers those from the X3000 on.
+  - [x] It had the bump map formats X8L8V8U8 and A2W10V10U10, now ours has them too. `d3d9-check` tests both, and bump mapping with luminance.
+  - [x] It reports its version to programs. `igfxumd32.dll` now does so too. `common/igfx_version.h` holds the number.
+  - [ ] Still missing in Direct3D 9, all rare: the formats L6V5U5 and A4L4, the 4x4 texture filters (pyramidal and Gaussian), and color keys for textures of Direct3D 7 and older (`COLORKEYENABLE`). Copying with a color key works.
+  - Video, level with it: MPEG-2 motion compensation, bob and adaptive deinterlacing, color controls. The noise and detail filters, inverse telecine, DXVA-HD and the decoders for VC-1 and H.264 are there for other chips. The feature table of the Q35 (`InitBlkGBQ35SkuTable`) leaves them out.
+  - [ ] Still missing in video: the hardware overlay, processors that write YUY2, content protection (OPM and HDCP, which only protected films need).
+  - OpenGL, ahead of it: 2.1 with 178 extensions. Of the 74 names in `ig4icd32.dll` ours lacks six old ones: `GL_EXT_paletted_texture`, `GL_EXT_cull_vertex`, `GL_EXT_clip_volume_hint`, `GL_3DL_array_objects`, `GL_WIN_swap_hint` and `WGL_ARB_buffer_region`.
+  - [ ] **The most important gap: a hung GPU.** Intel's driver resets the chip through the register at 0xC0 in PCI configuration space, brings the display and the ring back, and Windows goes on. Ours ends in bug check 0x116 (see 5.3).
+  - [ ] Displays: a second monitor (clone and extended), hotplug, rotation by 90, 180 and 270 degrees, scaling to a fixed timing and TV output. Ours has one monitor, found at the start.
+  - [ ] Power saving: memory self-refresh while the display is on, interrupts that stop when nobody needs them, and on laptops frame buffer compression, lower refresh rates, dimming by content (DPST), brightness keys and the lid.
+  - [ ] No control panel, tray icon or hot keys. Windows' own settings do for one monitor.
 ### Milestone 5: Broadening Hardware & Polish
 - [ ] **5.1 All Gen 3 chips and laptop panels** (8.14.1.22): written after Linux 2.6.39 and checked on the build PC. Only the G31 has run it so far.
   - [x] G31 (29C2) with a Core 2 Duo, 1680x1050: the desktop, Aero, games and waking up work. `d3d9-check`, `d3d9ex-check ex`, `d3d7-check`, `draw-check`, `fog-check`, `ps-check`, `texture-check pixels`, `gdi-check`, `aero-check`, `mode16-check`, `gl-check` and `gl-window-check` passed on 2026-12-25 with the Mesa of 8.14.1.24.
@@ -373,6 +388,8 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Settings > System > About said "No GPU installed". It skips every adapter without dedicated memory in DXGI, and the driver only described the aperture, which counts as shared. Since 8.14.1.31 a second segment describes the memory that the BIOS keeps for graphics (`Gen3StolenBytes`, 8 MB on the Q35), much as Intel's driver does. The page now shows the name and "8 MB". No allocation goes there. `wddm-check` fails without dedicated memory.
   - [x] All tests of the suite pass, before and after a restart, and so do `video-check` and `mpeg-hw`. The Start menu, Settings and Edge draw correctly. Edge 159 does everything in software, because the chip only reaches feature level 9_1.
   - [x] The driver can be replaced, disabled and enabled without a restart.
+  - [x] Second PCI function (8086:29B3): Microsoft's WDDM 1.0 driver was installed on it, and it was listed as another display adapter. `igfxfn1.inf` replaces that driver, but Windows 10 only asks for it in a session on the desktop and shows its warning about the publisher once for each INF file. `devcon` over SSH fails.
+  - [x] 8.14.1.32: the whole suite, all `video-check` modes and `mpeg-hw` pass.
   - [x] Sleep: the bitmap and the Direct3D and OpenGL contents survive, and the decoder is still exact. The unlocked desktop was not compared.
   - [x] Windows 7 with the same version: the suite, the video tests and one sleep pass.
   - Five tests expected Windows 7: glass is no longer blurred, the compositor cannot be turned off, 16-bit modes only exist for programs, the lock screen is a window on the same desktop, and the pointer may report its old position for a moment after a mode switch.
@@ -382,5 +399,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is running 8.14.1.31 on other chips (5.1), then more games and programs (4.5).
+- **Next action** is recovering from a hung GPU (5.3), then running 8.14.1.32 on other chips (5.1), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.
