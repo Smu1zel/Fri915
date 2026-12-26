@@ -158,6 +158,7 @@ typedef struct _IGFX_ADAPTER_STATS
 #define IGFX_FEATURE_PICTURES 2u // Knows IGFX_EXEC_PICTURE
 #define IGFX_FEATURE_VIDEO 4u // Knows IGFX_EXEC_VIDEO
 #define IGFX_FEATURE_OVERLAY 8u
+#define IGFX_FEATURE_SCALED 16u // The screen may show a scaled copy, made whenever the GPU draws
 
 typedef struct _IGFX_ALLOCATION_PRIVDATA
 {

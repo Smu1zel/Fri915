@@ -47,6 +47,7 @@ static NTSTATUS Gen3GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Apert
 static VOID Gen3ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset);
 static VOID Gen3DropCopy(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3StartShadow(_Inout_ INTEL_HW_DEVICE* Dev);
+static VOID Gen3ScaleFlips(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
 static VOID Gen3StopShadow(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3RestoreFront(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3ForgetPictures(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset, _In_ ULONG Bytes, _In_ BOOLEAN Restore);
@@ -54,6 +55,11 @@ static BOOLEAN Gen3ShadowBusy(_Inout_ INTEL_HW_DEVICE* Dev);
 static VOID Gen3ReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev);
 
 #pragma code_seg("PAGE")
+
+static __inline ULONG Gen3ShadowStart(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->ShadowArea + 2 * Dev->ScaleSize;
+}
 
 static VOID Gen3SleepMs(_In_ ULONG Milliseconds)
 {
@@ -568,6 +574,15 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
             (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + NumPages - 1]);
         }
 
+        if (Dev->ScaleMdl != NULL)
+        {
+            MmUnmapLockedPages(Dev->ScaleCpuBase, Dev->ScaleMdl);
+            MmFreePagesFromMdl(Dev->ScaleMdl);
+            ExFreePool(Dev->ScaleMdl);
+            Dev->ScaleMdl = NULL;
+            Dev->ScaleSize = 0;
+        }
+
         if (Dev->ShadowMdl != NULL)
         {
             MmFreePagesFromMdl(Dev->ShadowMdl);
@@ -662,6 +677,11 @@ static VOID Gen3SetFifo(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG ClockKHz, _I
 }
 
 // Does the pipe already run with this mode? Where the picture lies does not matter.
+static BOOLEAN Gen3IsScaled(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* t)
+{
+    return Dev->Fixed && (t->HActive != Dev->FixedTiming.HActive || t->VActive != Dev->FixedTiming.VActive);
+}
+
 static BOOLEAN Gen3HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* t)
 {
     const INTEL_DISPLAY_TIMING* m = &Dev->Mode;
@@ -673,7 +693,8 @@ static BOOLEAN Gen3HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_DIS
            m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel &&
            (IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE) &&
            (IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A)) & GEN3_DPLL_VCO_ENABLE) &&
-           IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASRC)) == (((t->HActive - 1) << 16) | (t->VActive - 1));
+           IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASRC)) ==
+               (((Dev->ScreenWidth - 1) << 16) | (Dev->ScreenHeight - 1));
 }
 
 static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
@@ -705,8 +726,15 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
         return STATUS_SUCCESS;
     }
 
-    // A panel gets its own timing in every mode, and the fitter fills it.
-    const INTEL_DISPLAY_TIMING* Link = Dev->Panel ? &Dev->PanelTiming : Timing;
+    // A panel gets its own timing in every mode, and the fitter fills it. Desktop chips have no
+    // fitter. With a fixed timing the 3D engine scales the picture, see Gen3EmitCopy.
+    const INTEL_DISPLAY_TIMING* Link = Dev->Panel ? &Dev->PanelTiming : Dev->Fixed ? &Dev->FixedTiming : Timing;
+    if (Dev->Fixed && (Timing->HActive > Link->HActive || Timing->VActive > Link->VActive)) return STATUS_NOT_SUPPORTED;
+    const BOOLEAN Scaled = Gen3IsScaled(Dev, Timing);
+    const ULONG ScreenWidth = Scaled ? Link->HActive : Timing->HActive;
+    const ULONG ScreenHeight = Scaled ? Link->VActive : Timing->VActive;
+    const ULONG ScreenPitch = Scaled ? Link->Pitch : Timing->Pitch;
+    const ULONG ScreenBits = Scaled ? 32 : Timing->BitsPerPixel;
     GEN3_PIPE_TIMING Wire = Gen3PipeTiming(*Link);
     GEN3_PANEL_FIT Fit = {};
     if (Dev->Panel)
@@ -845,12 +873,12 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_VTOTAL_A), ((Wire.VTotal - 1) << 16) | (Wire.VActive - 1));
     IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_VBLANK_A), ((Wire.VBlankEnd - 1) << 16) | (Wire.VBlankStart - 1));
     IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_VSYNC_A),  ((Wire.VSyncEnd - 1) << 16) | (Wire.VSyncStart - 1));
-    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASRC), ((Timing->HActive - 1) << 16) | (Timing->VActive - 1));
+    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEASRC), ((ScreenWidth - 1) << 16) | (ScreenHeight - 1));
 
     // The encoder needs its timings before the link starts.
-    if (Dev->SdvoPort) Gen3SdvoProgram(Dev, Timing, Multiplier);
+    if (Dev->SdvoPort) Gen3SdvoProgram(Dev, Link, Multiplier);
     if (Dev->Panel) Gen3PanelFit(Dev, &Fit);
-    Gen3SetFifo(Dev, Link->PixelClockKHz, Timing->BitsPerPixel / 8);
+    Gen3SetFifo(Dev, Link->PixelClockKHz, ScreenBits / 8);
 
     // 7. Enable the pipe. Pipe B cannot send pixels in pairs.
     const BOOLEAN DoubleWide = !Dev->PipeB && Link->PixelClockKHz > Dev->CoreClockKHz * 9 / 10;
@@ -862,11 +890,11 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     // 8. Program the analog port on Pipe A with mode sync polarities. Off for DVI and a panel.
     ULONG AdpaVal = (Dev->SdvoPort || Dev->Panel ? 0 : GEN3_ADPA_DAC_ENABLE) | GEN3_ADPA_PIPE_SELECT_A;
-    if (Timing->HSyncPositive)
+    if (Link->HSyncPositive)
     {
         AdpaVal |= GEN3_ADPA_HSYNC_ACTIVE_HIGH;
     }
-    if (Timing->VSyncPositive)
+    if (Link->VSyncPositive)
     {
         AdpaVal |= GEN3_ADPA_VSYNC_ACTIVE_HIGH;
     }
@@ -875,13 +903,13 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     // 9. Program Primary Plane A (linear). The memory at FbOffset is not the picture yet, so the
     // plane stays black until SetVidPnSourceAddress.
-    IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, Timing->Pitch);
-    IntelWrite32(Dev, INTEL_REG_DSPASIZE, ((Timing->VActive - 1) << 16) | (Timing->HActive - 1));
+    IntelWrite32(Dev, INTEL_REG_DSPASTRIDE, ScreenPitch);
+    IntelWrite32(Dev, INTEL_REG_DSPASIZE, ((ScreenHeight - 1) << 16) | (ScreenWidth - 1));
     IntelWrite32(Dev, INTEL_REG_DSPAPOS, 0);
     IntelWrite32(Dev, INTEL_REG_DSPACNTR,
                  GEN3_DISPPLANE_GAMMA_ENABLE |
                      (Dev->PipeB ? GEN3_DISPPLANE_SEL_PIPE_B : GEN3_DISPPLANE_SEL_PIPE_A) |
-                     (Timing->BitsPerPixel == 16 ? GEN3_DISPPLANE_BGRX565 : GEN3_DISPPLANE_BGRX888));
+                     (ScreenBits == 16 ? GEN3_DISPPLANE_BGRX565 : GEN3_DISPPLANE_BGRX888));
     LARGE_INTEGER Frequency;
     KeQueryPerformanceCounter(&Frequency);
     Dev->HActive = Timing->HActive;
@@ -891,8 +919,25 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                        ((LONGLONG)Link->PixelClockKHz * 1000);
     Dev->ScanPitch = Timing->Pitch;
     Dev->ScanBits = Timing->BitsPerPixel;
+    const GEN3_PLACE Place = Gen3PlacePicture(Timing->HActive, Timing->VActive, ScreenWidth, ScreenHeight);
+    Dev->PlaceX = Place.X;
+    Dev->PlaceY = Place.Y;
+    Dev->PlaceWidth = Place.Width;
+    Dev->PlaceHeight = Place.Height;
+    Dev->ScreenWidth = ScreenWidth;
+    Dev->ScreenHeight = ScreenHeight;
+    Gen3ScaleFlips(Dev, FALSE);
     Gen3ResetFlip(Dev, Timing->FbOffset);
     Gen3ReleaseShadow(Dev); // Made for the old mode
+    if (Scaled)
+    {
+        // The plane is off. What the last mode left there would show beside the picture.
+        for (ULONG Waited = 0; Waited < 100 && Dev->HwsCpuBase[GEN3_HWS_COPY_INDEX] != Dev->CopySequence; ++Waited) Gen3SleepMs(1);
+        RtlZeroMemory(Dev->ScaleCpuBase, 2 * Dev->ScaleSize);
+        Gen3ScaleFlips(Dev, TRUE);
+        Gen3ResetFlip(Dev, Timing->FbOffset);
+        IGFX_LOG_INFO("Scaled to %lux%lu at %lu,%lu on %lux%lu", Place.Width, Place.Height, Place.X, Place.Y, ScreenWidth, ScreenHeight);
+    }
     Dev->ShadowFailed = FALSE;
 
     if (Dev->SdvoPort) Gen3SdvoEnable(Dev);
@@ -921,11 +966,42 @@ static NTSTATUS Gen3Restart(_Inout_ INTEL_HW_DEVICE* Dev)
     return Status;
 }
 
+// For screens that only show one mode well. The surfaces stay, so a mode change cannot fail for want of memory.
+static NTSTATUS Gen3FixTiming(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing)
+{
+    PAGED_CODE();
+
+    const ULONG Pitch = IgfxPitch(Timing->HActive * 4);
+    const ULONG Size = (ULONG)ROUND_TO_PAGES(Pitch * Timing->VActive);
+    if (Dev->Panel || Dev->Fixed || !Dev->ShadowArea || Size > GEN3_SHADOW_MAX) return STATUS_NOT_SUPPORTED;
+    PHYSICAL_ADDRESS Low, High, Skip;
+    Low.QuadPart = Skip.QuadPart = 0;
+    High.QuadPart = 0xFFFFFFFFULL;
+    PMDL Mdl = MmAllocatePagesForMdlEx(Low, High, Skip, 2 * Size, MmWriteCombined, MM_ALLOCATE_FULLY_REQUIRED);
+    if (Mdl == NULL) return STATUS_INSUFFICIENT_RESOURCES;
+    Dev->ScaleCpuBase = MmMapLockedPagesSpecifyCache(Mdl, KernelMode, MmWriteCombined, NULL, FALSE, NormalPagePriority);
+    if (Dev->ScaleCpuBase == NULL)
+    {
+        MmFreePagesFromMdl(Mdl);
+        ExFreePool(Mdl);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Gen3GttMapPages(Dev, Dev->ShadowArea, Mdl, 0, (2 * Size) >> PAGE_SHIFT, FALSE);
+    Dev->ScaleMdl = Mdl;
+    Dev->ScaleSize = Size;
+    Dev->FixedTiming = *Timing;
+    Dev->FixedTiming.Pitch = Pitch;
+    Dev->FixedTiming.BitsPerPixel = 32;
+    Dev->Fixed = TRUE;
+    return STATUS_SUCCESS;
+}
+
 // A program flips faster than the screen. Get it two private surfaces of the screen's size.
 static VOID Gen3ReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
+    if (Dev->Scaled) return;
     ExAcquireFastMutex(&Dev->ShadowMutex);
     const ULONG Size = (ULONG)ROUND_TO_PAGES(Dev->ScanPitch * Dev->VActive);
     if (Dev->ShadowArea && !Dev->ShadowSize && !Dev->ShadowFailed && Dev->Powered && Size)
@@ -933,12 +1009,12 @@ static VOID Gen3ReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev)
         PHYSICAL_ADDRESS Low, High, Skip;
         Low.QuadPart = Skip.QuadPart = 0;
         High.QuadPart = 0xFFFFFFFFULL;
-        PMDL Mdl = Size > GEN3_SHADOW_MAX ? NULL :
+        PMDL Mdl = Size + Dev->ScaleSize > GEN3_SHADOW_MAX ? NULL :
                    MmAllocatePagesForMdlEx(Low, High, Skip, 2 * Size, MmWriteCombined,
                                            MM_ALLOCATE_FULLY_REQUIRED | MM_DONT_ZERO_ALLOCATION);
         if (Mdl != NULL)
         {
-            Gen3GttMapPages(Dev, Dev->ShadowArea, Mdl, 0, (2 * Size) >> PAGE_SHIFT, FALSE);
+            Gen3GttMapPages(Dev, Gen3ShadowStart(Dev), Mdl, 0, (2 * Size) >> PAGE_SHIFT, FALSE);
             Dev->ShadowMdl = Mdl;
             Dev->ShadowSize = Size;
             Gen3StartShadow(Dev);
@@ -956,6 +1032,7 @@ static VOID Gen3ReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
+    if (Dev->Scaled) return;
     ExAcquireFastMutex(&Dev->ShadowMutex);
     if (Dev->ShadowSize && Dev->Powered)
     {
@@ -970,7 +1047,7 @@ static VOID Gen3ReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev)
         if (Waited < 100)
         {
             IGFX_LOG_INFO("Private surfaces released, %lu copies and %lu waits so far", Dev->Copies, Dev->RingHolds);
-            Gen3GttUnmapPages(Dev, Dev->ShadowArea, (2 * Dev->ShadowSize) >> PAGE_SHIFT);
+            Gen3GttUnmapPages(Dev, Gen3ShadowStart(Dev), (2 * Dev->ShadowSize) >> PAGE_SHIFT);
             MmFreePagesFromMdl(Dev->ShadowMdl);
             ExFreePool(Dev->ShadowMdl);
             Dev->ShadowMdl = NULL;
@@ -1066,7 +1143,7 @@ static VOID Gen3ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset)
 {
     const KIRQL OldIrql = Gen3LockFlip(Dev);
     Gen3FlipReset(Dev->Flip, Offset, Dev->ScanPitch);
-    IntelWrite32(Dev, INTEL_REG_DSPABASE, Offset);
+    IntelWrite32(Dev, INTEL_REG_DSPABASE, Dev->Flip.Primary.Offset);
     IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
     if (Dev->Flip.Held) Gen3StartRing(Dev);
     Gen3UnlockFlip(Dev, OldIrql);
@@ -1081,11 +1158,26 @@ static VOID Gen3DropCopy(_Inout_ INTEL_HW_DEVICE* Dev)
     Gen3UnlockFlip(Dev, OldIrql);
 }
 
+// Before Gen3ResetFlip, with the plane off
+static VOID Gen3ScaleFlips(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
+{
+    const KIRQL OldIrql = Gen3LockFlip(Dev);
+    if (On)
+    {
+        Dev->Flip.Shadow[0] = Dev->ShadowArea;
+        Dev->Flip.Shadow[1] = Dev->ShadowArea + Dev->ScaleSize;
+        Dev->Flip.Scaled = Dev->FixedTiming.Pitch;
+    }
+    else if (Dev->Flip.Scaled) Dev->Flip.Scaled = Dev->Flip.Shadow[0] = Dev->Flip.Shadow[1] = 0;
+    Dev->Scaled = On;
+    Gen3UnlockFlip(Dev, OldIrql);
+}
+
 static VOID Gen3StartShadow(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     const KIRQL OldIrql = Gen3LockFlip(Dev);
-    Dev->Flip.Shadow[0] = Dev->ShadowArea;
-    Dev->Flip.Shadow[1] = Dev->ShadowArea + Dev->ShadowSize;
+    Dev->Flip.Shadow[0] = Gen3ShadowStart(Dev);
+    Dev->Flip.Shadow[1] = Gen3ShadowStart(Dev) + Dev->ShadowSize;
     Dev->Flip.ShadowWanted = FALSE;
     Gen3UnlockFlip(Dev, OldIrql);
 }
@@ -1110,7 +1202,7 @@ static BOOLEAN Gen3ShadowBusy(_Inout_ INTEL_HW_DEVICE* Dev)
     const KIRQL OldIrql = Gen3LockFlip(Dev);
     const BOOLEAN Busy = Dev->HwsCpuBase[GEN3_HWS_COPY_INDEX] != Dev->CopySequence ||
         ((IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE) &&
-         (Gen3OnDisplay(Dev->Flip, Dev->ShadowArea) || Gen3OnDisplay(Dev->Flip, Dev->ShadowArea + Dev->ShadowSize)));
+         (Gen3OnDisplay(Dev->Flip, Gen3ShadowStart(Dev)) || Gen3OnDisplay(Dev->Flip, Gen3ShadowStart(Dev) + Dev->ShadowSize)));
     Gen3UnlockFlip(Dev, OldIrql);
     return Busy;
 }
@@ -1128,7 +1220,7 @@ static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
 
     if (Pitch == 0) Pitch = Dev->ScanPitch;
     const KIRQL OldIrql = Gen3LockFlip(Dev);
-    if (Immediate) Gen3WatchFlips(Dev);
+    if (Immediate || Dev->Scaled) Gen3WatchFlips(Dev);
     // Takes effect together with the address
     const BOOLEAN Enable = Dev->PlaneWaits;
     if (Enable) IntelWrite32(Dev, INTEL_REG_DSPACNTR, IntelRead32(Dev, INTEL_REG_DSPACNTR) | GEN3_DISPPLANE_ENABLE);
@@ -1266,7 +1358,13 @@ static VOID Gen3EmitCopy(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Restore)
     if (!Go) return;
 
     ULONG Count = GEN3_PICTURE_WORDS;
-    if (From.Source == From.Surface)
+    if (Dev->Scaled)
+    {
+        Gen3EncodeScaled(To, Dev->FixedTiming.Pitch, Dev->ScreenWidth, Dev->ScreenHeight, Dev->PlaceX, Dev->PlaceY, Dev->PlaceWidth,
+                         Dev->PlaceHeight, From.Source, From.Layout, Dev->HActive, Dev->VActive, Dev->ScanBits == 16, Packet);
+        Count = GEN3_TWIN_WORDS;
+    }
+    else if (From.Source == From.Surface)
         Gen3EncodePicture(To, From.Source, Dev->ScanPitch, Dev->HActive, Dev->VActive, Dev->ScanBits == 16, Packet);
     else
     {
@@ -1378,6 +1476,7 @@ static VOID Gen3ForgetPictures(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset, 
     if (Restore && (Needed || Busy) && KeGetCurrentIrql() < DISPATCH_LEVEL) Gen3RestoreFront(Dev);
 
     OldIrql = Gen3LockFlip(Dev);
+    if (Dev->Scaled && f.Front.Surface - Offset < Bytes) f.CopyWanted = FALSE;
     for (ULONG i = 0; i < RTL_NUMBER_OF(f.Twins); ++i)
     {
         GEN3_TWIN& t = f.Twins[i];
@@ -1592,7 +1691,13 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
     Dev->RingReady = Dev->RingTail;
     if (Gen3MustHold(Dev, Blt, start, skip)) Dev->RingHolds++;
     if (!Dev->Flip.Held) Gen3StartRing(Dev);
+    if (Dev->Scaled && Blt && IntelBltWrites(*Blt, Dev->Flip.Front.Surface - Dev->VidMmApertureOffset))
+    {
+        Gen3WatchFlips(Dev);
+        Gen3FlipDrawn(Dev->Flip);
+    }
     Gen3UnlockFlip(Dev, flipIrql);
+    if (Dev->Scaled) Gen3EmitCopy(Dev, FALSE);
     KeReleaseSpinLock(&Dev->RingLock, oldIrql);
 
     return STATUS_SUCCESS;
@@ -1721,6 +1826,7 @@ static BOOLEAN Gen3HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
         {
             const GEN3_PICTURE Picture = Dev->Flip.Copy;
             Dev->Flip.Copy.Offset = 0;
+            if (Dev->Scaled) Gen3WatchFlips(Dev);
             Gen3ShowPicture(Dev, Picture);
             if (Gen3FlipCanRelease(Dev->Flip)) Gen3StartRing(Dev);
         }
@@ -1791,7 +1897,8 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3CopyPicture,
     Gen3ReserveShadow,
     Gen3ReleaseShadow,
-    Gen3SetOverlay
+    Gen3SetOverlay,
+    Gen3FixTiming
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

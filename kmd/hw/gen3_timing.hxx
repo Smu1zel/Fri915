@@ -179,6 +179,35 @@ inline GEN3_PANEL_FIT Gen3FitPanel(ULONG Width, ULONG Height, GEN3_PIPE_TIMING* 
     return f;
 }
 
+// Where a smaller picture lies on a screen whose timing never changes, with the same shape as before.
+struct GEN3_PLACE
+{
+    ULONG X, Y, Width, Height;
+};
+
+inline GEN3_PLACE Gen3PlacePicture(ULONG Width, ULONG Height, ULONG ScreenWidth, ULONG ScreenHeight)
+{
+    GEN3_PLACE p = { 0, 0, ScreenWidth, ScreenHeight };
+    const ULONG Wide = ScreenWidth * Height, High = Width * ScreenHeight;
+    if (Wide > High) p.Width = High / Height & ~1u;
+    else p.Height = Wide / Width & ~1u;
+    if (ScreenWidth - p.Width + ScreenHeight - p.Height <= 8)
+    {
+        p.Width = ScreenWidth;
+        p.Height = ScreenHeight;
+    }
+    p.X = (ScreenWidth - p.Width) / 2;
+    p.Y = (ScreenHeight - p.Height) / 2;
+    return p;
+}
+
+// A position in the picture, on the screen
+inline LONG Gen3PlacePoint(LONG At, ULONG From, ULONG To, ULONG Start)
+{
+    const LONGLONG Product = (LONGLONG)At * To;
+    return (LONG)Start + (LONG)((Product < 0 ? Product - (LONG)From + 1 : Product) / (LONG)From);
+}
+
 // Entries of 64 bytes left in a display FIFO when it asks for more. Memory may take 5 us.
 inline ULONG Gen3FifoLevel(ULONG Entries, ULONG ClockKHz, ULONG BytesPerPixel)
 {

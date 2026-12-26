@@ -27,6 +27,7 @@ struct Setup
     bool hidden;    // Draws elsewhere and copies the frame into the back buffer at the end
     int other;      // One in this many frames is in a surface with another pitch
     bool twins;     // Hidden, with one hidden surface for each of the others, and the driver knows
+    bool scaled;    // Into the private surfaces, always
 };
 
 struct Op { ULONG to; int frame; bool last, copy; ULONG number; int time; long id; ULONG from; bool skipped; };
@@ -44,8 +45,16 @@ static int run(const Setup& s, unsigned seed)
     const ULONG PITCH = 2112, OTHER = 4160;
     std::map<ULONG, ULONG> pitchOf; // Of the program's surfaces. The others have the first one.
     auto pitch = [&](ULONG surface) { return pitchOf.count(surface) ? pitchOf[surface] : PITCH; };
+    const ULONG SCALED = 5440;
+    if (s.scaled)
+    {
+        f.Scaled = pitchOf[0x100000] = pitchOf[0x200000] = SCALED;
+        f.Shadow[0] = 0x100000;
+        f.Shadow[1] = 0x200000;
+        content[0x100000] = content[0x200000] = 0;
+    }
     Gen3FlipReset(f, 0x1000, PITCH);
-    ULONG reg = 0x1000, scan = 0x1000, pitchReg = PITCH;
+    ULONG reg = f.Primary.Offset, scan = reg, pitchReg = f.Primary.Pitch;
     bool armed = true;        // The next vertical blank takes the address
 
     std::deque<Op> ring;      // The GPU runs the first "ready" ones of them
@@ -161,6 +170,7 @@ static int run(const Setup& s, unsigned seed)
             pitchOf[to] = s.other && pick(1, s.other) == 1 ? OTHER : PITCH;
             if (Gen3FlipTo(f, to, pitchOf[to], !synced, pitchOf[to] == PITCH)) write(f.Front);
             release();
+            if (s.scaled) dpc = now + pick(1, 20) * STEP;
             waiting = synced;
             piece = 0;
             frame++;
@@ -192,7 +202,7 @@ static int run(const Setup& s, unsigned seed)
         if (stop && now > stop + 20L * REFRESH)
         {
             if (shown != FRAMES) return fail("the last picture is missing");
-            if (reg != f.Front.Offset) return fail("a private surface is shown for good");
+            if (s.scaled ? reg == f.Front.Offset || f.Watch : reg != f.Front.Offset) return fail("the wrong surface is shown for good");
             if (f.Held || !ring.empty()) return fail("work is left");
             break;
         }
@@ -263,6 +273,24 @@ static int corners()
     f.HeldFor = 0x1000;
     f.Primary.Offset = 0x1000;
     check(Gen3FlipVBlank(f, true) == GEN3_FLIP_NOTHING && Gen3FlipCanRelease(f), "held work does not wait for it");
+
+    // A fixed mode
+    f.Scaled = 5440;
+    fast();
+    check(f.Primary.Offset == 0x100000 && f.Primary.Pitch == 5440 && f.Front.Offset == 0x1000, "it begins with a private surface");
+    check(!Gen3FlipTo(f, 0x2000, 2112, false, true) && Gen3FlipCopy(f) && f.CopyTo == 0x200000 && f.CopyFrom.Source == 0x2000 &&
+          f.CopyFrom.Layout == 2112, "a flip scales the picture");
+    check(Gen3FlipDrawn(f) && !Gen3FlipCopy(f), "drawing waits for the copy before");
+    Gen3FlipWritten(f, f.Copy, false);
+    f.Copy.Offset = 0;
+    check(!Gen3FlipCopy(f), "and for a private surface that is not visible");
+    check(Gen3FlipVBlank(f, false) == GEN3_FLIP_COPY && f.Shown.Surface == 0x2000 && Gen3FlipCopy(f) && f.CopyTo == 0x100000,
+          "then the picture is scaled again");
+    Gen3FlipWritten(f, f.Copy, false);
+    f.Copy.Offset = 0;
+    check(!Gen3FlipMustHold(f, 0x1000) && !Gen3FlipRestore(f), "nothing waits, nothing is brought back");
+    for (int i = 0; i < 8; ++i) Gen3FlipVBlank(f, false);
+    check(!f.Watch && !f.CopyWanted, "and the interrupt can stop");
     return bad;
 }
 
@@ -298,10 +326,16 @@ int main()
         {"twins, some flips wait",           1, 3,  3000,   500, true, 30,  0, 1.0, 110, true, 0, true},
         {"twins, both",                      1, 3,  3000,   500, true, 30, 40, 0.8, 110, true, 0, true},
         {"twins, no private surfaces",       1, 3,  3000,   500, false, 0, 40, 0.6,   0, true, 0, true},
+        {"scaled, fast",                     1, 1,  1000,   500, true,  0,  0, 3.5, 110, false, 0, false, true},
+        {"scaled, two back buffers",         2, 3,  8000,  3000, true,  0,  0, 0.9, 110, false, 0, false, true},
+        {"scaled, about 40 per second",      1, 3, 20000,  5000, true,  0,  0, 0.5, 100, false, 0, false, true},
+        {"scaled, all flips wait",           1, 1,  1500,   500, true,  1,  0, 0.95, 105, false, 0, false, true},
+        {"scaled, some flips wait",          2, 2,  1500,   500, true, 30, 40, 0.9, 110, false, 0, false, true},
+        {"scaled, another pitch",            2, 1,  1000,   500, true,  0, 40, 0.9, 110, false, 20, false, true},
     };
     int failures = corners();
     for (const Setup& s : setups)
         for (unsigned seed = 0; seed < 60 && !failures; ++seed) failures += run(s, seed);
-    printf(failures ? "flip-test FAILED\n" : "PASS flip logic, 1740 runs of 1500 frames\n");
+    printf(failures ? "flip-test FAILED\n" : "PASS flip logic, 2100 runs of 1500 frames\n");
     return failures != 0;
 }

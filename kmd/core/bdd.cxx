@@ -436,7 +436,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             if (pQueryAdapterInfo->OutputDataSize >= sizeof(IGFX_ADAPTER_INFO))
                 Info->Features = (IntelHasUnfencedTiles(&m_HwDevice) ? IGFX_FEATURE_TILES | IGFX_FEATURE_PICTURES : 0) |
                                  (IntelHasVideo(&m_HwDevice) ? IGFX_FEATURE_VIDEO : 0) |
-                                 (m_HwDevice.OverlayPage != NULL ? IGFX_FEATURE_OVERLAY : 0);
+                                 (m_HwDevice.OverlayPage != NULL ? IGFX_FEATURE_OVERLAY : 0) |
+                                 (m_HwDevice.Fixed ? IGFX_FEATURE_SCALED : 0);
             if (pQueryAdapterInfo->OutputDataSize >= sizeof(IGFX_ADAPTER_STATS))
             {
                 IGFX_ADAPTER_STATS* Stats = (IGFX_ADAPTER_STATS*)Info;
@@ -682,6 +683,37 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryVidPnHWCapability(_Inout_ DXGKARG_QUERYVIDPN
     return STATUS_SUCCESS;
 }
 
+ULONG BASIC_DISPLAY_DRIVER::ReadSetting(_In_ PCWSTR Name)
+{
+    PAGED_CODE();
+
+    HANDLE Key;
+    if (!NT_SUCCESS(IoOpenDeviceRegistryKey(m_pPhysicalDevice, PLUGPLAY_REGKEY_DRIVER, KEY_QUERY_VALUE, &Key))) return 0;
+    UNICODE_STRING ValueName;
+    RtlInitUnicodeString(&ValueName, Name);
+    UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)];
+    KEY_VALUE_PARTIAL_INFORMATION* Info = (KEY_VALUE_PARTIAL_INFORMATION*)Buffer;
+    ULONG Length = 0, Value = 0;
+    if (NT_SUCCESS(ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length)) &&
+        Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG)) RtlCopyMemory(&Value, Info->Data, sizeof(Value));
+    ZwClose(Key);
+    return Value;
+}
+
+// Some screens show only one mode well, and some of them do not say which. The user can name it.
+VOID BASIC_DISPLAY_DRIVER::FixTiming(_In_reads_opt_(128) const UCHAR* Edid)
+{
+    PAGED_CODE();
+
+    const ULONG Width = ReadSetting(L"FixedWidth"), Height = ReadSetting(L"FixedHeight");
+    if (!Width || !Height || m_HwDevice.Panel) return;
+    INTEL_DISPLAY_TIMING Own;
+    const INTEL_DISPLAY_TIMING* Timing = IntelHwFindStandardTiming(Width, Height);
+    if (Edid != NULL && IntelHwParseEdid(Edid, &Own) && Own.HActive == Width && Own.VActive == Height) Timing = &Own;
+    const NTSTATUS Status = Timing ? IntelHwFixTiming(&m_HwDevice, Timing) : STATUS_NOT_FOUND;
+    IGFX_LOG_INFO("Fixed timing %lux%lu: status=0x%08X", Width, Height, Status);
+}
+
 NTSTATUS BASIC_DISPLAY_DRIVER::GetEdid(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId)
 {
     PAGED_CODE();
@@ -703,7 +735,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetEdid(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId)
     }
     IGFX_LOG_INFO("EDID status=0x%08X header=%u checksum=%u", Status,
                   m_Flags.EDID_ValidHeader, m_Flags.EDID_ValidChecksum);
-    IntelHwSetupModes(&m_HwDevice, (m_Flags.EDID_ValidHeader && m_Flags.EDID_ValidChecksum) ? m_EDIDs[TargetId] : NULL);
+    const UCHAR* Edid = (m_Flags.EDID_ValidHeader && m_Flags.EDID_ValidChecksum) ? m_EDIDs[TargetId] : NULL;
+    FixTiming(Edid);
+    IntelHwSetupModes(&m_HwDevice, Edid);
 
     return Status;
 }

@@ -441,6 +441,10 @@ private:
 
     NTSTATUS GetEdid(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId);
 
+    // A number from the driver's registry key, zero if it is not there
+    ULONG ReadSetting(_In_ PCWSTR Name);
+    VOID FixTiming(_In_reads_opt_(128) const UCHAR* Edid);
+
 
     // Given pixel format, give back the bits per pixel. Only supports pixel formats expected by BDD
     // (i.e. the ones found below in PixelFormatFromBPP or that may come in from FallbackStart)

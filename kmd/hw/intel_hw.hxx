@@ -126,6 +126,7 @@ typedef struct _INTEL_HW_OPS
     VOID     (*ReserveShadow)(_Inout_ INTEL_HW_DEVICE* Dev);
     VOID     (*ReleaseShadow)(_Inout_ INTEL_HW_DEVICE* Dev);
     NTSTATUS (*SetOverlay)(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay);
+    NTSTATUS (*FixTiming)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing);
 } INTEL_HW_OPS;
 
 // What the GPU was doing when it stopped
@@ -228,6 +229,16 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  ShadowSize;      // Of each. Zero while there are none.
     PMDL                   ShadowMdl;
     BOOLEAN                ShadowFailed;    // Do not try again in this mode
+    // A timing that never changes. Smaller modes are scaled into two private surfaces of its size.
+    BOOLEAN                Fixed;
+    BOOLEAN                Scaled;          // Right now
+    INTEL_DISPLAY_TIMING   FixedTiming;
+    PMDL                   ScaleMdl;        // At ShadowArea, for as long as the driver runs
+    PVOID                  ScaleCpuBase;
+    ULONG                  ScaleSize;       // Of each
+    ULONG                  ScreenWidth;     // That the pipe sends. The picture has HActive and VActive.
+    ULONG                  ScreenHeight;
+    ULONG                  PlaceX, PlaceY, PlaceWidth, PlaceHeight; // Of the picture on the screen
     ULONG                  CopySequence;
     ULONG                  Copies;
     LONGLONG               VBlankTicks;     // Length of vertical blank, performance counter
@@ -243,6 +254,8 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  CursorHeight;
     ULONG                  CursorTurn;      // Quarter turns of the desktop, counterclockwise
     ULONG                  CursorImage[INTEL_POINTER_SIDE * INTEL_POINTER_SIDE]; // Not turned
+    LONG                   CursorHotX;      // In the image, as the user sees it
+    LONG                   CursorHotY;
     LONG                   CursorX;
     LONG                   CursorY;
     BOOLEAN                CursorWanted;    // By Windows
@@ -373,8 +386,15 @@ VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN
 // Signal to the monitor. Setting a mode turns it on.
 VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
 
+// The output always gets this timing, before the mode list is filled. Fails without room for two
+// pictures of its size in the aperture.
+NTSTATUS IntelHwFixTiming(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing);
+
+// The standard timing of this size, or NULL
+const INTEL_DISPLAY_TIMING* IntelHwFindStandardTiming(_In_ ULONG Width, _In_ ULONG Height);
+
 // Fill the mode list. The first detailed timing of a validated EDID becomes the preferred mode.
-// A laptop panel has one timing. Smaller modes are scaled up to it.
+// A laptop panel or a fixed output has one timing. Smaller modes are scaled up to it.
 VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_opt_(128) const UCHAR* Edid);
 BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_TIMING* Timing);
 

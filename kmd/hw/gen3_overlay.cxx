@@ -22,6 +22,7 @@ Environment:
 #include "gen3_regs.hxx"
 #include "gen3_overlay.hxx"
 #include "gen3_overlay_hw.hxx"
+#include "gen3_timing.hxx"
 
 #pragma code_seg("PAGE")
 
@@ -121,11 +122,19 @@ static VOID ShowOverlay(_Inout_ INTEL_HW_DEVICE* Dev)
     const ULONG Pipe = Dev->Powered ? IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) : 0;
     const BOOLEAN Possible = Dev->OverlayWanted && Dev->OverlayAllowed && (Pipe & GEN3_PIPECONF_ENABLE) &&
                              !(Pipe & GEN3_PIPECONF_DOUBLE_WIDE);
-    GEN3_OVERLAY_SCREEN Screen = { Dev->HActive, Dev->VActive, 0, Dev->PipeB, Dev->ScanBits == 16 };
+    GEN3_OVERLAY_SCREEN Screen = { Dev->ScreenWidth, Dev->ScreenHeight, 0, Dev->PipeB, Dev->ScanBits == 16 && !Dev->Scaled };
     if (Possible && Dev->Panel && Dev->HActive > 1024 && (IntelRead32(Dev, INTEL_REG_PFIT_CONTROL) & (1u << 31)))
         Screen.Ratio = IntelRead32(Dev, INTEL_REG_PFIT_RATIOS) >> 20;
     const INTEL_OVERLAY& o = Dev->Overlay;
-    if (!Possible || !Gen3OverlayBuild(o.Info, o.Src, o.Dst, o.Offset, Screen, Dev->OverlayDraft))
+    RECT Dst = o.Dst;
+    if (Dev->Scaled)
+    {
+        Dst.left = Gen3PlacePoint(Dst.left, Dev->HActive, Dev->PlaceWidth, Dev->PlaceX);
+        Dst.right = Gen3PlacePoint(Dst.right, Dev->HActive, Dev->PlaceWidth, Dev->PlaceX);
+        Dst.top = Gen3PlacePoint(Dst.top, Dev->VActive, Dev->PlaceHeight, Dev->PlaceY);
+        Dst.bottom = Gen3PlacePoint(Dst.bottom, Dev->VActive, Dev->PlaceHeight, Dev->PlaceY);
+    }
+    if (!Possible || !Gen3OverlayBuild(o.Info, o.Src, Dst, o.Offset, Screen, Dev->OverlayDraft))
     {
         StopOverlay(Dev);
         return;

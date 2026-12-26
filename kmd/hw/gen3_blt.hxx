@@ -166,6 +166,17 @@ inline void Gen3EncodeTwin(ULONG to, ULONG toPitch, ULONG from, ULONG fromPitch,
     Gen3EncodeRect(0, 0, Gen3Ratio(width, 1), Gen3Ratio(height, 1), 0, 0, one, one, packet + n);
 }
 
+// Scales a whole picture to this place in a 32-bit surface.
+inline void Gen3EncodeScaled(ULONG to, ULONG toPitch, ULONG toWidth, ULONG toHeight, ULONG x, ULONG y, ULONG placeWidth, ULONG placeHeight,
+                             ULONG from, ULONG fromPitch, ULONG width, ULONG height, bool rgb565, ULONG* packet)
+{
+    const INTEL_BLT_SURFACE dst = { to, 0, toPitch, toWidth, toHeight, 0 };
+    const INTEL_BLT_SURFACE src = { from, 0, fromPitch, width, height, rgb565 ? INTEL_MAP_RGB565 : 0 };
+    const ULONG n = Gen3TextureState(dst, src, 0, GEN3_SAMPLER_LINEAR, 0, packet);
+    const ULONG one = 0x3f800000;
+    Gen3EncodeRect(Gen3Ratio(x, 1), Gen3Ratio(y, 1), Gen3Ratio(x + placeWidth, 1), Gen3Ratio(y + placeHeight, 1), 0, 0, one, one, packet + n);
+}
+
 inline ULONG Gen3EncodeStretch(const INTEL_BLT& b, ULONG i, ULONG* packet)
 {
     const INTEL_BLT_RECT& r = b.Rects[i];

@@ -16,6 +16,9 @@
 // surface of Windows (hide_buffer). While the private surfaces are shown nobody looks at that
 // one, so the copy is left out, and the private surface is filled from the original. See
 // GEN3_TWIN. An original stays whole until the frame after the next one is drawn.
+//
+// With a fixed mode only the private surfaces are ever shown. They have the size of the screen,
+// and every new front picture is scaled into one of them. Drawing into the front counts as new.
 #pragma once
 
 #define GEN3_FLIP_WATCH 120u // Refreshes to follow the screen after an immediate flip
@@ -23,6 +26,7 @@
 #define GEN3_FLIP_MORE 3u    // Added for each one in which copying saved a wait
 #define GEN3_FLIP_WAIT 4u    // What a wait counts against the refreshes without one
 #define GEN3_FLIP_WAITS 16u  // Copying starts when the waits add up to this
+#define GEN3_FLIP_SCALED 8u  // Refreshes to follow the screen after a new picture to scale
 #define GEN3_FLIP_IDLE 8u    // Refreshes without a flip until the program's surface is shown itself
 
 struct GEN3_PICTURE
@@ -60,6 +64,7 @@ struct GEN3_FLIP
     ULONG Flips;          // Immediate ones since the last interrupt
     ULONG Idle;           // Refreshes since the last flip
     ULONG Shadow[2];      // The private surfaces, zero if there are none
+    ULONG Scaled;         // Their pitch if the picture is scaled into them, else zero
     BOOLEAN ShadowWanted; // They would have helped
     BOOLEAN CopyWanted;   // The front should be copied before the program draws again
     GEN3_PICTURE Copy;    // Being copied. Offset is zero if nothing is.
@@ -135,6 +140,11 @@ inline void Gen3FlipReset(GEN3_FLIP& f, ULONG offset, ULONG pitch)
 {
     const GEN3_PICTURE p = { offset, offset, f.Front.Number + 1, pitch };
     f.Front = f.Primary = f.Shown = p;
+    if (f.Scaled)
+    {
+        f.Primary.Offset = f.Shown.Offset = f.Shadow[0];
+        f.Primary.Pitch = f.Shown.Pitch = f.Scaled;
+    }
     f.Late = f.CopyWanted = f.WouldWait = FALSE;
     f.Direct = offset;
     f.Fast = f.Waits = f.Flips = f.Idle = 0;
@@ -152,6 +162,12 @@ inline bool Gen3FlipTo(GEN3_FLIP& f, ULONG offset, ULONG pitch, bool immediate, 
     f.Idle = 0;
     GEN3_TWIN* t = Gen3FlipTwin(f, offset);
     if (t) t->Ready = TRUE;
+    if (f.Scaled)
+    {
+        f.Watch = GEN3_FLIP_SCALED;
+        f.CopyWanted = TRUE;
+        return false;
+    }
     if (immediate)
     {
         f.Watch = GEN3_FLIP_WATCH;
@@ -167,6 +183,15 @@ inline bool Gen3FlipTo(GEN3_FLIP& f, ULONG offset, ULONG pitch, bool immediate, 
     f.CopyWanted = t && t->Source && f.Shadow[0];
     if (f.CopyWanted) f.Watch = GEN3_FLIP_WATCH;
     return !f.CopyWanted;
+}
+
+// A submission draws into the front surface. True if the picture has to be scaled again after that.
+inline bool Gen3FlipDrawn(GEN3_FLIP& f)
+{
+    if (!f.Scaled) return false;
+    f.Watch = GEN3_FLIP_SCALED;
+    f.CopyWanted = TRUE;
+    return true;
 }
 
 // The pitch to write right before the address of p, zero to leave that register alone.
@@ -185,6 +210,7 @@ inline void Gen3FlipWritten(GEN3_FLIP& f, const GEN3_PICTURE& p, bool late)
         f.Late = TRUE;
     }
     f.Primary = p;
+    if (f.Scaled) f.Watch = GEN3_FLIP_SCALED; // Until it is on the screen
 }
 
 inline void Gen3FlipStartCopy(GEN3_FLIP& f, ULONG to)
@@ -211,6 +237,13 @@ inline bool Gen3FlipCopy(GEN3_FLIP& f)
         return false;
     }
     ULONG to = Gen3FreeShadow(f);
+    if (f.Scaled)
+    {
+        if (!to) return false;
+        Gen3FlipStartCopy(f, to);
+        f.Copy.Pitch = f.Scaled;
+        return true;
+    }
     // The picture is on the screen already. Now the surface of Windows gets it.
     if (f.Primary.Number == f.Front.Number) to = Gen3OnDisplay(f, f.Front.Surface) ? 0 : f.Front.Surface;
     if (!to) return false;
@@ -260,6 +293,12 @@ inline GEN3_FLIP_ACTION Gen3FlipVBlank(GEN3_FLIP& f, bool reached)
     f.Idle = f.Flips ? 0 : f.Idle + 1;
     f.Flips = 0;
     if (f.Watch) f.Watch--;
+    if (f.Scaled)
+    {
+        f.Direct = f.Front.Offset;
+        if (f.CopyWanted || f.Copy.Offset) f.Watch = GEN3_FLIP_SCALED;
+        return f.CopyWanted && !f.Copy.Offset ? GEN3_FLIP_COPY : GEN3_FLIP_NOTHING;
+    }
     if (reached) f.Waits += GEN3_FLIP_WAIT;
     else if (f.Waits) f.Waits--;
     if (f.Fast)

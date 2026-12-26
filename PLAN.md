@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.35) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.36) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -373,7 +373,12 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Windows also copies the turned screen back into an upright surface with the same `Rotate` flag. Then the source has to be turned. Our OpenGL driver starts its own copies and has to set that flag itself.
     - `rotate-check` turns the screen and shows a picture with GDI, Direct3D 9, DirectDraw or in a window. Verified by looking at all three angles. `gl-window-check`, `aero-check`, `flip-check`, `mode16-check` and `d3d9ex-check` pass at 180 degrees, with `d3d9ex-check` and `gl-window-check` also with Aero off.
     - Games only see upright modes when Windows has stored the orientation, as the control panel does.
-  - [ ] Displays: a second monitor (clone and extended), hotplug, scaling to a fixed timing and TV output. Ours has one monitor, found at the start.
+  - [x] Scaling to a fixed timing (8.14.1.36), for screens that show only one mode well, such as a TV without an EDID. `tools/fixed-mode.cmd 1360 768` as administrator and a restart turn it on, `fixed-mode off` turns it off. It writes the DWORDs `FixedWidth` and `FixedHeight` into the software key of the driver.
+    - The size must be one from the list of standard modes or the best one of the EDID, and the chip needs 256 MB of graphics aperture. Windows offers every mode that fits into it.
+    - Desktop chips have no panel fitter for VGA and SDVO outputs, so the 3D pipeline scales each finished picture with a linear filter into one of two private surfaces, and the display flips between them. The shape stays, with black bars. The mouse pointer is not scaled, only its place, and the overlay scales by itself.
+    - Verified on the Q35 with 1280x720 and 1360x768: rotation at the same time, the overlay, a GPU reset and sleep (Windows 10), 16-bit modes and DirectDraw programs that write to the front buffer (Windows 7). VSync keeps the full frame rate. Drawing without VSync loses speed, up to about half in the fastest cases.
+    - `rotate-check` shows its picture in any mode, for example `rotate-check 0 d3d9 10 800x600`.
+  - [ ] Displays: a second monitor (clone and extended), hotplug and TV output. Ours has one monitor, found at the start.
   - [ ] Power saving: memory self-refresh while the display is on, interrupts that stop when nobody needs them, and on laptops frame buffer compression, lower refresh rates, dimming by content (DPST), brightness keys and the lid.
   - [ ] No control panel, tray icon or hot keys. Windows' own settings do for one monitor.
 ### Milestone 5: Broadening Hardware & Polish

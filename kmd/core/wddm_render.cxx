@@ -1440,8 +1440,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceAddress(_In_ CONST DXGKARG_SETVIDPN
                       Pitch);
     }
 
-    return IntelHwSetPrimarySurface(&m_HwDevice, pSetVidPnSourceAddress->VidPnSourceId, ApertureOffset, Pitch,
-                                    pSetVidPnSourceAddress->Flags.FlipImmediate != 0);
+    const NTSTATUS Status = IntelHwSetPrimarySurface(&m_HwDevice, pSetVidPnSourceAddress->VidPnSourceId, ApertureOffset, Pitch,
+                                                     pSetVidPnSourceAddress->Flags.FlipImmediate != 0);
+    // Scale the picture right away. The next refresh would be one too late.
+    if (m_HwDevice.Scaled) m_DxgkInterface.DxgkCbQueueDpc(m_DxgkInterface.DeviceHandle);
+    return Status;
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::GetScanLine(_Inout_ DXGKARG_GETSCANLINE* pGetScanLine)

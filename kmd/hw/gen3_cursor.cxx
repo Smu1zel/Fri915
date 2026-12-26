@@ -21,6 +21,7 @@ Environment:
 #include "gen3_hw.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_cursor.hxx"
+#include "gen3_timing.hxx"
 
 #define CURSOR_SIDE  INTEL_POINTER_SIDE
 #define CURSOR_BYTES (CURSOR_SIDE * CURSOR_SIDE * 4u)
@@ -95,24 +96,38 @@ static VOID Gen3CursorApply(_Inout_ INTEL_HW_DEVICE* Dev)
     const LONG Width = (Dev->CursorTurn & 1) ? High : Wide, Height = (Dev->CursorTurn & 1) ? Wide : High;
     LONG X = Dev->CursorX;
     LONG Y = Dev->CursorY;
+    LONG HotX = Dev->CursorHotX;
+    LONG HotY = Dev->CursorHotY;
     if (Dev->CursorTurn == 1)
     {
         X = Dev->CursorY;
         Y = (LONG)Dev->VActive - Dev->CursorX - Wide;
+        HotX = Dev->CursorHotY;
+        HotY = Wide - 1 - Dev->CursorHotX;
     }
     else if (Dev->CursorTurn == 2)
     {
         X = (LONG)Dev->HActive - Dev->CursorX - Wide;
         Y = (LONG)Dev->VActive - Dev->CursorY - High;
+        HotX = Wide - 1 - Dev->CursorHotX;
+        HotY = High - 1 - Dev->CursorHotY;
     }
     else if (Dev->CursorTurn == 3)
     {
         X = (LONG)Dev->HActive - Dev->CursorY - High;
         Y = Dev->CursorX;
+        HotX = High - 1 - Dev->CursorHotY;
+        HotY = Dev->CursorHotX;
+    }
+    if (Dev->Scaled)
+    {
+        // The picture gets larger, the pointer does not. It has to point at the same thing.
+        X = Gen3PlacePoint(X + HotX, Dev->HActive, Dev->PlaceWidth, Dev->PlaceX) - HotX;
+        Y = Gen3PlacePoint(Y + HotY, Dev->VActive, Dev->PlaceHeight, Dev->PlaceY) - HotY;
     }
     // The hardware may hang when no part of the image is on the screen.
     const BOOLEAN Show = Dev->CursorAllowed && Dev->CursorWanted && Dev->CursorMode &&
-                         X < (LONG)Dev->HActive && Y < (LONG)Dev->VActive &&
+                         X < (LONG)Dev->ScreenWidth && Y < (LONG)Dev->ScreenHeight &&
                          X + Width > 0 && Y + Height > 0;
     if (!Show && !Dev->CursorShown) return;
 
@@ -240,6 +255,8 @@ NTSTATUS Gen3SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SE
             Dev->CursorImage[y * CURSOR_SIDE + x] = Value;
         }
     }
+    Dev->CursorHotX = (LONG)Shape->XHot;
+    Dev->CursorHotY = (LONG)Shape->YHot;
     Gen3CursorDraw(Dev, Width, Height, Blended ? GEN3_CURSOR_MODE_ARGB : GEN3_CURSOR_MODE_MASKED, Dev->CursorTurn);
     return STATUS_SUCCESS;
 }

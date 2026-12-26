@@ -88,6 +88,21 @@ int main()
                   "ratios", f.Ratios, m[0], m[1]);
         }
 
+    for (const auto& s : modes)
+        for (const auto& m : modes)
+        {
+            if (m[0] > s[0] || m[1] > s[1]) continue;
+            const GEN3_PLACE p = Gen3PlacePicture(m[0], m[1], s[0], s[1]);
+            Check(p.Width == s[0] || p.Height == s[1], "fills one direction of the screen", m[0], m[1], s[0]);
+            Check(p.X + p.Width <= s[0] && p.Y + p.Height <= s[1] && s[0] - p.Width - 2 * p.X <= 1 && s[1] - p.Height - 2 * p.Y <= 1,
+                  "in the middle of the screen", m[0], m[1], s[0]);
+            Check(fabs((double)m[0] / m[1] * p.Height / p.Width - 1) < 0.02, "shape on the screen", m[0], m[1], s[0]);
+            Check(Gen3PlacePoint(0, m[0], p.Width, p.X) == (LONG)p.X && Gen3PlacePoint((LONG)m[0], m[0], p.Width, p.X) == (LONG)(p.X + p.Width),
+                  "ends of the picture", m[0], m[1], s[0]);
+            for (LONG x = -100; x < (LONG)m[0] + 100; ++x)
+                Check(Gen3PlacePoint(x, m[0], p.Width, p.X) == (LONG)p.X + (LONG)floor((double)x * p.Width / m[0] + 1e-9), "points", x, m[0], p.Width);
+        }
+
     for (ULONG split = 0; split <= 127; ++split)
         for (ULONG khz = 25000; khz <= 210000; khz += 5000)
             for (ULONG bytes = 2; bytes <= 4; bytes += 2)

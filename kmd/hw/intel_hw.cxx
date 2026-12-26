@@ -117,6 +117,28 @@ const INTEL_DISPLAY_TIMING* IntelHwGetPreferredFallbackMode(VOID)
     return &g_Modes[0];
 }
 
+const INTEL_DISPLAY_TIMING* IntelHwFindStandardTiming(_In_ ULONG Width, _In_ ULONG Height)
+{
+    PAGED_CODE();
+
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_StandardModes); ++i)
+    {
+        if (g_StandardModes[i].HActive == Width && g_StandardModes[i].VActive == Height) return &g_StandardModes[i];
+    }
+    return NULL;
+}
+
+NTSTATUS IntelHwFixTiming(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing)
+{
+    PAGED_CODE();
+
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->FixTiming == NULL))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+    return Dev->Ops->FixTiming(Dev, Timing);
+}
+
 NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
 {
     PAGED_CODE();
@@ -186,19 +208,19 @@ static VOID AdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
     IGFX_LOG_INFO("EDID preferred mode %lux%lu @ %lu kHz", m.HActive, m.VActive, m.PixelClockKHz);
 }
 
-static VOID SetupPanelModes(_In_ const INTEL_DISPLAY_TIMING* Panel)
+static VOID SetupFixedModes(_In_ const INTEL_DISPLAY_TIMING* Fixed)
 {
     PAGED_CODE();
 
-    g_Modes[0] = *Panel;
+    g_Modes[0] = *Fixed;
     g_ModeCount = 1;
     for (ULONG i = 0; i < RTL_NUMBER_OF(g_StandardModes); ++i)
     {
         const INTEL_DISPLAY_TIMING* s = &g_StandardModes[i];
-        if (s->HActive > Panel->HActive || s->VActive > Panel->VActive ||
-            (s->HActive == Panel->HActive && s->VActive == Panel->VActive)) continue;
-        // The panel keeps its clock and totals, so all modes have the same refresh rate.
-        g_Modes[g_ModeCount] = *Panel;
+        if (s->HActive > Fixed->HActive || s->VActive > Fixed->VActive ||
+            (s->HActive == Fixed->HActive && s->VActive == Fixed->VActive)) continue;
+        // The output keeps its clock and totals, so all modes have the same refresh rate.
+        g_Modes[g_ModeCount] = *Fixed;
         g_Modes[g_ModeCount].HActive = s->HActive;
         g_Modes[g_ModeCount].VActive = s->VActive;
         ++g_ModeCount;
@@ -209,16 +231,16 @@ static VOID SetupPanelModes(_In_ const INTEL_DISPLAY_TIMING* Panel)
         g_Modes[i].BitsPerPixel = 32;
         g_Modes[i].Preferred = i == 0;
     }
-    IGFX_LOG_INFO("%lu display modes on a %lux%lu panel", g_ModeCount, Panel->HActive, Panel->VActive);
+    IGFX_LOG_INFO("%lu display modes on a fixed %lux%lu", g_ModeCount, Fixed->HActive, Fixed->VActive);
 }
 
 VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_opt_(128) const UCHAR* Edid)
 {
     PAGED_CODE();
 
-    if (Dev->Panel)
+    if (Dev->Panel || Dev->Fixed)
     {
-        SetupPanelModes(&Dev->PanelTiming);
+        SetupFixedModes(Dev->Panel ? &Dev->PanelTiming : &Dev->FixedTiming);
         return;
     }
 
