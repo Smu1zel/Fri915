@@ -99,7 +99,8 @@
       <TimeStamp>8.14.1.39</TimeStamp>
     </Inf>
     <DriverSign>
-      <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
+      <!-- Windows 7 x64 only accepts sha256 after an update (KB3033929). The certificate uses sha1 as well. -->
+      <FileDigestAlgorithm>sha1</FileDigestAlgorithm>
     </DriverSign>
   </ItemDefinitionGroup>
   <ItemGroup>
