@@ -330,9 +330,17 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - Surfaces: NV12, YV12, IMC3, YUY2, UYVY, AYUV and AI44, each a linear buffer with all planes (`video.c`). `StretchRect` converts them to RGB. Textures exist in YUY2 and UYVY, whose colors the chip converts while it samples.
   - Video processors: progressive and bob, with scaling, color conversion (BT.601, BT.709, SMPTE 240M), brightness, contrast, hue, saturation, and up to one subtitle surface in AYUV, AI44 or A8R8G8B8. `video-check process` finds all colors within 1 of 255 (YUY2 and UYVY textures within 2). They are pixel shaders in a context of their own, so the state of the program stays as it is.
   - Direct3D keeps the buffers for macroblocks and residuals in its own memory and only announces locks. The driver copies the residuals into a buffer for the chip when it decodes.
-  - [ ] Intel's driver also has an adaptive deinterlacer of its own and processors that write YUY2. Ours has neither.
+  - [ ] Intel's driver also has an adaptive deinterlacer (see 4.7) and processors that write YUY2. Ours has neither.
   - [x] Sleep during a film (Q35, 38 seconds in S3, two players decoding at the same time): `video-check play` went on at 30 pictures per second, also behind the lock screen. Windows Media Player stops for the sleep and goes on from there when one presses play. All pictures were still exact afterwards. One sleep only.
   - [ ] Not tested on a 945, G33 or Pineview.
+- [ ] **4.7 Adaptive deinterlacing** like Intel's driver. Our bob processor shows each field by itself, so parts of the picture that stand still lose half of their rows and may flicker.
+  - What Intel's driver 8.15.10.1867 reports on the Q35: a private processor `{aedc1d5d-8546-440e-aab2-b69fa725af82}` for NV12, YV12, YUY2 and X8R8G8B8, with the technology "field adaptive" (0x20) and one earlier picture as reference. How it decides is not known. No code of it gets copied.
+  - [ ] Offer a processor with a GUID of our own that asks for one earlier picture (`NumBackwardRefSamples`), next to bob and progressive, for YUV surfaces only. `umd_blender_run` draws every sample it gets, so it has to tell the reference from the picture to show.
+  - [ ] Compare the picture with the earlier one in a pixel shader. Weave both fields where nothing moved and use bob where something did, with a soft change in between. A decision for each pixel would go further than "field adaptive" says.
+  - [ ] Stay within the limits of the chip: 64 arithmetic and 32 texture instructions, four levels of dependent reads and eight textures. IMC3 and YV12 need three textures for each picture. Comparing only the luma saves some.
+  - [ ] Fall back to bob for the first picture, after a jump in the film, and if a program passes no reference.
+  - [ ] Test with `video-check process`: a still picture has to keep all rows, a moving one must not show combs, and a mix of both has to do each in its place. Compare Intel's driver with the same pictures.
+  - [ ] Check that the renderer of Windows picks it, and that 1080i still reaches 60 pictures per second without drops on the Q35.
 
 ### Milestone 5: Broadening Hardware & Polish
 - [ ] **5.1 All Gen 3 chips and laptop panels** (8.14.1.22): written after Linux 2.6.39 and checked on the build PC. Only the G31 has run it so far.
