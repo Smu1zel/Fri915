@@ -103,7 +103,8 @@ typedef struct _INTEL_HW_OPS
 #if DBG
     NTSTATUS (*Smoke)(INTEL_HW_DEVICE* Dev, ULONG Operation, UINT32* Pixels, UINT32* Completed);
 #endif
-    NTSTATUS (*ResetRing)(_Inout_ INTEL_HW_DEVICE* Dev);
+    NTSTATUS (*Reset)(_Inout_ INTEL_HW_DEVICE* Dev);   // Of a hung GPU
+    NTSTATUS (*Restart)(_Inout_ INTEL_HW_DEVICE* Dev); // Work comes again
     VOID     (*ReadState)(_In_ const INTEL_HW_DEVICE* Dev, _Out_ struct INTEL_GPU_STATE* State);
     NTSTATUS (*SetPointerShape)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
     NTSTATUS (*SetPointerPosition)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
@@ -177,6 +178,7 @@ typedef struct _INTEL_HW_DEVICE
     volatile ULONG*        ChipsetFlushPage; // Host bridge page. A write drains its CPU write buffers.
     ULONG                  ReportedFence;   // Last values passed to VidSch by the interrupt handler
     ULONG                  ReportedPreempt;
+    ULONG                  SubmittedFence;  // Last one that Windows sent, whether or not it ran
     BOOLEAN                VSyncEnabled;
     ULONG                  SdvoPort;        // SDVOB or SDVOC register when driving DVI, 0 for analog VGA
     USHORT                 SdvoOutput;
@@ -242,6 +244,9 @@ typedef struct _INTEL_HW_DEVICE
     BOOLEAN                ModeSet;         // Mode is what the pipe runs with
     volatile BOOLEAN       PlaneWaits;      // Off until Windows says where the picture is
     INTEL_DISPLAY_TIMING   Mode;
+    BOOLEAN                ResetMode;       // A reset took the mode away
+    BOOLEAN                ResetOutput;     // The monitor was on then
+    ULONG                  Resets;
     ULONG*                 SavedGtt;        // Stands in for the page table during sleep
     ULONG                  SavedPgtblCtl;
     ULONG                  SavedChipsetFlush[2];

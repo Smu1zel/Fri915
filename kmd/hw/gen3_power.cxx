@@ -8,7 +8,8 @@ Module Name:
 
 Abstract:
 
-    Sleep, resume and monitor power of Gen 3. In S3 the chip loses its registers.
+    Sleep, resume and monitor power of Gen 3, and the reset of a hung chip, which works like a
+    very short sleep. In S3 the chip loses its registers.
     System memory survives, and with it the ring, the status page, the pointer
     images and on a Q35 also the page table. Nothing promises that for the page
     table on every board, so it is compared with a copy.
@@ -130,7 +131,7 @@ static VOID RestoreBiosRegs(_Inout_ INTEL_HW_DEVICE* Dev)
         if (!ChipHasReg(Dev, i)) continue;
         const ULONG Now = IntelRead32(Dev, g_BiosRegs[i].Reg);
         if (Now == Dev->SavedRegs[n]) continue;
-        IGFX_LOG_INFO("  %05X: %08X after sleep, was %08X", g_BiosRegs[i].Reg, Now, Dev->SavedRegs[n]);
+        IGFX_LOG_INFO("  %05X: %08X now, was %08X", g_BiosRegs[i].Reg, Now, Dev->SavedRegs[n]);
         IntelWrite32(Dev, g_BiosRegs[i].Reg,
                      g_BiosRegs[i].Masked ? 0xFFFF0000u | Dev->SavedRegs[n] : Dev->SavedRegs[n]);
     }
@@ -168,17 +169,6 @@ static VOID DisplayOff(_Inout_ INTEL_HW_DEVICE* Dev)
 
 static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
 {
-    // Windows has stopped sending work. Let the chip finish what it has.
-    ULONG Head = 0, Waited = 0;
-    for (; Waited < 100; ++Waited)
-    {
-        Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
-        if (Head == Dev->RingTail) break;
-        PowerSleepMs(1);
-    }
-    if (Head != Dev->RingTail) IGFX_LOG_WARN("PRB0 still busy before sleep: head=%x tail=%x", Head, Dev->RingTail);
-    Gen3StopSubmission(Dev);
-
     Gen3CursorAllow(Dev, FALSE);
     if (!KeepDisplay)
     {
@@ -199,11 +189,25 @@ static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
     Dev->Powered = FALSE;
 }
 
+// Windows has stopped sending work. Let the chip finish what it has.
+static VOID FinishWork(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    ULONG Head = 0, Waited = 0;
+    for (; Waited < 100; ++Waited)
+    {
+        Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
+        if (Head == Dev->RingTail) break;
+        PowerSleepMs(1);
+    }
+    if (Head != Dev->RingTail) IGFX_LOG_WARN("PRB0 still busy before sleep: head=%x tail=%x", Head, Dev->RingTail);
+    Gen3StopSubmission(Dev);
+}
+
 static VOID PowerUp(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     const ULONG Entries = GttEntries(Dev);
     const ULONG Control = IntelRead32(Dev, INTEL_REG_PGTBL_CTL);
-    IGFX_LOG_INFO("After sleep: PGTBL_CTL=%08X was %08X, DPLL_A=%08X PIPEA=%08X SDVOB=%08X VGACNTRL=%08X",
+    IGFX_LOG_INFO("Power up: PGTBL_CTL=%08X was %08X, DPLL_A=%08X PIPEA=%08X SDVOB=%08X VGACNTRL=%08X",
                   Control, Dev->SavedPgtblCtl, IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A)),
                   IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)), IntelRead32(Dev, INTEL_REG_SDVOB),
                   IntelRead32(Dev, INTEL_REG_VGACNTRL));
@@ -248,10 +252,90 @@ VOID Gen3SetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN Ke
     if (!Dev->RingInitialized || Dev->Powered == On) return;
     const LONGLONG Start = KeQueryPerformanceCounter(NULL).QuadPart;
     if (On) PowerUp(Dev);
-    else PowerDown(Dev, KeepDisplay);
+    else
+    {
+        FinishWork(Dev);
+        PowerDown(Dev, KeepDisplay);
+    }
     LARGE_INTEGER Frequency;
     const LONGLONG End = KeQueryPerformanceCounter(&Frequency).QuadPart;
     IGFX_LOG_INFO("Power %s in %lu ms", On ? "up" : "down", (ULONG)((End - Start) * 1000 / Frequency.QuadPart));
+}
+
+// Wait until these bits of the reset register read as Value.
+static BOOLEAN ResetReached(_In_ PCI_SLOT_NUMBER Slot, _In_ UCHAR Bits, _In_ UCHAR Value)
+{
+    for (ULONG Waited = 0; Waited < 500; ++Waited)
+    {
+        UCHAR Now = 0xFF;
+#pragma warning(suppress : 4996)
+        HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &Now, GEN3_PCI_RESET, 1);
+        if ((Now & Bits) == Value) return TRUE;
+        PowerSleepMs(1);
+    }
+    return FALSE;
+}
+
+// Everything restarts except the configuration space: the 3D engine, the blitter and the display.
+static BOOLEAN ResetChip(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PCI_SLOT_NUMBER Slot;
+    Slot.u.AsULONG = 0;
+    Slot.u.bits.DeviceNumber = 2; // The graphics are always here
+    UCHAR Control = 0;
+#pragma warning(suppress : 4996)
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &Control, GEN3_PCI_RESET, 1) != 1) return FALSE;
+    Control |= GEN3_PCI_RESET_REQUEST;
+#pragma warning(suppress : 4996)
+    HalSetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &Control, GEN3_PCI_RESET, 1);
+    KeStallExecutionProcessor(50);
+    // The G33 class takes the request back itself when it is done.
+    if (Dev->ChipInfo->NeedsGfxHws) return ResetReached(Slot, GEN3_PCI_RESET_REQUEST, 0);
+    // Older chips stay in reset until told otherwise.
+    const BOOLEAN Entered = ResetReached(Slot, GEN3_PCI_RESET_ACTIVE, GEN3_PCI_RESET_ACTIVE);
+    Control &= ~GEN3_PCI_RESET_REQUEST;
+#pragma warning(suppress : 4996)
+    HalSetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &Control, GEN3_PCI_RESET, 1);
+    KeStallExecutionProcessor(50);
+    return ResetReached(Slot, GEN3_PCI_RESET_ACTIVE, 0) && Entered;
+}
+
+NTSTATUS Gen3Reset(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (!Dev->RingInitialized || !Dev->Powered) return STATUS_DEVICE_NOT_READY;
+    const LONGLONG Start = KeQueryPerformanceCounter(NULL).QuadPart;
+    Dev->Resets++;
+    Dev->ResetMode = Dev->ResetMode || Dev->ModeSet;
+    Dev->ResetOutput = Dev->OutputOn;
+    Gen3StopSubmission(Dev);
+    IGFX_LOG_WARN("Reset %lu of the GPU: head=%x tail=%x completed=%lu submitted=%lu", Dev->Resets,
+                  IntelRead32(Dev, INTEL_REG_PRB0_HEAD), Dev->RingTail,
+                  Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX], Dev->SubmittedFence);
+
+    // Take the rest of the work away before anything waits or writes the tail.
+    IntelWrite32(Dev, INTEL_REG_IER, 0);
+    IntelWrite32(Dev, INTEL_REG_PRB0_HEAD, IntelRead32(Dev, INTEL_REG_PRB0_TAIL));
+    IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
+    IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
+    PowerDown(Dev, FALSE);
+
+    if (!ResetChip(Dev))
+    {
+        IGFX_LOG_ERR("The GPU did not come out of the reset");
+        return STATUS_IO_TIMEOUT; // Windows stops with bug check 0x116
+    }
+    PowerUp(Dev);
+    // Windows counts all work up to here as done. An interrupt must not report it once more.
+    Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX] = Dev->ReportedFence = Dev->SubmittedFence;
+    Dev->ReportedPreempt = Dev->HwsCpuBase[GEN3_HWS_PREEMPT_INDEX];
+
+    LARGE_INTEGER Frequency;
+    const LONGLONG End = KeQueryPerformanceCounter(&Frequency).QuadPart;
+    IGFX_LOG_WARN("The GPU is back after %lu ms, head=%x CTL=%x", (ULONG)((End - Start) * 1000 / Frequency.QuadPart),
+                  IntelRead32(Dev, INTEL_REG_PRB0_HEAD), IntelRead32(Dev, INTEL_REG_PRB0_CTL));
+    return STATUS_SUCCESS;
 }
 
 VOID Gen3SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)

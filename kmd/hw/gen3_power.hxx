@@ -24,6 +24,9 @@ VOID Gen3PowerCleanup(_Inout_ INTEL_HW_DEVICE* Dev);
 // Powering up restores everything except the display mode, which Windows sets again.
 VOID Gen3SetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);
 
+// Bring a hung GPU back. Everything is as after sleep: no mode, and all submitted work counts as done.
+NTSTATUS Gen3Reset(_Inout_ INTEL_HW_DEVICE* Dev);
+
 // Monitor power. The pipe keeps running, so drawing and vertical blanks go on.
 VOID Gen3SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
 

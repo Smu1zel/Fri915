@@ -55,6 +55,11 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 }
 
 // PRB0 Ringbuffer Control / Head / Tail masks
+// Reset of the graphics, a byte in their configuration space. ACTIVE only exists before the G33.
+#define GEN3_PCI_RESET                  0xC0
+#define GEN3_PCI_RESET_REQUEST          0x01
+#define GEN3_PCI_RESET_ACTIVE           0x02
+
 #define GEN3_RING_VALID                 (1u << 0)
 #define GEN3_RING_HEAD_ADDR_MASK        0x001FFFFCu
 #define GEN3_RING_TAIL_ADDR_MASK        0x001FFFF8u

@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.32) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.33) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -315,7 +315,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - The blitter now waits for drawing on the same surface. This is a precaution.
     - [ ] On the 915 the levels of 2 and 1 pixels of compressed cube maps still share memory between the faces.
   - [ ] White textures that flash in other games: check them again with this fix.
-  - [x] `igfxumd32.dll` has a version resource (8.14.1.32). Before, programs saw driver version 0 (`GetAdapterIdentifier`).
+  - [x] `igfxumd32.dll` has a version resource (since 8.14.1.32). Before, programs saw driver version 0 (`GetAdapterIdentifier`).
   - [ ] More games and programs.
   - [ ] Enable hardware-accelerated Windows 8.1 DWM (`d3d10level9` FL 9_1) and Direct2D/DirectWrite.
 
@@ -353,7 +353,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - Video, level with it: MPEG-2 motion compensation, bob and adaptive deinterlacing, color controls. The noise and detail filters, inverse telecine, DXVA-HD and the decoders for VC-1 and H.264 are there for other chips. The feature table of the Q35 (`InitBlkGBQ35SkuTable`) leaves them out.
   - [ ] Still missing in video: the hardware overlay, processors that write YUY2, content protection (OPM and HDCP, which only protected films need).
   - OpenGL, ahead of it: 2.1 with 178 extensions. Of the 74 names in `ig4icd32.dll` ours lacks six old ones: `GL_EXT_paletted_texture`, `GL_EXT_cull_vertex`, `GL_EXT_clip_volume_hint`, `GL_3DL_array_objects`, `GL_WIN_swap_hint` and `WGL_ARB_buffer_region`.
-  - [ ] **The most important gap: a hung GPU.** Intel's driver resets the chip through the register at 0xC0 in PCI configuration space, brings the display and the ring back, and Windows goes on. Ours ends in bug check 0x116 (see 5.3).
+  - [x] It resets a hung GPU through the register at 0xC0 in PCI configuration space, brings the display and the ring back, and Windows goes on. Since 8.14.1.33 ours does so too (see 5.3).
   - [ ] Displays: a second monitor (clone and extended), hotplug, rotation by 90, 180 and 270 degrees, scaling to a fixed timing and TV output. Ours has one monitor, found at the start.
   - [ ] Power saving: memory self-refresh while the display is on, interrupts that stop when nobody needs them, and on laptops frame buffer compression, lower refresh rates, dimming by content (DPST), brightness keys and the lid.
   - [ ] No control panel, tray icon or hot keys. Windows' own settings do for one monitor.
@@ -379,19 +379,26 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Fullscreen programs at another size still arrive shifted on that TV. That would take scaling to one fixed mode in the driver. Linux uses the panel fitter only for laptop panels, so the 3D engine would probably have to do it.
   - [x] The SDVO pixel multiplier only latches while the DPLL runs, so the DPLL is written twice. Before that, the BIOS value of 4x stayed and modes that need 2x ran at 30 Hz.
   - [x] The second PCI function of the graphics (8086:29B3 on the Q35) no longer appears as another display adapter. `kmd/igfxfn1.inf` tells Windows that it needs no driver and puts it under System devices. Before, Windows put its own WDDM 1.0 driver on it. Install both INF files of the package. Tested on the Q35 without a restart, the other chips are not tested.
-- [ ] **5.3 Stability & Power Management**: Handle display hotplug, TDR recovery, and zero checked-build asserts. Sleep and resume are done, see 2.8.
+- [ ] **5.3 Stability & Power Management**: Handle display hotplug and zero checked-build asserts. Sleep and resume are done, see 2.8.
   - [x] The stream validator refuses the bits that double the distance between rows (8.14.1.22). With them a program could draw beyond its surface. `exec-test` covers it.
-  - [ ] The validator does not compare the vertex format with the vertex size and does not look into pixel shaders. A wrong stream may still hang the GPU.
+  - [ ] The validator does not compare the vertex format with the vertex size and does not look into pixel shaders. A wrong stream may still hang the GPU, which costs the programs their devices but no longer stops Windows.
   - [x] When the GPU stops, the driver records its registers, the ring and the last batch (`CollectDbgInfo`). In a crash dump: `dd igfxkmd!g_GpuState`.
-  - [ ] `Gen3ResetRing` cannot restart a hung 3D engine, so a hang still ends in bug check 0x116. The G33 class has a reset register in PCI configuration space (0xC0).
+  - [x] **A hung GPU is reset, and Windows goes on** (8.14.1.33, `Gen3Reset` in `hw/gen3_power.cxx`). Before, every hang ended in bug check 0x116. Verified on the Q35 with Windows 7 and Windows 10 on 2026-12-25.
+    - Windows waits two seconds. The reset then takes about 0.2 seconds and works like a short sleep: the driver stops the ring, turns the display off, saves what the BIOS had set up, resets the chip (bit 0 at 0xC0 of the PCI configuration space, which the G33 class clears by itself when done) and restores everything. The mode is set again in `Gen3Restart`. The picture and the pointer return by themselves.
+    - `tests/hang-check.c`: `slow` sends work that takes minutes, `stream 3` to `stream 5` really stop the 3D engine (vertices that are too short, an impossible vertex format, a triangle list with one vertex), and `gl` hangs it from OpenGL. Raw streams, Direct3D 9 and OpenGL must draw again. Several hangs in a row, the monitor switched off and a sleep afterwards work as well. Leave 12 seconds between two hangs: Windows stops the PC at the sixth one within a minute.
+    - Direct3D programs get a lost device, as with every driver. Chess Titans went on by itself.
+    - OpenGL has no such message, so the bridge (`kmt.c`) opens a new device and gives every buffer new memory. One frame is lost. Textures and render targets are empty until the program fills them again. The program whose work hung the GPU loses that work, and gets a new device only once in 20 seconds.
+    - Windows shows "Display driver Fri915 (OpenIntelWDDM) stopped responding and has recovered". The name is the product name in `igfxkmd.rc`.
+    - [ ] The 915 and 945 want bit 0 set and cleared by the driver, with bit 1 as the answer. This is written but has not run on such a chip.
 - [x] **5.4 Windows 10** (22H2 x86, 19045.7940, on the Q35), tested on 2026-12-25.
   - [x] Settings > System > About said "No GPU installed". It skips every adapter without dedicated memory in DXGI, and the driver only described the aperture, which counts as shared. Since 8.14.1.31 a second segment describes the memory that the BIOS keeps for graphics (`Gen3StolenBytes`, 8 MB on the Q35), much as Intel's driver does. The page now shows the name and "8 MB". No allocation goes there. `wddm-check` fails without dedicated memory.
   - [x] All tests of the suite pass, before and after a restart, and so do `video-check` and `mpeg-hw`. The Start menu, Settings and Edge draw correctly. Edge 159 does everything in software, because the chip only reaches feature level 9_1.
   - [x] The driver can be replaced, disabled and enabled without a restart.
   - [x] Second PCI function (8086:29B3): Microsoft's WDDM 1.0 driver was installed on it, and it was listed as another display adapter. `igfxfn1.inf` replaces that driver, but Windows 10 only asks for it in a session on the desktop and shows its warning about the publisher once for each INF file. `devcon` over SSH fails.
-  - [x] 8.14.1.32: the whole suite, all `video-check` modes and `mpeg-hw` pass.
+  - [x] 8.14.1.33: the whole suite, all `video-check` modes, `mpeg-hw` and `hang-check` pass.
+  - Windows 10 does not install a package again if its INF file has not changed, version number included. It keeps the files that it already has and reports success. For a new build with the same number, remove the old package first (`pnputil /delete-driver oemN.inf /force`).
   - [x] Sleep: the bitmap and the Direct3D and OpenGL contents survive, and the decoder is still exact. The unlocked desktop was not compared.
-  - [x] Windows 7 with the same version: the suite, the video tests and one sleep pass.
+  - [x] Windows 7 with 8.14.1.33: the suite, the video tests and one sleep pass.
   - Five tests expected Windows 7: glass is no longer blurred, the compositor cannot be turned off, 16-bit modes only exist for programs, the lock screen is a window on the same desktop, and the pointer may report its old position for a moment after a mode switch.
 
 ---
@@ -399,5 +406,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is recovering from a hung GPU (5.3), then running 8.14.1.32 on other chips (5.1), then more games and programs (4.5).
+- **Next action** is running 8.14.1.33 on other chips (5.1), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.

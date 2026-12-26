@@ -1287,12 +1287,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryCurrentFence(_Inout_ DXGKARG_QUERYCURRENTFEN
 
 NTSTATUS BASIC_DISPLAY_DRIVER::ResetFromTimeout(VOID)
 {
-    if (!m_HwDevice.Ops || !m_HwDevice.Ops->ResetRing) return STATUS_DEVICE_NOT_READY;
-    return m_HwDevice.Ops->ResetRing(&m_HwDevice);
+    if (!m_HwDevice.Ops || !m_HwDevice.Ops->Reset) return STATUS_DEVICE_NOT_READY;
+    return m_HwDevice.Ops->Reset(&m_HwDevice);
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::RestartFromTimeout(VOID)
 {
+    // A failure stops Windows. Without a picture it can still be used from elsewhere.
+    if (m_HwDevice.Ops && m_HwDevice.Ops->Restart) m_HwDevice.Ops->Restart(&m_HwDevice);
     return STATUS_SUCCESS;
 }
 

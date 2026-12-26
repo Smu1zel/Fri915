@@ -149,7 +149,7 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     KeInitializeSpinLock(&Dev->RingLock);
     Dev->SubmissionStopped = FALSE;
     Dev->IrqCount = 0;
-    Dev->ReportedFence = Dev->ReportedPreempt = 0;
+    Dev->ReportedFence = Dev->ReportedPreempt = Dev->SubmittedFence = 0;
 
     if ((Dev->MmioBase == NULL) || (Dev->GttBase == NULL) || (Dev->AperturePhys.QuadPart == 0))
     {
@@ -239,7 +239,7 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     return STATUS_SUCCESS;
 }
 
-// Called during startup, after sleep and at PASSIVE_LEVEL while VidSch has suspended submission.
+// Called during startup, after sleep and after a reset.
 VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     IntelWrite32(Dev, INTEL_REG_IER, 0);
@@ -301,34 +301,6 @@ static VOID Gen3ReadState(_In_ const INTEL_HW_DEVICE* Dev, _Out_ INTEL_GPU_STATE
     if (!Batch) return;
     for (ULONG i = 0; i < RTL_NUMBER_OF(State->Batch); ++i) State->Batch[i] = Batch[i];
     MmUnmapIoSpace((PVOID)Batch, sizeof(State->Batch));
-}
-
-static NTSTATUS Gen3ResetRing(_Inout_ INTEL_HW_DEVICE* Dev)
-{
-    PAGED_CODE();
-    if (!Dev->RingInitialized) return STATUS_DEVICE_NOT_READY;
-    Gen3StopSubmission(Dev);
-    IGFX_LOG_WARN("Resetting PRB0 head=%x tail=%x completed=%lu",
-                  IntelRead32(Dev, INTEL_REG_PRB0_HEAD), Dev->RingTail,
-                  Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX]);
-    // Preserve the last completed HWS value. Unpublished work has no fence.
-    Gen3ProgramRing(Dev);
-    // Windows reads the last fence itself. A later interrupt must not report it once more.
-    Dev->ReportedFence = Dev->HwsCpuBase[GEN3_HWS_FENCE_INDEX];
-    Dev->ReportedPreempt = Dev->HwsCpuBase[GEN3_HWS_PREEMPT_INDEX];
-    for (ULONG retry = 0; retry < 100; ++retry)
-    {
-        if ((IntelRead32(Dev, INTEL_REG_PRB0_CTL) & GEN3_RING_VALID) &&
-            !(IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK) &&
-            !(IntelRead32(Dev, INTEL_REG_PRB0_TAIL) & GEN3_RING_TAIL_ADDR_MASK))
-        {
-            Dev->SubmissionStopped = FALSE;
-            return STATUS_SUCCESS;
-        }
-        KeStallExecutionProcessor(1);
-    }
-    IGFX_LOG_ERR("PRB0 did not restart");
-    return STATUS_IO_TIMEOUT;
 }
 
 // CPU writes to system memory can linger in the host bridge, where the GPU does
@@ -929,6 +901,20 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     return STATUS_SUCCESS;
 }
 
+// After Gen3Reset. Windows sends work again and still counts on the mode.
+static NTSTATUS Gen3Restart(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (!Dev->ResetMode) return STATUS_SUCCESS;
+    Dev->ResetMode = FALSE;
+    if (Dev->ModeSet) return STATUS_SUCCESS; // Windows was faster
+    const INTEL_DISPLAY_TIMING Timing = Dev->Mode;
+    const NTSTATUS Status = Gen3SetMode(Dev, 0, &Timing);
+    if (NT_SUCCESS(Status) && !Dev->ResetOutput) Gen3SetOutput(Dev, FALSE);
+    return Status;
+}
+
 // A program flips faster than the screen. Get it two private surfaces of the screen's size.
 static VOID Gen3ReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev)
 {
@@ -1411,6 +1397,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
 
     KIRQL oldIrql;
     KeAcquireSpinLock(&Dev->RingLock, &oldIrql);
+    if (!smokeBatch && fenceSlot == GEN3_HWS_FENCE_INDEX) Dev->SubmittedFence = FenceId;
     if (Dev->SubmissionStopped)
     {
         KeReleaseSpinLock(&Dev->RingLock, oldIrql);
@@ -1740,7 +1727,8 @@ static const INTEL_HW_OPS g_Gen3HwOps =
 #if DBG
     Gen3Smoke,
 #endif
-    Gen3ResetRing,
+    Gen3Reset,
+    Gen3Restart,
     Gen3ReadState,
     Gen3SetPointerShape,
     Gen3SetPointerPosition,
