@@ -4,6 +4,8 @@
 #include <cstdio>
 typedef unsigned long ULONG;
 typedef unsigned int UINT32;
+typedef unsigned short USHORT;
+typedef unsigned char UCHAR, BOOLEAN;
 typedef unsigned long long ULONGLONG;
 typedef long LONG;
 struct RECT { LONG left, top, right, bottom; };
@@ -89,6 +91,66 @@ static void CheckStretch()
     assert(w[at + 1] == 0x10880200);
     b.Dst.Map = INTEL_MAP_ARGB1555;
     assert(!IntelBltValid(b, limit));
+}
+
+// What every pixel of a turned screen reads, compared with the rule for one pixel
+static void CheckTurn()
+{
+    const ULONG width = 64, height = 40;
+    for (ULONG turn = 0; turn < 4; ++turn)
+    {
+        const ULONG w = turn & 1 ? height : width, h = turn & 1 ? width : height; // As the user sees it
+        INTEL_BLT b = {};
+        b.Magic = INTEL_BLT_MAGIC;
+        b.Copy = INTEL_BLT_STRETCH;
+        b.Turn = turn;
+        b.Dst = {0, 256 * height, 256, width, height, 0};
+        b.Src = {1 << 20, 512 * 100, 512, 100, 100, 0};
+        b.From = {7, 11, 7 + (LONG)w - 4, 11 + (LONG)h - 6};
+        b.To = {2, 5, (LONG)w - 2, (LONG)h - 1};
+        b.Count = 2;
+        b.Rects[0] = {2, 5, 9, h - 1, 0, 0};
+        b.Rects[1] = {9, 6, w - 2, h - 3, 0, 0};
+        assert(IntelBltValid(b, 2u << 20));
+        ULONG state[GEN3_STRETCH_STATE];
+        Gen3StretchState(b, 0, state);
+        ULONG at = 0;
+        while (state[at] != 0x7d010003) ++at;
+        assert(state[at + 2] == GEN3_SAMPLER_NEAREST);
+        for (ULONG i = 0; i < b.Count; ++i)
+        {
+            const INTEL_BLT_RECT& r = b.Rects[i];
+            ULONG p[GEN3_STRETCH_RECT];
+            assert(Gen3EncodeStretch(b, i, p) == GEN3_STRETCH_RECT);
+            float v[3][4]; // Bottom right, bottom left, top left
+            for (ULONG j = 0; j < 12; ++j) v[j / 4][j % 4] = AsFloat(p[1 + j]);
+            assert(v[0][0] > v[1][0] && v[0][1] == v[1][1] && v[1][0] == v[2][0] && v[1][1] > v[2][1]);
+            ULONG pixels = 0;
+            for (ULONG y = (ULONG)v[2][1]; y < (ULONG)v[1][1]; ++y)
+                for (ULONG x = (ULONG)v[1][0]; x < (ULONG)v[0][0]; ++x, ++pixels)
+                {
+                    const float fx = (x + 0.5f - v[1][0]) / (v[0][0] - v[1][0]), fy = (y + 0.5f - v[2][1]) / (v[1][1] - v[2][1]);
+                    float c[2];
+                    for (ULONG k = 0; k < 2; ++k)
+                        c[k] = v[2][2 + k] + fx * (v[0][2 + k] - v[1][2 + k]) + fy * (v[1][2 + k] - v[2][2 + k]);
+                    const ULONG seenX = turn == 0 ? x : turn == 1 ? height - 1 - y : turn == 2 ? width - 1 - x : y;
+                    const ULONG seenY = turn == 0 ? y : turn == 1 ? x : turn == 2 ? height - 1 - y : width - 1 - x;
+                    assert(seenX >= r.Left && seenX < r.Right && seenY >= r.Top && seenY < r.Bottom);
+                    assert((ULONG)(c[0] * 100) == seenX - 2 + 7 && (ULONG)(c[1] * 100) == seenY - 5 + 11);
+                }
+            assert(pixels == (r.Right - r.Left) * (r.Bottom - r.Top));
+        }
+        // Turning a rectangle and turning it back
+        const INTEL_BLT_RECT& one = b.Rects[0];
+        const RECT seen = {(LONG)one.Left, (LONG)one.Top, (LONG)one.Right, (LONG)one.Bottom};
+        const RECT back = IntelTurnRect(IntelTurnRect(seen, turn, width, height), (4 - turn) & 3, w, h);
+        assert(!memcmp(&seen, &back, sizeof(seen)));
+        b.Rects[1].Bottom = h + 1;
+        assert(!IntelBltValid(b, 2u << 20));
+        b.Rects[1].Bottom = h - 3;
+        b.Copy = INTEL_BLT_COPY; // The blitter cannot turn anything
+        assert(IntelBltValid(b, 2u << 20) == !turn);
+    }
 }
 
 // The picture from a tiled original, texel by texel
@@ -211,6 +273,7 @@ int main()
     assert(Gen3WrapBytes(65520, 24) == 16);
     CheckStretch();
     CheckTwin();
+    CheckTurn();
     Check16();
     CheckPicture();
     puts("Gen3 packet, bounds and ring checks passed");

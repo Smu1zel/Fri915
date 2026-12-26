@@ -90,12 +90,30 @@ VOID Gen3CursorCleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 // registers take effect, all together at the next frame.
 static VOID Gen3CursorApply(_Inout_ INTEL_HW_DEVICE* Dev)
 {
-    const LONG X = Dev->CursorX;
-    const LONG Y = Dev->CursorY;
+    // Windows counts in what the user sees. Turned images begin at the top left of their slot, too.
+    const LONG Wide = (LONG)Dev->CursorWidth, High = (LONG)Dev->CursorHeight;
+    const LONG Width = (Dev->CursorTurn & 1) ? High : Wide, Height = (Dev->CursorTurn & 1) ? Wide : High;
+    LONG X = Dev->CursorX;
+    LONG Y = Dev->CursorY;
+    if (Dev->CursorTurn == 1)
+    {
+        X = Dev->CursorY;
+        Y = (LONG)Dev->VActive - Dev->CursorX - Wide;
+    }
+    else if (Dev->CursorTurn == 2)
+    {
+        X = (LONG)Dev->HActive - Dev->CursorX - Wide;
+        Y = (LONG)Dev->VActive - Dev->CursorY - High;
+    }
+    else if (Dev->CursorTurn == 3)
+    {
+        X = (LONG)Dev->HActive - Dev->CursorY - High;
+        Y = Dev->CursorX;
+    }
     // The hardware may hang when no part of the image is on the screen.
     const BOOLEAN Show = Dev->CursorAllowed && Dev->CursorWanted && Dev->CursorMode &&
                          X < (LONG)Dev->HActive && Y < (LONG)Dev->VActive &&
-                         X + (LONG)Dev->CursorWidth > 0 && Y + (LONG)Dev->CursorHeight > 0;
+                         X + Width > 0 && Y + Height > 0;
     if (!Show && !Dev->CursorShown) return;
 
     IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURACNTR), Show ? Dev->CursorMode | GEN3_CURSOR_GAMMA_ENABLE |
@@ -138,6 +156,47 @@ NTSTATUS Gen3SetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ 
     return STATUS_SUCCESS;
 }
 
+// Puts the image into the next slot the way the desktop is turned.
+static VOID Gen3CursorDraw(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG Mode, _In_ ULONG Turn)
+{
+    const ULONG Slot = (Dev->CursorSlot + 1) % CURSOR_SLOTS;
+    ULONG* Image = Dev->CursorCpuBase + Slot * (CURSOR_BYTES / sizeof(ULONG));
+    const ULONG Across = (Turn & 1) ? Height : Width, Down = (Turn & 1) ? Width : Height;
+    for (ULONG y = 0; y < CURSOR_SIDE; ++y)
+    {
+        for (ULONG x = 0; x < CURSOR_SIDE; ++x)
+        {
+            ULONG Value = 0; // Transparent in both modes
+            if (x < Across && y < Down)
+            {
+                const ULONG FromX = Turn == 0 ? x : Turn == 1 ? Width - 1 - y : Turn == 2 ? Width - 1 - x : y;
+                const ULONG FromY = Turn == 0 ? y : Turn == 1 ? x : Turn == 2 ? Height - 1 - y : Height - 1 - x;
+                Value = Dev->CursorImage[FromY * CURSOR_SIDE + FromX];
+            }
+            Image[y * CURSOR_SIDE + x] = Value;
+        }
+    }
+    KeMemoryBarrier();
+    if (Dev->ChipsetFlushPage != NULL) WRITE_REGISTER_ULONG(Dev->ChipsetFlushPage, 1);
+
+    KIRQL OldIrql;
+    KeAcquireSpinLock(&Dev->CursorLock, &OldIrql);
+    Dev->CursorSlot = Slot;
+    Dev->CursorWidth = Width;
+    Dev->CursorHeight = Height;
+    Dev->CursorMode = Mode;
+    Dev->CursorTurn = Turn;
+    Gen3CursorApply(Dev);
+    KeReleaseSpinLock(&Dev->CursorLock, OldIrql);
+}
+
+// The desktop has been turned. Windows does not send the image again.
+VOID Gen3CursorTurn(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Turn)
+{
+    if (Dev->CursorCpuBase == NULL || Dev->CursorTurn == Turn) return;
+    Gen3CursorDraw(Dev, Dev->CursorWidth, Dev->CursorHeight, Dev->CursorMode, Turn);
+}
+
 // Windows never runs this together with Gen3SetPointerPosition or itself.
 NTSTATUS Gen3SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape)
 {
@@ -151,52 +210,37 @@ NTSTATUS Gen3SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SE
     }
 
     const BOOLEAN Blended = Shape->Flags.Color != 0;
-    const ULONG Slot = (Dev->CursorSlot + 1) % CURSOR_SLOTS;
-    ULONG* Image = Dev->CursorCpuBase + Slot * (CURSOR_BYTES / sizeof(ULONG));
-    for (ULONG y = 0; y < CURSOR_SIDE; ++y)
+    for (ULONG y = 0; y < Height; ++y)
     {
         const UCHAR* Line = Pixels + y * Shape->Pitch;
-        for (ULONG x = 0; x < CURSOR_SIDE; ++x)
+        for (ULONG x = 0; x < Width; ++x)
         {
             ULONG Value = 0; // Transparent in both modes
-            if (x < Width && y < Height)
+            if (Shape->Flags.Monochrome)
             {
-                if (Shape->Flags.Monochrome)
+                // All rows of the AND mask, then all rows of the XOR mask
+                const UCHAR Bit = (UCHAR)(0x80 >> (x & 7));
+                const BOOLEAN Xor = (Line[Height * Shape->Pitch + x / 8] & Bit) != 0;
+                if (!(Line[x / 8] & Bit)) Value = GEN3_CURSOR_OPAQUE | (Xor ? 0x00FFFFFFu : 0);
+                else if (Xor) Value = GEN3_CURSOR_INVERT;
+            }
+            else
+            {
+                Value = ((const ULONG*)Line)[x];
+                if (!Blended)
                 {
-                    // All rows of the AND mask, then all rows of the XOR mask
-                    const UCHAR Bit = (UCHAR)(0x80 >> (x & 7));
-                    const BOOLEAN Xor = (Line[Height * Shape->Pitch + x / 8] & Bit) != 0;
-                    if (!(Line[x / 8] & Bit)) Value = GEN3_CURSOR_OPAQUE | (Xor ? 0x00FFFFFFu : 0);
-                    else if (Xor) Value = GEN3_CURSOR_INVERT;
-                }
-                else
-                {
-                    Value = ((const ULONG*)Line)[x];
-                    if (!Blended)
-                    {
-                        // A color to show, or one to XOR the screen with. The hardware only knows
-                        // XOR with black and white, so bright colors count as white. Refusing the
-                        // shape would be worse: Windows then draws it in black and white.
-                        const ULONG Color = Value & 0x00FFFFFFu;
-                        if (!(Value >> 24)) Value = GEN3_CURSOR_OPAQUE | Color;
-                        else Value = (Color & 0x00808080u) ? GEN3_CURSOR_INVERT : 0;
-                    }
+                    // A color to show, or one to XOR the screen with. The hardware only knows
+                    // XOR with black and white, so bright colors count as white. Refusing the
+                    // shape would be worse: Windows then draws it in black and white.
+                    const ULONG Color = Value & 0x00FFFFFFu;
+                    if (!(Value >> 24)) Value = GEN3_CURSOR_OPAQUE | Color;
+                    else Value = (Color & 0x00808080u) ? GEN3_CURSOR_INVERT : 0;
                 }
             }
-            Image[y * CURSOR_SIDE + x] = Value;
+            Dev->CursorImage[y * CURSOR_SIDE + x] = Value;
         }
     }
-    KeMemoryBarrier();
-    if (Dev->ChipsetFlushPage != NULL) WRITE_REGISTER_ULONG(Dev->ChipsetFlushPage, 1);
-
-    KIRQL OldIrql;
-    KeAcquireSpinLock(&Dev->CursorLock, &OldIrql);
-    Dev->CursorSlot = Slot;
-    Dev->CursorWidth = Width;
-    Dev->CursorHeight = Height;
-    Dev->CursorMode = Blended ? GEN3_CURSOR_MODE_ARGB : GEN3_CURSOR_MODE_MASKED;
-    Gen3CursorApply(Dev);
-    KeReleaseSpinLock(&Dev->CursorLock, OldIrql);
+    Gen3CursorDraw(Dev, Width, Height, Blended ? GEN3_CURSOR_MODE_ARGB : GEN3_CURSOR_MODE_MASKED, Dev->CursorTurn);
     return STATUS_SUCCESS;
 }
 

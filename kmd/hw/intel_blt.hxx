@@ -39,6 +39,7 @@ struct INTEL_BLT_PICTURE
 struct INTEL_BLT
 {
     ULONG Magic, Copy, Color, Count;
+    ULONG Turn; // Quarter turns counterclockwise. The rectangles are what the user sees, Dst is what the screen shows.
     ULONG RenderOp; // Zero for Present. Otherwise a validated scheduled probe or stream.
     // INTEL_RENDER_EXEC: the validated stream lives in the DMA buffer. Count holds
     // its relocations. Patch sets ExecReady once every address is resolved.
@@ -64,6 +65,45 @@ inline bool IntelBltSurfaceValid(const INTEL_BLT_SURFACE& s, ULONG limit)
            !(s.Offset & 3) && s.Offset <= limit && s.Size <= limit - s.Offset;
 }
 
+// The rectangle on the screen of one that the user sees
+inline INTEL_BLT_RECT IntelTurnRect(const INTEL_BLT_RECT& r, ULONG turn, ULONG width, ULONG height)
+{
+    INTEL_BLT_RECT t = r;
+    if (turn == 1)
+    {
+        t.Left = r.Top;
+        t.Right = r.Bottom;
+        t.Top = height - r.Right;
+        t.Bottom = height - r.Left;
+    }
+    else if (turn == 2)
+    {
+        t.Left = width - r.Right;
+        t.Right = width - r.Left;
+        t.Top = height - r.Bottom;
+        t.Bottom = height - r.Top;
+    }
+    else if (turn == 3)
+    {
+        t.Left = width - r.Bottom;
+        t.Right = width - r.Top;
+        t.Top = r.Left;
+        t.Bottom = r.Right;
+    }
+    return t;
+}
+
+inline RECT IntelTurnRect(const RECT& r, ULONG turn, ULONG width, ULONG height)
+{
+    const INTEL_BLT_RECT seen = { (ULONG)r.left, (ULONG)r.top, (ULONG)r.right, (ULONG)r.bottom, 0, 0 };
+    const INTEL_BLT_RECT t = IntelTurnRect(seen, turn, width, height);
+    const RECT out = { (LONG)t.Left, (LONG)t.Top, (LONG)t.Right, (LONG)t.Bottom };
+    return out;
+}
+
+inline ULONG IntelBltWidth(const INTEL_BLT& b) { return (b.Turn & 1) ? b.Dst.Height : b.Dst.Width; }
+inline ULONG IntelBltHeight(const INTEL_BLT& b) { return (b.Turn & 1) ? b.Dst.Width : b.Dst.Height; }
+
 inline bool IntelStretchValid(const INTEL_BLT& b)
 {
     const RECT& f = b.From;
@@ -83,6 +123,7 @@ inline bool IntelBltValid(const INTEL_BLT& b, ULONG limit)
 {
     const bool stretch = b.Copy == INTEL_BLT_STRETCH;
     if (b.Magic != INTEL_BLT_MAGIC || b.Copy > INTEL_BLT_STRETCH || b.Count > INTEL_BLT_MAX_RECTS ||
+        b.Turn > 3 || (b.Turn && !stretch) ||
         !IntelBltSurfaceValid(b.Dst, limit) || (b.Dst.Map && b.Dst.Map != INTEL_MAP_RGB565) ||
         (b.Copy == INTEL_BLT_COPY && b.Src.Map != b.Dst.Map)) // The blitter cannot convert
         return false;
@@ -94,7 +135,7 @@ inline bool IntelBltValid(const INTEL_BLT& b, ULONG limit)
     {
         const INTEL_BLT_RECT& r = b.Rects[i];
         if (r.Left >= r.Right || r.Top >= r.Bottom ||
-            r.Right > b.Dst.Width || r.Bottom > b.Dst.Height)
+            r.Right > IntelBltWidth(b) || r.Bottom > IntelBltHeight(b))
             return false;
         if (stretch && ((LONG)r.Left < b.To.left || (LONG)r.Top < b.To.top ||
             (LONG)r.Right > b.To.right || (LONG)r.Bottom > b.To.bottom))

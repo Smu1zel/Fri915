@@ -1783,6 +1783,7 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3ReadState,
     Gen3SetPointerShape,
     Gen3SetPointerPosition,
+    Gen3CursorTurn,
     Gen3KillPointer,
     Gen3SetGamma,
     Gen3SetPower,

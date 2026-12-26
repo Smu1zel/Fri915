@@ -554,7 +554,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
         if (m_HwDevice.Flip.ShadowWanted) IntelHwReserveShadow(&m_HwDevice);
         return STATUS_SUCCESS;
     }
-    if (p->Flags.Blt == p->Flags.ColorFill || p->Flags.Rotate || p->Flags.LinearToSrgb ||
+    if (p->Flags.Blt == p->Flags.ColorFill || p->Flags.LinearToSrgb ||
         p->Flags.SrcColorKey || p->Flags.DstColorKey)
         return STATUS_ILLEGAL_INSTRUCTION;
 
@@ -576,8 +576,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
     const DXGK_ALLOCATIONLIST& dst = p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX];
     if (!DescribeBltSurface(dst, b->Dst, limit, false))
         return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
-    const RECT& d = p->DstRect;
-    const RECT& s = p->SrcRect;
+    // Only the screen is ever turned.
+    const BOOLEAN toScreen = ((const IGFX_ALLOCATION*)dst.hDeviceSpecificAllocation)->IsPrimary;
+    const ULONG turn = p->Flags.Rotate ? TurnsOf(m_CurrentModes[0].Rotation) : 0;
+    b->Turn = toScreen ? turn : 0;
+    RECT d = p->DstRect;
+    RECT s = p->SrcRect;
+    ULONG backWidth = 0, backHeight = 0;
     if (b->Copy)
     {
         const DXGK_ALLOCATIONLIST& src = p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX];
@@ -585,8 +590,20 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
             return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
         if (src.hDeviceSpecificAllocation == dst.hDeviceSpecificAllocation)
             return STATUS_ILLEGAL_INSTRUCTION;
+        const IGFX_ALLOCATION* from = (const IGFX_ALLOCATION*)src.hDeviceSpecificAllocation;
+        if (turn && from->IsPrimary)
+        {
+            // Windows reads the turned screen. The picture turns back, and what the target calls a
+            // rectangle has to be found on the screen first.
+            if (toScreen) return STATUS_ILLEGAL_INSTRUCTION;
+            b->Turn = (4 - turn) & 3;
+            backWidth = IntelBltWidth(*b);
+            backHeight = IntelBltHeight(*b);
+            s = IntelTurnRect(s, turn, b->Src.Width, b->Src.Height);
+            d = IntelTurnRect(d, turn, backWidth, backHeight);
+        }
         // The blitter copies pixels as they are. Anything else is drawn as a texture.
-        if (b->Src.Map != b->Dst.Map || (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
+        if (b->Turn || b->Src.Map != b->Dst.Map || (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
             (LONGLONG)s.bottom - s.top != (LONGLONG)d.bottom - d.top)
         {
             b->Copy = INTEL_BLT_STRETCH;
@@ -600,16 +617,18 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
     const UINT count = min(p->SubRectCnt - first, INTEL_BLT_MAX_RECTS);
     for (UINT i = 0; i < count; ++i)
     {
-        const RECT& r = p->pDstSubRects[first + i];
+        RECT r = p->pDstSubRects[first + i];
         if (r.left >= r.right || r.top >= r.bottom) continue;
-        if (r.left < 0 || r.top < 0 || (ULONG)r.right > b->Dst.Width ||
-            (ULONG)r.bottom > b->Dst.Height)
+        if (backWidth) r = IntelTurnRect(r, turn, backWidth, backHeight);
+        if (r.left < 0 || r.top < 0 || (ULONG)r.right > IntelBltWidth(*b) ||
+            (ULONG)r.bottom > IntelBltHeight(*b))
             return STATUS_INVALID_PARAMETER;
         INTEL_BLT_RECT& out = b->Rects[b->Count++];
         out.Left = r.left;
         out.Top = r.top;
         out.Right = r.right;
         out.Bottom = r.bottom;
+        if (!b->Copy) out = IntelTurnRect(out, b->Turn, b->Dst.Width, b->Dst.Height);
         if (b->Copy == INTEL_BLT_STRETCH &&
             (r.left < d.left || r.top < d.top || r.right > d.right || r.bottom > d.bottom))
             return STATUS_INVALID_PARAMETER;
@@ -624,6 +643,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
             out.SrcY = (ULONG)y;
         }
     }
+    if (!b->Copy) b->Turn = 0; // A filled rectangle has been turned already
     if (b->Dst.Offset != MAXULONG && b->Src.Offset != MAXULONG && !IntelBltValid(*b, limit))
         return STATUS_INVALID_PARAMETER;
 

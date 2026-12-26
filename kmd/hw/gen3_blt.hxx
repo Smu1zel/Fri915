@@ -128,7 +128,9 @@ inline ULONG Gen3TextureState(const INTEL_BLT_SURFACE& dst, const INTEL_BLT_SURF
 
 inline ULONG Gen3StretchState(const INTEL_BLT& b, ULONG base, ULONG* out)
 {
-    return Gen3TextureState(b.Dst, b.Src, 0, GEN3_SAMPLER_LINEAR, base, out);
+    const bool same = b.From.right - b.From.left == b.To.right - b.To.left &&
+                      b.From.bottom - b.From.top == b.To.bottom - b.To.top;
+    return Gen3TextureState(b.Dst, b.Src, 0, same ? GEN3_SAMPLER_NEAREST : GEN3_SAMPLER_LINEAR, base, out);
 }
 
 inline ULONG Gen3StretchCoord(ULONG at, LONG from, LONG fromEnd, LONG to, LONG toEnd, ULONG side)
@@ -167,13 +169,23 @@ inline void Gen3EncodeTwin(ULONG to, ULONG toPitch, ULONG from, ULONG fromPitch,
 inline ULONG Gen3EncodeStretch(const INTEL_BLT& b, ULONG i, ULONG* packet)
 {
     const INTEL_BLT_RECT& r = b.Rects[i];
+    const INTEL_BLT_RECT s = IntelTurnRect(r, b.Turn, b.Dst.Width, b.Dst.Height);
     const RECT& f = b.From;
     const RECT& t = b.To;
-    const ULONG x0 = Gen3Ratio(r.Left, 1), x1 = Gen3Ratio(r.Right, 1);
-    const ULONG y0 = Gen3Ratio(r.Top, 1), y1 = Gen3Ratio(r.Bottom, 1);
+    const ULONG x0 = Gen3Ratio(s.Left, 1), x1 = Gen3Ratio(s.Right, 1);
+    const ULONG y0 = Gen3Ratio(s.Top, 1), y1 = Gen3Ratio(s.Bottom, 1);
     const ULONG u0 = Gen3StretchCoord(r.Left, f.left, f.right, t.left, t.right, b.Src.Width);
     const ULONG u1 = Gen3StretchCoord(r.Right, f.left, f.right, t.left, t.right, b.Src.Width);
     const ULONG v0 = Gen3StretchCoord(r.Top, f.top, f.bottom, t.top, t.bottom, b.Src.Height);
     const ULONG v1 = Gen3StretchCoord(r.Bottom, f.top, f.bottom, t.top, t.bottom, b.Src.Height);
-    return Gen3EncodeRect(x0, y0, x1, y1, u0, v0, u1, v1, packet);
+    Gen3EncodeRect(x0, y0, x1, y1, u0, v0, u1, v1, packet);
+    // Which corner of the picture comes to the bottom right, the bottom left and the top left
+    static const UCHAR corners[4][3] = { { 3, 2, 0 }, { 2, 0, 1 }, { 0, 1, 3 }, { 1, 3, 2 } };
+    for (ULONG j = 0; j < 3; ++j)
+    {
+        const UCHAR c = corners[b.Turn & 3][j];
+        packet[3 + 4 * j] = (c & 1) ? u1 : u0;
+        packet[4 + 4 * j] = (c & 2) ? v1 : v0;
+    }
+    return GEN3_STRETCH_RECT;
 }

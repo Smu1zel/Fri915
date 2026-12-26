@@ -557,6 +557,14 @@ NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _I
     return Dev->Ops->SetPointerPosition(Dev, X, Y, Visible);
 }
 
+VOID IntelHwTurnPointer(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Turn)
+{
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->TurnPointer != NULL))
+    {
+        Dev->Ops->TurnPointer(Dev, Turn);
+    }
+}
+
 VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(256) const ULONG* Entries)
 {
     if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->SetGamma != NULL))

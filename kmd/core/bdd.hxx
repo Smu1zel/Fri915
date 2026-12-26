@@ -116,6 +116,12 @@ typedef struct _BLT_INFO
     UINT Height; // For the unrotated image
 } BLT_INFO;
 
+// Quarter turns counterclockwise
+inline ULONG TurnsOf(D3DKMDT_VIDPN_PRESENT_PATH_ROTATION Rotation)
+{
+    return Rotation >= D3DKMDT_VPPR_ROTATE90 && Rotation <= D3DKMDT_VPPR_ROTATE270 ? Rotation - D3DKMDT_VPPR_IDENTITY : 0;
+}
+
 #define MAX_CHILDREN                   1
 #define MAX_VIEWS                      1
 

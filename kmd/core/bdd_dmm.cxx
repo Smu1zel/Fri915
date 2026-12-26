@@ -381,11 +381,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVI
             // If the rotation is unpinned, then modify the rotation support field
             if (pVidPnPresentPath->ContentTransformation.Rotation == D3DKMDT_VPPR_UNPINNED)
             {
-                // The display shows surfaces as they are. Offering more would give a garbled picture.
+                // The display shows surfaces as they are. Whoever draws into the primary turns the picture:
+                // Present, the compositor, or igfxumd32.dll for a fullscreen program.
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Identity = 1;
-                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate90 = 0;
-                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate180 = 0;
-                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate270 = 0;
+                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate90 = 1;
+                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate180 = 1;
+                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate270 = 1;
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM1_3_PATH_INDEPENDENT_ROTATION)
                 // Since clone is not supported, should not support path-independent rotations
@@ -724,6 +725,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::UpdateActiveVidPnPresentPath(_In_ CONST DXGKARG_U
     m_CurrentModes[pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.VidPnSourceId].Flags.FullscreenPresent = TRUE;
 
     m_CurrentModes[pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.VidPnSourceId].Rotation = pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.ContentTransformation.Rotation;
+    IntelHwTurnPointer(&m_HwDevice, TurnsOf(pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.ContentTransformation.Rotation));
 
     return STATUS_SUCCESS;
 }
@@ -781,9 +783,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
 
     // Program hardware pipe, DPLL, ADPA, and primary plane.
     // VidMm allocates the primary surface in Segment 1 and updates DSPABASE via SetVidPnSourceAddress.
-    IGFX_LOG_INFO("CommitVidPn -> SetSourceModeAndPath: %ux%ux%u (TargetId=%u)", Width, Height,
-                  Timing.BitsPerPixel, pPath->VidPnTargetId);
+    IGFX_LOG_INFO("CommitVidPn -> SetSourceModeAndPath: %ux%ux%u rotation %u (TargetId=%u)", Width, Height,
+                  Timing.BitsPerPixel, pPath->ContentTransformation.Rotation, pPath->VidPnTargetId);
     SetGammaRamp(pPath);
+    IntelHwTurnPointer(&m_HwDevice, TurnsOf(pCurrentBddMode->Rotation));
     NTSTATUS Status = IntelHwSetMode(&m_HwDevice, 0, &Timing);
     if (!NT_SUCCESS(Status))
     {
@@ -832,6 +835,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::IsVidPnPathFieldsValid(CONST D3DKMDT_VIDPN_PRESEN
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     }
     else if ((pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_IDENTITY) &&
+             (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_ROTATE90) &&
+             (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_ROTATE180) &&
+             (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_ROTATE270) &&
              (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_NOTSPECIFIED) &&
              (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_UNINITIALIZED))
     {

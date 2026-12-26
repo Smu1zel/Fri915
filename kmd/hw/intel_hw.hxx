@@ -117,6 +117,7 @@ typedef struct _INTEL_HW_OPS
     VOID     (*ReadState)(_In_ const INTEL_HW_DEVICE* Dev, _Out_ struct INTEL_GPU_STATE* State);
     NTSTATUS (*SetPointerShape)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
     NTSTATUS (*SetPointerPosition)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
+    VOID     (*TurnPointer)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Turn);
     VOID     (*KillPointer)(_In_ INTEL_HW_DEVICE* Dev);
     VOID     (*SetGamma)(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(256) const ULONG* Entries);
     VOID     (*SetPower)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);
@@ -238,8 +239,10 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  CursorHwAddress; // Physical, or a GTT offset on G33
     ULONG                  CursorSlot;      // Image in use
     ULONG                  CursorMode;      // 0 until Windows sets a shape
-    ULONG                  CursorWidth;
+    ULONG                  CursorWidth;     // As the user sees it
     ULONG                  CursorHeight;
+    ULONG                  CursorTurn;      // Quarter turns of the desktop, counterclockwise
+    ULONG                  CursorImage[INTEL_POINTER_SIDE * INTEL_POINTER_SIDE]; // Not turned
     LONG                   CursorX;
     LONG                   CursorY;
     BOOLEAN                CursorWanted;    // By Windows
@@ -352,6 +355,9 @@ NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* 
 
 NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
 NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
+
+// The desktop is shown with this number of quarter turns, counterclockwise. The pointer has to follow.
+VOID IntelHwTurnPointer(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Turn);
 VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev); // Before a bug check, at any IRQL
 
 // NULL turns it off. What cannot be shown for now appears as soon as that changes. Fails if

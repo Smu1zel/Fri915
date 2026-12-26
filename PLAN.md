@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.33) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.35) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -368,7 +368,12 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - `WGL_ARB_buffer_region` saves and restores parts of the color, depth and stencil buffers. The depth buffer belongs to the context, so without a current context only the colors are copied. Regions of the front buffer are not tested.
     - `GL_3DL_array_objects` gives GLSL 1.10 the arrays of 1.20. `GL_EXT_clip_volume_hint` and `GL_WIN_swap_hint` are only hints, and nothing follows from them.
   - [x] It resets a hung GPU through the register at 0xC0 in PCI configuration space, brings the display and the ring back, and Windows goes on. Since 8.14.1.33 ours does so too (see 5.3).
-  - [ ] Displays: a second monitor (clone and extended), hotplug, rotation by 90, 180 and 270 degrees, scaling to a fixed timing and TV output. Ours has one monitor, found at the start.
+  - [x] Rotation by 90, 180 and 270 degrees (8.14.1.35). The display itself cannot turn anything, so whoever draws into the primary turns the picture: Present in the kernel driver, the compositor, or `igfxumd32.dll` for fullscreen programs, which draw into an upright copy.
+    - Windows gives the pointer in upright coordinates. The driver turns its place and its image.
+    - Windows also copies the turned screen back into an upright surface with the same `Rotate` flag. Then the source has to be turned. Our OpenGL driver starts its own copies and has to set that flag itself.
+    - `rotate-check` turns the screen and shows a picture with GDI, Direct3D 9, DirectDraw or in a window. Verified by looking at all three angles. `gl-window-check`, `aero-check`, `flip-check`, `mode16-check` and `d3d9ex-check` pass at 180 degrees, with `d3d9ex-check` and `gl-window-check` also with Aero off.
+    - Games only see upright modes when Windows has stored the orientation, as the control panel does.
+  - [ ] Displays: a second monitor (clone and extended), hotplug, scaling to a fixed timing and TV output. Ours has one monitor, found at the start.
   - [ ] Power saving: memory self-refresh while the display is on, interrupts that stop when nobody needs them, and on laptops frame buffer compression, lower refresh rates, dimming by content (DPST), brightness keys and the lid.
   - [ ] No control panel, tray icon or hot keys. Windows' own settings do for one monitor.
 ### Milestone 5: Broadening Hardware & Polish
