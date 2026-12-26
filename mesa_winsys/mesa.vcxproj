@@ -11,6 +11,14 @@
       <Configuration>Release</Configuration>
       <Platform>Win32</Platform>
     </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332}</ProjectGuid>
@@ -28,16 +36,28 @@
     <OutDir>$(ProjectDir)out\</OutDir>
     <IntDir>$(ProjectDir)build\vs\</IntDir>
     <!-- Flags of the compiler. Another set here rebuilds Mesa. -->
-    <MesaFlags>-march=pentium-m,-mtune=generic,-mfpmath=sse,-mstackrealign</MesaFlags>
-    <MesaBuild>powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)build-icd.ps1" -FlagList "$(MesaFlags)"</MesaBuild>
-    <!-- Second argument of build.cmd -->
-    <MesaBuild Condition="'$(MesaSource)'!=''">$(MesaBuild) -Mesa "$(MesaSource)"</MesaBuild>
+    <MesaFlagsX86>-march=pentium-m,-mtune=generic,-mfpmath=sse,-mstackrealign</MesaFlagsX86>
+    <MesaFlagsX64>-march=x86-64,-msse3,-mtune=generic</MesaFlagsX64>
+    <MesaBuildX86>powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)build-icd.ps1" -Arch x86 -FlagList "$(MesaFlagsX86)"</MesaBuildX86>
+    <MesaBuildX64>powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)build-icd.ps1" -Arch x64 -FlagList "$(MesaFlagsX64)"</MesaBuildX64>
+    <!-- Second/third argument of build.cmd -->
+    <MesaBuildX86 Condition="'$(MesaSource)'!=''">$(MesaBuildX86) -Mesa "$(MesaSource)"</MesaBuildX86>
+    <MesaBuildX64 Condition="'$(MesaSource)'!=''">$(MesaBuildX64) -Mesa "$(MesaSource)"</MesaBuildX64>
     <!-- PowerShell of Windows 7 waits for the end of an open input -->
     <NoInput>&lt;nul</NoInput>
-    <NMakeBuildCommandLine>$(MesaBuild) $(NoInput)</NMakeBuildCommandLine>
-    <NMakeReBuildCommandLine>$(MesaBuild) -Rebuild $(NoInput)</NMakeReBuildCommandLine>
-    <NMakeCleanCommandLine>$(MesaBuild) -Clean $(NoInput)</NMakeCleanCommandLine>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Platform)'=='Win32'">
+    <NMakeBuildCommandLine>$(MesaBuildX86) $(NoInput)</NMakeBuildCommandLine>
+    <NMakeReBuildCommandLine>$(MesaBuildX86) -Rebuild $(NoInput)</NMakeReBuildCommandLine>
+    <NMakeCleanCommandLine>$(MesaBuildX86) -Clean $(NoInput)</NMakeCleanCommandLine>
     <NMakeOutput>$(ProjectDir)out\igfxumd32.dll</NMakeOutput>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Platform)'=='x64'">
+    <!-- 64-bit Windows packages need both native x64 and WOW64 x86 user-mode drivers. -->
+    <NMakeBuildCommandLine>$(MesaBuildX64) $(NoInput) &amp;&amp; $(MesaBuildX86) $(NoInput)</NMakeBuildCommandLine>
+    <NMakeReBuildCommandLine>$(MesaBuildX64) -Rebuild $(NoInput) &amp;&amp; $(MesaBuildX86) -Rebuild $(NoInput)</NMakeReBuildCommandLine>
+    <NMakeCleanCommandLine>$(MesaBuildX64) -Clean $(NoInput) &amp;&amp; $(MesaBuildX86) -Clean $(NoInput)</NMakeCleanCommandLine>
+    <NMakeOutput>$(ProjectDir)out\igfxumd64.dll</NMakeOutput>
   </PropertyGroup>
   <ItemGroup>
     <None Include="build-icd.ps1" />

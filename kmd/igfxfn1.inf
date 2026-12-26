@@ -23,9 +23,20 @@ DriverVer=12/01/2026, 0.2.0.0
 CatalogFile=igfxkmd.cat
 
 [Manufacturer]
-%ManufacturerName%=IntelGfx,NTx86
+%ManufacturerName%=IntelGfx,NTx86,NTamd64
 
 [IntelGfx.NTx86]
+%Second_915G%  = NoDriver_Inst, PCI\VEN_8086&DEV_2782
+%Second_915GM% = NoDriver_Inst, PCI\VEN_8086&DEV_2792
+%Second_945G%  = NoDriver_Inst, PCI\VEN_8086&DEV_2776
+%Second_945GM% = NoDriver_Inst, PCI\VEN_8086&DEV_27A6
+%Second_G33%   = NoDriver_Inst, PCI\VEN_8086&DEV_29C3
+%Second_Q35%   = NoDriver_Inst, PCI\VEN_8086&DEV_29B3
+%Second_Q33%   = NoDriver_Inst, PCI\VEN_8086&DEV_29D3
+%Second_PNV_D% = NoDriver_Inst, PCI\VEN_8086&DEV_A002
+%Second_PNV_M% = NoDriver_Inst, PCI\VEN_8086&DEV_A012
+
+[IntelGfx.NTamd64]
 %Second_915G%  = NoDriver_Inst, PCI\VEN_8086&DEV_2782
 %Second_915GM% = NoDriver_Inst, PCI\VEN_8086&DEV_2792
 %Second_945G%  = NoDriver_Inst, PCI\VEN_8086&DEV_2776

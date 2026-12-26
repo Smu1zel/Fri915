@@ -12,7 +12,7 @@ static Buffer buffers[65536];
 static CRITICAL_SECTION guard;
 static unsigned streams, refused, live, presents;
 
-static unsigned Alloc(void*, unsigned bytes, unsigned stride)
+static i915_handle Alloc(void*, unsigned bytes, unsigned stride)
 {
     unsigned h = 0;
     EnterCriticalSection(&guard);
@@ -27,7 +27,7 @@ static unsigned Alloc(void*, unsigned bytes, unsigned stride)
     return h;
 }
 
-static void Release(void*, unsigned h)
+static void Release(void*, i915_handle h)
 {
     EnterCriticalSection(&guard);
     free(buffers[h].Data);
@@ -36,14 +36,14 @@ static void Release(void*, unsigned h)
     LeaveCriticalSection(&guard);
 }
 
-static void* Lock(void*, unsigned h, int) { return buffers[h].Data; }
-static int Unlock(void*, unsigned) { return 1; }
-static int Idle(void*, unsigned) { return 1; }
+static void* Lock(void*, i915_handle h, int) { return buffers[h].Data; }
+static int Unlock(void*, i915_handle) { return 1; }
+static int Idle(void*, i915_handle) { return 1; }
 static int Wait(void*) { return 1; }
-static int Present(void*, unsigned, void*, unsigned, unsigned) { ++presents; return 1; }
+static int Present(void*, i915_handle, void*, unsigned, unsigned) { ++presents; return 1; }
 
 static int Submit(void*, const uint32_t* words, unsigned count, const i915_reloc* relocs, unsigned nr,
-                  const unsigned* handles, const uint8_t* written, unsigned nh)
+                  const i915_handle* handles, const uint8_t* written, unsigned nh)
 {
     GEN3_EXEC_BUFFER list[IGFX_EXEC_MAX_BUFFERS] = {};
     if (nh > IGFX_EXEC_MAX_BUFFERS) return 0;

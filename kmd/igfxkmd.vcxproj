@@ -157,6 +157,9 @@
     <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\igfxumd32.dll" />
     <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\igfxicd32.dll" />
     <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\fri915-kmt.dll" />
+    <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\igfxumd64.dll" Condition="'$(Platform)'=='x64'" />
+    <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\igfxicd64.dll" Condition="'$(Platform)'=='x64'" />
+    <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\fri915-kmt64.dll" Condition="'$(Platform)'=='x64'" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

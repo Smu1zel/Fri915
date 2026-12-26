@@ -5,7 +5,8 @@
 # MSYS2 dropped its 32-bit compiler, but its server still has the old packages. These fit
 # together and are checked against their SHA-256.
 param(
-    [string]$Msys = 'C:\msys64'
+    [string]$Msys = 'C:\msys64',
+    [ValidateSet('x86', 'x64')][string]$Arch = 'x86'
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path # Windows 7 has no $PSScriptRoot in scripts
@@ -71,7 +72,7 @@ function Get-Package([string]$url, [string]$sum) {
 $path = $env:Path
 try {
     $env:Path = "$tools;$env:SystemRoot\System32"
-    if (!(Test-Path "$root\compiler.ok")) {
+    if ($Arch -eq 'x86' -and !(Test-Path "$root\compiler.ok")) {
         Write-Host 'Getting the 32-bit compiler'
         foreach ($p in $compiler) {
             $file = Get-Package ($mingw -f $p[0]) $p[1]
