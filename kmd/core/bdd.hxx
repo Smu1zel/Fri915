@@ -459,7 +459,7 @@ private:
     VOID StartMonitorThread(VOID);
     VOID StopMonitorThread(VOID);
     VOID MonitorThread(VOID);
-    BOOLEAN FindMonitor(VOID);
+    BOOLEAN FindMonitor(_Out_ BOOLEAN* New);
     VOID ReplugMonitor(VOID);
 
 

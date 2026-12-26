@@ -28,6 +28,8 @@ Environment:
 
 #define MONITOR_POLL_SECONDS 10
 #define MONITOR_SETTLE_MS    500 // The plug has several contacts
+#define MONITOR_RETRIES      10  // Some report themselves before their EDID can be read
+#define MONITOR_RETRY_MS     2000
 
 static VOID MonitorSleep(_In_ ULONG Milliseconds)
 {
@@ -81,14 +83,14 @@ VOID BASIC_DISPLAY_DRIVER::MonitorThread(VOID)
 {
     PAGED_CODE();
 
-    ULONG Seen = 0;
+    ULONG Seen = 0, Retries = 0;
     BOOLEAN Poll = FALSE;
     for (;;)
     {
         LARGE_INTEGER Interval;
-        Interval.QuadPart = -10000000LL * MONITOR_POLL_SECONDS;
+        Interval.QuadPart = Retries ? -10000LL * MONITOR_RETRY_MS : -10000000LL * MONITOR_POLL_SECONDS;
         const BOOLEAN Told = KeWaitForSingleObject(&m_MonitorEvent, Executive, KernelMode, FALSE,
-                                                   Poll ? &Interval : NULL) == STATUS_SUCCESS;
+                                                   Poll || Retries ? &Interval : NULL) == STATUS_SUCCESS;
         if (m_MonitorStop) return;
         if (Told)
         {
@@ -102,8 +104,17 @@ VOID BASIC_DISPLAY_DRIVER::MonitorThread(VOID)
         if (m_HwDevice.Powered)
         {
             if (Told) Poll = !IntelHwWatchMonitors(&m_HwDevice);
-            const ULONG Now = Poll ? IntelHwSeenMonitors(&m_HwDevice) : 0;
-            if (Told || (Now & ~Seen)) New = FindMonitor();
+            const ULONG Now = Poll || Retries ? IntelHwSeenMonitors(&m_HwDevice) : 0;
+            if (Told || (Now & ~Seen)) Retries = FindMonitor(&New) ? 0 : MONITOR_RETRIES;
+            else if (Retries)
+            {
+                --Retries;
+                if (Now && FindMonitor(&New))
+                {
+                    IGFX_LOG_INFO("Monitor read later, %lu tries left", Retries);
+                    Retries = 0;
+                }
+            }
             Seen = Now;
         }
         UnlockDisplay();
@@ -111,18 +122,20 @@ VOID BASIC_DISPLAY_DRIVER::MonitorThread(VOID)
     }
 }
 
-// TRUE: the EDID and the mode list are new. With the display locked.
-BOOLEAN BASIC_DISPLAY_DRIVER::FindMonitor(VOID)
+// TRUE: a monitor has answered. New: the EDID and the mode list have changed. With the display locked.
+BOOLEAN BASIC_DISPLAY_DRIVER::FindMonitor(_Out_ BOOLEAN* New)
 {
     PAGED_CODE();
 
+    *New = FALSE;
     UCHAR Edid[EDID_V1_BLOCK_SIZE];
     if (!IntelHwFindMonitor(&m_HwDevice, Edid) || !IsEdidHeaderValid(Edid) || !IsEdidChecksumValid(Edid)) return FALSE;
-    if (m_Flags.EDID_Retrieved && RtlCompareMemory(Edid, m_EDIDs[0], sizeof(Edid)) == sizeof(Edid)) return FALSE;
+    if (m_Flags.EDID_Retrieved && RtlCompareMemory(Edid, m_EDIDs[0], sizeof(Edid)) == sizeof(Edid)) return TRUE;
     RtlCopyMemory(m_EDIDs[0], Edid, sizeof(Edid));
     m_Flags.EDID_Attempted = m_Flags.EDID_Retrieved = TRUE;
     m_Flags.EDID_ValidHeader = m_Flags.EDID_ValidChecksum = TRUE;
     IntelHwSetupModes(&m_HwDevice, m_EDIDs[0]);
+    *New = TRUE;
     return TRUE;
 }
 

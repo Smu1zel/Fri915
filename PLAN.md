@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.37) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.38) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -383,7 +383,8 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Windows always sees a connected monitor, because a screen without an EDID cannot be told from none. Only a different EDID counts as a new monitor. Laptops with a panel stay with what they started with.
     - Tested on the Q35 (Windows 7) with a test build that pretended a changed EDID, once with other modes, with the interrupt set up and with the polling. The driver also looks after sleep.
     - [x] The DVI cable of the Q35 was pulled and plugged in again (Windows 10, 2026-12-26). The picture came back at 1280x720 and Windows was not told of a new monitor, as intended for the same EDID. The PC had slept that night, so the cable may have moved during the sleep. No kernel log was running.
-    - [ ] Not seen yet with a real cable: the interrupt in the kernel log, and a different monitor. The change between VGA and DVI has not run.
+    - [x] Pulled and plugged in again twice more with the kernel log (Windows 7, 2026-12-26): the interrupt comes for both, and the EDID is read again. The first time the encoder already reported the monitor while its EDID could not be read, and the driver gave up. Since 8.14.1.38 it asks again every 2 seconds, up to 10 times. A test build whose first three reads failed then found the monitor and reported it as new.
+    - [ ] Not tested: a different monitor on a real cable, and the change between VGA and DVI.
   - [x] The refresh interrupt stops on a still screen (8.14.1.37, `VSyncPowerSaveAware`). An idle desktop on the Q35 has 60 interrupts per second less.
   - [ ] A second monitor (clone and extended). The driver keeps one mode, one flip queue, one pointer and one palette, so all of these have to exist per pipe. Needs a PC with two monitors for testing.
   - [ ] TV output of the 915GM and 945GM. No such PC for testing.
@@ -440,5 +441,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is running 8.14.1.37 on other chips (5.1), pulling the monitor cable (4.8), then more games and programs (4.5).
+- **Next action** is running 8.14.1.38 on other chips (5.1), a different monitor on the cable (4.8), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.
