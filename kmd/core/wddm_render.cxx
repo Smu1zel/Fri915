@@ -22,6 +22,7 @@ Environment:
 #include "igfx_shared.h"
 #include "intel_render.hxx"
 #include "gen3_exec.hxx"
+#include "gen3_video.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_gdi.hxx"
 
@@ -671,37 +672,47 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
         return STATUS_INVALID_PARAMETER;
     }
     const bool isPicture = head.Version == IGFX_EXEC_PICTURE_VERSION && IntelHasUnfencedTiles(&m_HwDevice);
-    if (head.Magic != IGFX_RENDER_MAGIC || (head.Version != IGFX_EXEC_VERSION && !isPicture) ||
+    const bool isVideo = head.Version == IGFX_EXEC_VIDEO_VERSION && IntelHasVideo(&m_HwDevice);
+    if (head.Magic != IGFX_RENDER_MAGIC || (head.Version != IGFX_EXEC_VERSION && !isPicture && !isVideo) ||
         !head.WordCount || head.WordCount > IGFX_EXEC_MAX_WORDS || head.RelocCount > IGFX_EXEC_MAX_RELOCS ||
-        !p->AllocationListSize || p->AllocationListSize > IGFX_EXEC_MAX_BUFFERS)
+        !p->AllocationListSize || p->AllocationListSize > IGFX_EXEC_MAX_BUFFERS || (isVideo && head.RelocCount))
         return STATUS_INVALID_PARAMETER;
     const ULONG wordBytes = head.WordCount * sizeof(UINT32);
-    const ULONG relocBytes = head.RelocCount * sizeof(IGFX_EXEC_RELOC);
-    const ULONG pictureBytes = isPicture ? sizeof(IGFX_EXEC_PICTURE) : 0;
-    if (p->CommandLength != sizeof(head) + wordBytes + relocBytes + pictureBytes) return STATUS_INVALID_PARAMETER;
+    const ULONG recordBytes = isPicture ? sizeof(IGFX_EXEC_PICTURE) : isVideo ? sizeof(IGFX_EXEC_VIDEO) : 0;
+    if (p->CommandLength != sizeof(head) + wordBytes + head.RelocCount * sizeof(IGFX_EXEC_RELOC) + recordBytes)
+        return STATUS_INVALID_PARAMETER;
+    const ULONG relocCount = isVideo ? GEN3_VIDEO_RELOCS : head.RelocCount;
+    const ULONG relocBytes = relocCount * sizeof(IGFX_EXEC_RELOC);
 
     // The stream plus MI_BATCH_BUFFER_END, padded to a QWORD.
-    const ULONG batchBytes = (wordBytes + sizeof(UINT32) + 7) & ~7u;
+    const ULONG batchBytes = isVideo ? Gen3VideoWords(head.WordCount) * sizeof(UINT32) :
+                                       (wordBytes + sizeof(UINT32) + 7) & ~7u;
     if (!p->pDmaBuffer || p->DmaSize < batchBytes || !p->pDmaBufferPrivateData ||
         p->DmaBufferPrivateDataSize < sizeof(INTEL_BLT) || !p->pPatchLocationListOut ||
-        p->PatchLocationListOutSize < head.RelocCount)
+        p->PatchLocationListOutSize < relocCount)
         return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
 
     const ULONG bufferBytes = p->AllocationListSize * sizeof(GEN3_EXEC_BUFFER);
     UCHAR* copy = (UCHAR*)ExAllocatePoolWithTag(PagedPool, batchBytes + relocBytes + bufferBytes, 'xEgI');
     if (!copy) return STATUS_NO_MEMORY;
     UINT32* words = (UINT32*)copy;
+    UINT32* commands = isVideo ? words + GEN3_VIDEO_PROLOGUE : words;
     IGFX_EXEC_RELOC* relocs = (IGFX_EXEC_RELOC*)(copy + batchBytes);
     GEN3_EXEC_BUFFER* buffers = (GEN3_EXEC_BUFFER*)(copy + batchBytes + relocBytes);
     IGFX_EXEC_PICTURE pictureCopy = {};
+    IGFX_EXEC_VIDEO video = {};
     INTEL_BLT_PICTURE picture = {};
     NTSTATUS status = STATUS_SUCCESS;
     __try
     {
         const UCHAR* source = (const UCHAR*)p->pCommand + sizeof(head);
-        RtlCopyMemory(words, source, wordBytes);
-        RtlCopyMemory(relocs, source + wordBytes, relocBytes);
-        RtlCopyMemory(&pictureCopy, source + wordBytes + relocBytes, pictureBytes);
+        RtlCopyMemory(commands, source, wordBytes);
+        if (isVideo) RtlCopyMemory(&video, source + wordBytes, recordBytes);
+        else
+        {
+            RtlCopyMemory(relocs, source + wordBytes, relocBytes);
+            RtlCopyMemory(&pictureCopy, source + wordBytes + relocBytes, recordBytes);
+        }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -718,16 +729,19 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
         UINT32 bad = 0;
         GEN3_EXEC_VALIDATOR validator;
         validator.Tiles = IntelHasUnfencedTiles(&m_HwDevice);
-        if (!validator.Run(words, head.WordCount, relocs, head.RelocCount, buffers, p->AllocationListSize, &bad))
+        if (isVideo ? !Gen3VideoValid(video, buffers, p->AllocationListSize) ||
+                      !Gen3VideoCommands(video, buffers[video.Residual].Size, commands, head.WordCount, &bad) :
+                      !validator.Run(words, head.WordCount, relocs, head.RelocCount, buffers, p->AllocationListSize, &bad))
         {
             static LONG samples = 0;
             if (InterlockedIncrement(&samples) <= 32)
                 IGFX_LOG_ERR("Rejected stream of %u words at word %u: %08X %08X %08X", head.WordCount, bad,
-                             words[bad], bad + 1 < head.WordCount ? words[bad + 1] : 0,
-                             bad + 2 < head.WordCount ? words[bad + 2] : 0);
+                             commands[bad], bad + 1 < head.WordCount ? commands[bad + 1] : 0,
+                             bad + 2 < head.WordCount ? commands[bad + 2] : 0);
             status = STATUS_INVALID_PARAMETER;
         }
         else if (isPicture && !DescribePicture(pictureCopy, p, picture)) status = STATUS_INVALID_PARAMETER;
+        else if (isVideo) Gen3BuildVideo(video, head.WordCount, words, relocs);
     }
     if (NT_SUCCESS(status))
     {
@@ -735,14 +749,15 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
         RtlZeroMemory(b, FIELD_OFFSET(INTEL_BLT, Rects)); // The rectangles are not used
         b->Magic = INTEL_BLT_MAGIC;
         b->RenderOp = INTEL_RENDER_EXEC;
-        b->Count = head.RelocCount;
+        b->Count = relocCount;
         b->ExecBytes = batchBytes;
+        b->VideoState = isVideo ? Gen3VideoStateWord(head.WordCount) * sizeof(UINT32) : 0;
 
         D3DDDI_PATCHLOCATIONLIST* patch = p->pPatchLocationListOut;
-        RtlZeroMemory(patch, head.RelocCount * sizeof(*patch));
+        RtlZeroMemory(patch, relocCount * sizeof(*patch));
         // VidSch skips Patch when every address given here is still current.
         b->ExecReady = 1;
-        for (UINT i = 0; i < head.RelocCount; ++i)
+        for (UINT i = 0; i < relocCount; ++i)
         {
             const IGFX_EXEC_RELOC& reloc = relocs[i];
             patch[i].AllocationIndex = reloc.Buffer;
@@ -758,16 +773,19 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
         }
         b->Picture = picture;
         if (b->ExecReady) PlacePicture(b->Picture, p->pAllocationList, p->AllocationListSize); // Else Patch does it
-        words[head.WordCount] = GEN3_MI_BATCH_BUFFER_END;
-        if (batchBytes > wordBytes + sizeof(UINT32)) words[head.WordCount + 1] = GEN3_MI_NOOP;
+        if (!isVideo)
+        {
+            words[head.WordCount] = GEN3_MI_BATCH_BUFFER_END;
+            if (batchBytes > wordBytes + sizeof(UINT32)) words[head.WordCount + 1] = GEN3_MI_NOOP;
+        }
         RtlCopyMemory(p->pDmaBuffer, words, batchBytes);
 
-        p->pPatchLocationListOut = patch + head.RelocCount;
+        p->pPatchLocationListOut = patch + relocCount;
         p->pDmaBuffer = (UCHAR*)p->pDmaBuffer + batchBytes;
         p->pDmaBufferPrivateData = b + 1;
         static LONG samples = 0;
         if (InterlockedIncrement(&samples) <= 8)
-            IGFX_LOG_INFO("Render v4 words=%u relocs=%u buffers=%u", head.WordCount, head.RelocCount,
+            IGFX_LOG_INFO("Render v%u words=%u relocs=%u buffers=%u", head.Version, head.WordCount, relocCount,
                           p->AllocationListSize);
     }
     ExFreePoolWithTag(copy, 'xEgI');
@@ -791,7 +809,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
         {
             return STATUS_INVALID_PARAMETER;
         }
-        if (version == IGFX_EXEC_VERSION || version == IGFX_EXEC_PICTURE_VERSION) return RenderExec(p);
+        if (version == IGFX_EXEC_VERSION || version == IGFX_EXEC_PICTURE_VERSION || version == IGFX_EXEC_VIDEO_VERSION)
+            return RenderExec(p);
     }
     if (!hContext || !p || !p->pCommand ||
         (p->CommandLength != sizeof(IGFX_RENDER_COMMAND) && p->CommandLength != IGFX_BATCH_V2_BYTES &&

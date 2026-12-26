@@ -96,7 +96,7 @@
     <Inf>
       <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in igfxkmd.rc. -->
       <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
-      <TimeStamp>8.14.1.29</TimeStamp>
+      <TimeStamp>8.14.1.30</TimeStamp>
     </Inf>
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
@@ -129,6 +129,7 @@
     <ClInclude Include="hw\intel_render.hxx" />
     <ClInclude Include="hw\gen3_blt.hxx" />
     <ClInclude Include="hw\gen3_exec.hxx" />
+    <ClInclude Include="hw\gen3_video.hxx" />
     <ClInclude Include="hw\gen3_gdi.hxx" />
     <ClInclude Include="hw\gen3_smoke.hxx" />
     <ClInclude Include="hw\intel_regs_common.hxx" />

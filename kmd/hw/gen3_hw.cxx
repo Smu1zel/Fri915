@@ -30,6 +30,7 @@ Environment:
 #include "gen3_power.hxx"
 #include "intel_render.hxx"
 #include "gen3_smoke.hxx"
+#include "gen3_video.hxx"
 #if DBG
 #define GEN3_BACKING_SIZE (GEN3_RING_SIZE + PAGE_SIZE + sizeof(IGFX_SMOKE::Pixels))
 #else
@@ -1434,7 +1435,7 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
         if (count & 1) draw[count++] = GEN3_MI_NOOP;
     }
     // For a scheduled draw reserve the exact stream, MI_FLUSH pair and six fence words.
-    const ULONG bytes = smokeBatch ? 32u : exec ? 48u : count ? count * 4u + 32u : Gen3SubmissionBytes(skip ? NULL : Blt);
+    const ULONG bytes = smokeBatch ? 32u : exec ? 48u + (Blt->VideoState ? 4u * (GEN3_VIDEO_LOAD + GEN3_VIDEO_UNLOAD) : 0) : count ? count * 4u + 32u : Gen3SubmissionBytes(skip ? NULL : Blt);
     const ULONG pad = Gen3WrapBytes(Dev->RingTail, bytes);
     ULONG head = 0;
     for (ULONG spin = 0; ; ++spin)
@@ -1487,6 +1488,13 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
             // Drop stale texture data, then run the stream without privileges.
             Gen3RingEmit(Dev, GEN3_MI_FLUSH | 1u);
             Gen3RingEmit(Dev, GEN3_MI_NOOP);
+            if (Blt->VideoState)
+            {
+                UINT32 packet[GEN3_VIDEO_LOAD];
+                const ULONG n = Gen3VideoLoad(Blt->ExecAddress + Blt->VideoState, packet);
+                for (ULONG i = 0; i < n; ++i)
+                    Gen3RingEmit(Dev, packet[i]);
+            }
             Gen3RingEmit(Dev, GEN3_MI_BATCH_BUFFER_START);
             Gen3RingEmit(Dev, Blt->ExecAddress | GEN3_BATCH_NON_SECURE);
         }
@@ -1516,6 +1524,13 @@ static NTSTATUS Gen3SubmitPacket(INTEL_HW_DEVICE* Dev, ULONG FenceId, const INTE
         {
             Gen3RingEmit(Dev, GEN3_MI_FLUSH);
             Gen3RingEmit(Dev, GEN3_MI_NOOP);
+        }
+        if (exec && Blt->VideoState)
+        {
+            UINT32 packet[GEN3_VIDEO_UNLOAD];
+            const ULONG n = Gen3VideoUnload(packet);
+            for (ULONG i = 0; i < n; ++i)
+                Gen3RingEmit(Dev, packet[i]);
         }
 
         // Emit QWORD-aligned fence write to HWS_PGA + MI_USER_INTERRUPT

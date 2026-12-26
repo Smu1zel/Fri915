@@ -43,6 +43,7 @@ struct INTEL_BLT
     // INTEL_RENDER_EXEC: the validated stream lives in the DMA buffer. Count holds
     // its relocations. Patch sets ExecReady once every address is resolved.
     ULONG ExecBytes, ExecReady, ExecAddress;
+    ULONG VideoState; // Byte offset in the stream of the state for motion compensation, or zero
     // Render and Patch also list the surfaces that the stream writes. A count past the limit means any.
     ULONG WriteCount, Writes[INTEL_BLT_MAX_WRITES];
     INTEL_BLT_PICTURE Picture;

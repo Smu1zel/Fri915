@@ -255,6 +255,13 @@ static __inline bool IntelHasUnfencedTiles(_In_ const INTEL_HW_DEVICE* Dev)
     return Dev->ChipInfo != NULL && Dev->ChipInfo->NeedsGfxHws;
 }
 
+// Motion compensation loads its state from graphics addresses. The 915 only takes physical
+// ones there, and the stream has none.
+static __inline bool IntelHasVideo(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3 && Dev->ChipInfo->HasDpllMultiplier;
+}
+
 NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
                            _In_    const DXGKRNL_INTERFACE* DxgkInterface,
                            _In_    const DXGK_DEVICE_INFO*  DeviceInfo);

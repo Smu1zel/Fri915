@@ -98,6 +98,35 @@ typedef struct _IGFX_EXEC_PICTURE
     UINT32 Pitch, Tiled;      // Of the original. Tiled is 1 for X tiles.
 } IGFX_EXEC_PICTURE;
 
+// V6 decodes MPEG-2 macroblocks into three 8-bit planes, with the residuals already
+// transformed. The stream holds only GEN3_MPEG_* commands and no relocations. This record
+// follows it and the kernel builds all other state from it. Needs IGFX_FEATURE_VIDEO.
+#define IGFX_EXEC_VIDEO_VERSION 6u
+#define GEN3_MPEG_SET_ORIGIN 0x7E800000u // Column << 8 | row of the next macroblock
+#define GEN3_MPEG_INTRA 0x7E080000u      // With all six blocks
+#define GEN3_MPEG_FIELD_DCT 0x20u
+#define GEN3_MPEG_MACROBLOCK 0x7E880000u // Plus the number of vectors: 0, 2 or 4
+typedef struct _IGFX_EXEC_PLANES
+{
+    UINT32 Buffer, Offset[3]; // In the allocation list, and of Y, Cb and Cr
+} IGFX_EXEC_PLANES;
+
+typedef struct _IGFX_EXEC_VIDEO
+{
+    UINT32 Width, Height; // Of the frame in macroblocks, also for a field
+    UINT32 Pitch;         // Of all planes
+    UINT32 Flags;         // IGFX_VIDEO_*
+    IGFX_EXEC_PLANES Target, Forward, Backward; // Name the target again for a missing reference
+    UINT32 Residual, ResidualOffset; // Coded blocks one after another
+} IGFX_EXEC_VIDEO;
+#define IGFX_VIDEO_TOP 1u        // Decode one field
+#define IGFX_VIDEO_BOTTOM 2u
+#define IGFX_VIDEO_FRAME 3u
+#define IGFX_VIDEO_TYPE_SHIFT 2u // 1 for I pictures, 2 for P and 3 for B
+#define IGFX_VIDEO_TOP_FIRST 16u
+#define IGFX_VIDEO_INTRA8 32u    // Residuals are 8 bits instead of 16
+#define IGFX_VIDEO_FLAGS 63u
+
 typedef struct _IGFX_SMOKE
 {
     UINT32 Magic;
@@ -127,6 +156,7 @@ typedef struct _IGFX_ADAPTER_STATS
 // Command streams may name tiled render targets, depth buffers and textures
 #define IGFX_FEATURE_TILES 1u
 #define IGFX_FEATURE_PICTURES 2u // Knows IGFX_EXEC_PICTURE
+#define IGFX_FEATURE_VIDEO 4u // Knows IGFX_EXEC_VIDEO
 
 typedef struct _IGFX_ALLOCATION_PRIVDATA
 {

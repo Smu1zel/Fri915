@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.29) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.30) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -163,7 +163,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 - [x] **3.7 Mesa 26.3 and vertex textures** (branch `26.3` of mesa-fri915, from Mesa 26.3.3). It is the default since 8.14.1.29, by decision of 2026-12-25. GitHub still offers 25.1 first, so clone with `git clone -b 26.3` or run `git checkout 26.3`; the build warns if the folder is on 25.1. Branch 25.1 stays as it was in 8.14.1.28. To build it, put it in a folder of its own (`git worktree add ..\mesa-fri915-25 25.1`) and run `build.cmd Release ..\mesa-fri915-25`.
   - [x] Speed on the Q35, Mesa 26.3 and 25.1 in turns: Half-Life 2 at the sky 225 to 227 and 227 to 228 frames per second, driving at the canals 62.0 / 62.7 and 62.3 / 62.9, 3DMark 2001 SE 7179 and 7222, Minecraft 1.2.5 at the sky about 78 and 80. Drawing takes up to 10 % more processor time at the sky.
   - [x] All tests in `tests/` pass on the Q35 with both packages, and so does `umd-check` on the build PC.
-  - The branch does not carry Mesa's `AGENTS.md` and the two links to it (removed 2026-12-25). When merging a newer Mesa, leave them out again. The first code on this branch has no comments, so the design is explained here.
+  - The branch does not carry Mesa's `AGENTS.md` and what refers to it, also `GEMINI.md` (removed 2026-12-25). When merging a newer Mesa, leave them out again. The first code on this branch has no comments, so the design is explained here.
   - Mesa removed Nine in 25.2. The branch carries our copy, adapted to the new interfaces. It also brings back the TGSI opcodes LIT, EXP, LOG and DST, which Nine needs.
   - [x] Mesa 26.3.3 has a bug in `nir_opt_group_loads.c`: it returns the texture number as a pointer, so texture 0 looks like no texture and its reads are never grouped. Shaders with 8 to 12 reads did not fit into the 4 phases of the hardware, which broke Aero's glass. Fixed on the branch.
   - [x] **A picture without red proves nothing for OpenGL.** Mesa does not draw red there if a pixel shader does not fit. It rejects the shader when the program is linked and leaves the rest to the game, on both branches. The objects are then missing or wrong. Direct3D still draws red, because Nine does not ask for the error.
@@ -319,6 +319,20 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [ ] More games and programs.
   - [ ] Enable hardware-accelerated Windows 8.1 DWM (`d3d10level9` FL 9_1) and Direct2D/DirectWrite.
 
+- [x] **4.6 MPEG-2 decoding and video processors** (8.14.1.30, DXVA 2). Verified on the Q35 on 2026-12-25.
+  - What Intel's driver 8.15.10.1867 offers on the Q35, asked with `video-check list`: one decoder, `ModeMPEG2_MoComp`, which writes IMC3 surfaces. It also lists `{a74ccae2-f466-45ae-86f5-ab8be8af8483}`, a private channel of that driver and not a decoder. Decoders for IDCT, bitstreams, WMV9, VC-1 and H.264 are only there for other chips. So motion compensation is all that was missing.
+  - The program reads the bitstream and transforms the coefficients, the chip does the prediction and adds the residuals. This is the MPEG-2 unit of the 3D engine (`3DMPEG` commands). Its state is derived from the MIT XvMC code for these chips (`kmd/hw/gen3_video.hxx`).
+  - ABI v6: `igfxumd32.dll` sends only macroblock commands and an `IGFX_EXEC_VIDEO` record that names the surfaces. The kernel driver checks each command against the size of the picture and the residuals, and adds all other state itself. `IGFX_FEATURE_VIDEO` says that it can. The 915 does not get it, because its unit differs and nobody could test it.
+  - [x] Exact: 25 kinds of pictures (I, P and B, frames and fields, all vector types, dual prime, skipped macroblocks) in four sizes up to 1920x1088 match a decoder on the CPU in every sample, with `video-check decode` through DXVA 2 and with `mpeg-hw` below Direct3D.
+  - [x] A bidirectional picture of 1920x1088 takes 5.8 ms, one of 720x576 1.6 ms.
+  - [x] Windows' own MPEG-2 decoder uses it. Its 1080i test clip needs 24% of one core of the Q9650 at 60 pictures per second, against 36% if the decoder is hidden, and the 480p clip 5.6% against 8.1%.
+  - [x] Windows Media Player could not play MPEG-2 files at all before (8.14.1.29), because the driver had no YUV surfaces and the renderer found no common format.
+  - Surfaces: NV12, YV12, IMC3, YUY2, UYVY, AYUV and AI44, each a linear buffer with all planes (`video.c`). `StretchRect` converts them to RGB. Textures exist in YUY2 and UYVY, whose colors the chip converts while it samples.
+  - Video processors: progressive and bob, with scaling, color conversion (BT.601, BT.709, SMPTE 240M), brightness, contrast, hue, saturation, and up to one subtitle surface in AYUV, AI44 or A8R8G8B8. `video-check process` finds all colors within 1 of 255 (YUY2 and UYVY textures within 2). They are pixel shaders in a context of their own, so the state of the program stays as it is.
+  - Direct3D keeps the buffers for macroblocks and residuals in its own memory and only announces locks. The driver copies the residuals into a buffer for the chip when it decodes.
+  - [ ] Intel's driver also has an adaptive deinterlacer of its own and processors that write YUY2. Ours has neither.
+  - [ ] Not tested on a 945, G33 or Pineview, and not with sleep during a film.
+
 ### Milestone 5: Broadening Hardware & Polish
 - [ ] **5.1 All Gen 3 chips and laptop panels** (8.14.1.22): written after Linux 2.6.39 and checked on the build PC. Only the G31 has run it so far.
   - [x] G31 (29C2) with a Core 2 Duo, 1680x1050: the desktop, Aero, games and waking up work. `d3d9-check`, `d3d9ex-check ex`, `d3d7-check`, `draw-check`, `fog-check`, `ps-check`, `texture-check pixels`, `gdi-check`, `aero-check`, `mode16-check`, `gl-check` and `gl-window-check` passed on 2026-12-25 with the Mesa of 8.14.1.24.
@@ -352,5 +366,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is running 8.14.1.29 on other chips (5.1), then more games and programs (4.5).
+- **Next action** is running 8.14.1.30 on other chips (5.1), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.

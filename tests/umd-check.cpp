@@ -18,7 +18,7 @@
 #include <d3d9caps.h>
 #include <d3dkmthk.h>
 #include <d3dumddi.h>
-#include "../kmd/hw/gen3_exec.hxx"
+#include "../kmd/hw/gen3_video.hxx"
 
 #ifndef MAKEFOURCC
 #define MAKEFOURCC(a, b, c, d) ((DWORD)(a) | ((DWORD)(b) << 8) | ((DWORD)(c) << 16) | ((DWORD)(d) << 24))
@@ -57,6 +57,7 @@ struct Allocation { std::vector<BYTE> Data; HANDLE Resource; bool Locked; bool O
 static std::vector<Allocation*> table(1);
 static unsigned live, streams, refused, presents, denied;
 static D3DKMT_HANDLE presented;
+static unsigned videos;           // Streams for the MPEG-2 decoder
 static unsigned pictures;         // Streams that say they only copy a finished picture
 static D3DKMT_HANDLE picture_to;  // The surface of the last one
 static BYTE commands[256 * 1024];
@@ -137,9 +138,10 @@ static HRESULT APIENTRY cbRender(HANDLE, D3DDDICB_RENDER* a)
     GEN3_EXEC_BUFFER buffers[IGFX_EXEC_MAX_BUFFERS + 1] = {};
     ++streams;
     const bool picture = h->Version == IGFX_EXEC_PICTURE_VERSION && tiles;
-    bool ok = h->Magic == IGFX_RENDER_MAGIC && (h->Version == IGFX_EXEC_VERSION || picture) &&
+    const bool video = h->Version == IGFX_EXEC_VIDEO_VERSION && tiles;
+    bool ok = h->Magic == IGFX_RENDER_MAGIC && (h->Version == IGFX_EXEC_VERSION || picture || video) &&
               a->CommandLength == sizeof(*h) + h->WordCount * 4 + h->RelocCount * sizeof(IGFX_EXEC_RELOC) +
-                                  (picture ? sizeof(IGFX_EXEC_PICTURE) : 0) &&
+                                  (picture ? sizeof(IGFX_EXEC_PICTURE) : video ? sizeof(IGFX_EXEC_VIDEO) : 0) &&
               a->NumAllocations <= IGFX_EXEC_MAX_BUFFERS && a->hContext == (HANDLE)0x77;
     for (UINT i = 0; ok && i < a->NumAllocations; ++i)
     {
@@ -149,7 +151,15 @@ static HRESULT APIENTRY cbRender(HANDLE, D3DDDICB_RENDER* a)
         else buffers[i] = {(UINT32)n->Data.size(), list[i].WriteOperation};
     }
     UINT32 bad = 0;
-    if (ok)
+    if (ok && video)
+    {
+        const IGFX_EXEC_VIDEO* v = (const IGFX_EXEC_VIDEO*)(words + h->WordCount);
+        ++videos;
+        ok = !h->RelocCount && h->WordCount && h->WordCount <= IGFX_EXEC_MAX_WORDS &&
+             Gen3VideoValid(*v, buffers, a->NumAllocations) &&
+             Gen3VideoCommands(*v, buffers[v->Residual].Size, words, h->WordCount, &bad);
+    }
+    else if (ok)
     {
         GEN3_EXEC_VALIDATOR v;
         v.Tiles = tiles;
@@ -190,7 +200,7 @@ static HRESULT APIENTRY cbPresent(HANDLE, const D3DDDICB_PRESENT* p)
 static HRESULT APIENTRY cbSetDisplayMode(HANDLE, const D3DDDICB_SETDISPLAYMODE*) { return S_OK; }
 static HRESULT APIENTRY cbQuery(HANDLE, const D3DDDICB_QUERYADAPTERINFO* q)
 {
-    IGFX_ADAPTER_INFO info = {0x8086, 0x29b2, 2, 3, 247u << 20, IGFX_FEATURE_TILES | IGFX_FEATURE_PICTURES};
+    IGFX_ADAPTER_INFO info = {0x8086, 0x29b2, 2, 3, 247u << 20, IGFX_FEATURE_TILES | IGFX_FEATURE_PICTURES | IGFX_FEATURE_VIDEO};
     memcpy(q->pPrivateDriverData, &info, tiles ? sizeof(info) : IGFX_ADAPTER_INFO_MIN_SIZE);
     return S_OK;
 }
@@ -198,6 +208,7 @@ static HRESULT APIENTRY cbQuery(HANDLE, const D3DDDICB_QUERYADAPTERINFO* q)
 // ---- The runtime side ------------------------------------------------------
 
 static HANDLE adapter, dev;
+static D3DDDI_ADAPTERFUNCS adapter_functions;
 static D3DDDI_DEVICEFUNCS f;
 static UINT_PTR next_resource = 0x1000;
 enum { SIDE = 64 };
@@ -469,6 +480,8 @@ static const DWORD vs_relative_code[] = {
     0x03000001, 0xd00f0000, 0xa0e42001, 0xb0000000,       // mov oD0, c1[a0.x]
     0x0000ffff,
 };
+
+#include "umd-check-video.hxx"
 
 static void scenes()
 {
@@ -1227,6 +1240,7 @@ int main(int argc, char** argv)
     OK(open(&oa));
     if (failures) return 1;
     adapter = oa.hAdapter;
+    adapter_functions = af;
     caps(af);
 
     D3DDDI_DEVICECALLBACKS cb = {};
@@ -1264,6 +1278,7 @@ int main(int argc, char** argv)
         if (FAILED(hr)) return 1;
         dev = cd.hDevice;
         scenes();
+        if (!pixels) video();
         step = "destroy device";
         OK(f.pfnDestroyDevice(dev));
         expect(!live && !contexts, "%u allocations and %d contexts left", live, contexts);
