@@ -323,7 +323,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             DXGK_DRIVERCAPS* pDriverCaps = (DXGK_DRIVERCAPS*)pQueryAdapterInfo->pOutputData;
             RtlZeroMemory(pDriverCaps, sizeof(DXGK_DRIVERCAPS));
 
-            pDriverCaps->HighestAcceptableAddress.QuadPart = 0xFFFFFFFFULL;
+            pDriverCaps->HighestAcceptableAddress.QuadPart = IntelHighestAddress(&m_HwDevice);
             pDriverCaps->MaxAllocationListSlotId = IGFX_EXEC_MAX_RELOCS;
             pDriverCaps->ApertureSegmentCommitLimit = m_HwDevice.VidMmApertureSize;
             // Windows draws larger pointers itself.

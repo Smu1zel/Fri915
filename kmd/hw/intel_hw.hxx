@@ -306,6 +306,13 @@ static __inline bool IntelHasUnfencedTiles(_In_ const INTEL_HW_DEVICE* Dev)
     return Dev->ChipInfo != NULL && Dev->ChipInfo->NeedsGfxHws;
 }
 
+// Highest memory address the page table reaches: 36 bits on the G33 family and Pineview, 32 on
+// the 915 and 945.
+static __inline ULONGLONG IntelHighestAddress(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->ChipInfo != NULL && Dev->ChipInfo->NeedsGfxHws ? 0xFFFFFFFFFull : 0xFFFFFFFFull;
+}
+
 // Motion compensation loads its state from graphics addresses. The 915 only takes physical
 // ones there, and the stream has none.
 static __inline bool IntelHasVideo(_In_ const INTEL_HW_DEVICE* Dev)

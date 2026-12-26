@@ -929,7 +929,11 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
    char name[MAX_PATH] = "";
    HMODULE m = NULL;
    void *at = e->ExceptionRecord->ExceptionAddress;
+#ifdef _WIN64
+   void **frame = (void **)e->ContextRecord->Rbp;
+#else
    void **frame = (void **)e->ContextRecord->Ebp;
+#endif
    printf("CRASH %08lx in \"%s\"\n", e->ExceptionRecord->ExceptionCode, step);
    for (int i = 0; i < 12 && at; i++) {
       m = NULL;

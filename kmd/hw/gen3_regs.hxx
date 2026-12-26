@@ -36,6 +36,15 @@ Environment:
 #define GEN3_GTT_OVERLAY_OFFSET         (GEN3_GTT_VIDMM_BASE - 64u * 1024u) // Settings of the overlay, one page, same parts
 #define GEN3_PIPEDSL_LINE_MASK          0x00000FFFu
 
+// Address of a page in its page table entry. 64-bit Windows also hands out pages above 4 GB:
+// their address bits 35:32 are in bits 7:4, which only the G33 family has.
+constexpr ULONG Gen3PteAddress(ULONGLONG Phys)
+{
+    return (ULONG)(Phys & 0xFFFFF000ull) | (ULONG)(Phys >> 28 & 0xF0);
+}
+static_assert(Gen3PteAddress(0xFFFFF000ull) == 0xFFFFF000u && Gen3PteAddress(0x100000000ull) == 0x10u &&
+              Gen3PteAddress(0xF23456000ull) == 0x234560F0u, "Page table entries");
+
 // Memory that the BIOS keeps for graphics, from the GMCH graphics control register. The page
 // table of the G33 family is not part of it.
 static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)

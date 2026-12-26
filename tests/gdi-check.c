@@ -171,8 +171,44 @@ static void stretches(void)
     compare("stretch 40x30 by 10", 0);
 }
 
+// Software GDI of 64-bit Windows skips pixels with alpha 0, even if they have a color. The formula
+// in the documentation adds the color, and so does 32-bit Windows.
+static BOOL skipsEmptyPixels(void)
+{
+    static const BLENDFUNCTION f = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    DWORD *from, *to;
+    HDC a = bitmap(1, 1, &from), b = bitmap(1, 1, &to);
+    *from = 0x00ff00ff;
+    *to = 0;
+    GdiAlphaBlend(b, 0, 0, 1, 1, a, 0, 0, 1, 1, f);
+    GdiFlush();
+    const BOOL skips = !*to;
+    DeleteDC(a);
+    DeleteDC(b);
+    return skips;
+}
+
+static void addEmptyPixels(int left, int top, int alpha)
+{
+    int x, y, c;
+    GdiFlush();
+    for (y = 0; y < 256; ++y)
+        for (x = 0; x < 256; ++x)
+        {
+            const DWORD s = srcBits[y * 256 + x];
+            DWORD* d = &memBits[(y + top) * W + x + left];
+            if (s >> 24 || !PtVisible(mem, x + left, y + top)) continue;
+            for (c = 0; c < 24; c += 8)
+            {
+                const DWORD sum = (*d >> c & 255) + ((s >> c & 255) * alpha + 127) / 255;
+                *d = (*d & ~(255u << c)) | min(sum, 255) << c;
+            }
+        }
+}
+
 static void blends(void)
 {
+    const BOOL skips = aero && skipsEmptyPixels(); // Without Aero both are software
     static const BYTE alphas[] = {255, 200, 128, 1};
     char name[64];
     unsigned i;
@@ -185,6 +221,7 @@ static void blends(void)
                 reset();
                 clip(n);
                 BOTH(GdiAlphaBlend(dc, 40, 50, 256, 256, src[s], 0, 0, 256, 256, f));
+                if (per && skips) addEmptyPixels(40, 50, alphas[i]);
                 clip(0);
                 sprintf(name, "blend alpha %d%s%s", alphas[i], per ? ", per pixel" : "", n ? ", clipped" : "");
                 compare(name, 2);

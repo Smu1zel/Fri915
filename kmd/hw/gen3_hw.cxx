@@ -1299,12 +1299,21 @@ static NTSTATUS Gen3GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
     Gen3ForgetPictures(Dev, ApertureByteOffset, PageCount << PAGE_SHIFT, FALSE);
     volatile ULONG* Gtt = Gen3Gtt(Dev);
     PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Mdl);
+    const ULONGLONG Limit = IntelHighestAddress(Dev);
+    ULONG Unreachable = 0;
     for (ULONG i = 0; i < PageCount; ++i)
     {
-        ULONG Pte = ((ULONG)(PfnArray[MdlPageOffset + i] << PAGE_SHIFT)) | GEN3_GTT_PTE_VALID |
-                    (Snooped ? GEN3_GTT_PTE_SNOOPED : 0);
+        const ULONGLONG Phys = (ULONGLONG)PfnArray[MdlPageOffset + i] << PAGE_SHIFT;
+        ULONG Pte = Gen3PteAddress(Phys) | GEN3_GTT_PTE_VALID | (Snooped ? GEN3_GTT_PTE_SNOOPED : 0);
+        if (Phys > Limit)
+        {
+            // Out of reach. An empty page is wrong, but memory of someone else would be worse.
+            Pte = Dev->ScratchPagePte;
+            ++Unreachable;
+        }
         WRITE_REGISTER_ULONG(&Gtt[StartPage + i], Pte);
     }
+    if (Unreachable) IGFX_LOG_ERR("Gen3GttMapPages: %lu pages are out of reach", Unreachable);
 
     // Posting read to flush GTT writes
     (VOID)READ_REGISTER_ULONG(&Gtt[StartPage + PageCount - 1]);
