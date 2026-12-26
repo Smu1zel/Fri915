@@ -192,6 +192,9 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  PanelPort;       // LVDS register without the border bit
     ULONG                  Backlight;       // BLC_PWM_CTL while the panel is on
     USHORT                 Gcfgc;           // Clock settings in the configuration space
+    USHORT                 Ggc;             // Says how much memory the BIOS keeps for graphics
+    ULONG                  StolenBase;      // Physical address of that memory
+    ULONG                  StolenSize;      // Zero if unknown
     ULONG                  CoreClockKHz;    // Of the display engine
     // Flip tracking, see gen3_flip.hxx. Work that must wait stays in the ring, with all
     // that follows it, until the interrupt moves the tail.

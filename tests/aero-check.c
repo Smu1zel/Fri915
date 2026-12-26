@@ -145,6 +145,13 @@ static void step_size(HWND w, int i)
     UpdateWindow(w);
 }
 
+static BOOL windows8(void)
+{
+    OSVERSIONINFOW v = {sizeof(v)};
+    LONG (WINAPI *version)(OSVERSIONINFOW *) = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetVersion");
+    return version && !version(&v) && (v.dwMajorVersion > 6 || (v.dwMajorVersion == 6 && v.dwMinorVersion >= 2));
+}
+
 int main(void)
 {
     WNDCLASSA wc = {0};
@@ -212,8 +219,10 @@ int main(void)
         is(480, 200, RGB(255, 255, 255), 0, "sharp white outside the blur");
         left = screen(220, 250); edge = screen(300, 250); right = screen(380, 250);
         printf("glass: %06x %06x %06x\n", SHOW(left), SHOW(edge), SHOW(right));
-        check(GetGValue(left) < GetGValue(edge) && GetGValue(edge) < GetGValue(right),
-              "glass goes from dark to light across the edge");
+        /* Since Windows 8 the glass is clear */
+        if (!windows8())
+            check(GetGValue(left) < GetGValue(edge) && GetGValue(edge) < GetGValue(right),
+                  "glass goes from dark to light across the edge");
         check(GetGValue(right) - GetGValue(left) > 60, "glass shows what is behind it");
         {
             int between = 0;
@@ -223,7 +232,7 @@ int main(void)
                 between += v > GetGValue(left) + 8 && v < GetGValue(right) - 8;
             }
             printf("the edge is spread over %d pixels\n", between);
-            check(between >= 8, "glass is blurred");
+            check(windows8() || between >= 8, "glass is blurred");
         }
     }
     DestroyWindow(b);

@@ -35,6 +35,25 @@ Environment:
 #define GEN3_GTT_CURSOR_OFFSET          (GEN3_GTT_VIDMM_BASE - 128u * 1024u) // G33-class parts
 #define GEN3_PIPEDSL_LINE_MASK          0x00000FFFu
 
+// Memory that the BIOS keeps for graphics, from the GMCH graphics control register. The page
+// table of the G33 family is not part of it.
+static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
+{
+    switch (Ggc >> 4 & (G33 ? 0xF : 0x7))
+    {
+        case 1:  return 1u << 20;
+        case 2:  return 4u << 20;
+        case 3:  return 8u << 20;
+        case 4:  return 16u << 20;
+        case 5:  return 32u << 20;
+        case 6:  return 48u << 20;
+        case 7:  return 64u << 20;
+        case 8:  return 128u << 20;
+        case 9:  return 256u << 20;
+        default: return 0;
+    }
+}
+
 // PRB0 Ringbuffer Control / Head / Tail masks
 #define GEN3_RING_VALID                 (1u << 0)
 #define GEN3_RING_HEAD_ADDR_MASK        0x001FFFFCu

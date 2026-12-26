@@ -189,6 +189,8 @@ static void refuse(const char* what)
 // Present by a GPU copy, as the OpenGL driver does, and read the screen back.
 static int window(void)
 {
+    BOOL composed = FALSE;
+    HRESULT (WINAPI *enabled)(BOOL*);
     D3DKMT_PRESENT p = {0};
     RECT r = {0, 0, SIDE, SIDE};
     POINT at = {0, 0};
@@ -198,6 +200,12 @@ static int window(void)
     // Under Aero only the compositor may present like this. Off until this program ends.
     HRESULT (WINAPI *composition)(UINT) = (HRESULT (WINAPI*)(UINT))GetProcAddress(LoadLibraryA("dwmapi.dll"), "DwmEnableComposition");
     if (composition) composition(0);
+    enabled = (HRESULT (WINAPI*)(BOOL*))GetProcAddress(LoadLibraryA("dwmapi.dll"), "DwmIsCompositionEnabled");
+    if (enabled && SUCCEEDED(enabled(&composed)) && composed)
+    {
+        puts("The compositor stays on since Windows 8, window not tested");
+        return 0;
+    }
     w = CreateWindowExA(WS_EX_TOPMOST, "STATIC", "", WS_POPUP | WS_VISIBLE, 200, 150, SIDE, SIDE,
                              NULL, NULL, NULL, NULL);
     if (!w) { puts("FAIL window"); return 1; }

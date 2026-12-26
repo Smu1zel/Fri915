@@ -1,4 +1,5 @@
-// MS-PL. Prints the driver model Windows gives the display adapter, as dxdiag does.
+// MS-PL. Prints the driver model Windows gives the display adapter, as dxdiag does, and how
+// much memory. Windows 10's Settings app lists no graphics card without dedicated memory.
 // gcc -O2 -Wall -static wddm-check.c -o wddm-check.exe -lgdi32 -luser32
 #include <windows.h>
 #include <stdio.h>
@@ -20,5 +21,12 @@ int main(void)
     status = query(&q);
     printf("%s driver model %u (1000 is WDDM 1.0, 1105 is WDDM 1.1), status %08lx\n",
            !status && version >= 1105 ? "PASS" : "FAIL", version, status);
-    return status || version < 1105;
+    const BOOL ok = !status && version >= 1105;
+
+    ULONGLONG sizes[3] = {0}; // Dedicated to the chip, dedicated system memory, shared
+    q = (QUERY){o.hAdapter, 3, sizes, sizeof(sizes)}; // KMTQAITYPE_GETSEGMENTSIZE
+    status = query(&q);
+    printf("%s dedicated memory %.1f MB, dedicated system memory %.1f MB, shared memory %.1f MB, status %08lx\n",
+           !status && sizes[0] ? "PASS" : "FAIL", sizes[0] / 1048576.0, sizes[1] / 1048576.0, sizes[2] / 1048576.0, status);
+    return !ok || status || !sizes[0];
 }

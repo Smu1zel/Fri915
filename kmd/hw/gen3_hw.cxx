@@ -476,6 +476,11 @@ static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
                   Dev->AperturePhys.QuadPart, Dev->ApertureSize,
                   Dev->GttBase, Dev->GttSize);
 
+    Dev->StolenBase &= 0xFFF00000u;
+    Dev->StolenSize = Dev->StolenBase ? Gen3StolenBytes(Dev->ChipInfo->NeedsGfxHws, Dev->Ggc) : 0;
+    IGFX_LOG_INFO("Gen3Init: GGC=%04X, %lu MB kept by the BIOS at 0x%08X",
+                  Dev->Ggc, Dev->StolenSize >> 20, Dev->StolenBase);
+
     NTSTATUS Status = Gen3InitVidMmGtt(Dev);
     if (!NT_SUCCESS(Status))
     {

@@ -369,22 +369,26 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
                 return STATUS_BUFFER_TOO_SMALL;
             }
 
+            // Segment 1 is where everything lives. Segment 2 is the memory that the BIOS keeps for
+            // graphics. No allocation goes there, but programs learn from it how much there is.
+            // The Settings app of Windows 10 sees no graphics card without dedicated memory.
+            const UINT Segments = m_HwDevice.StolenSize ? 2 : 1;
             DXGK_QUERYSEGMENTOUT* pOut = (DXGK_QUERYSEGMENTOUT*)pQueryAdapterInfo->pOutputData;
             if (pOut->pSegmentDescriptor == NULL)
             {
-                pOut->NbSegment = 1;
+                pOut->NbSegment = Segments;
                 pOut->PagingBufferSegmentId = 1;
                 pOut->PagingBufferSize = 64 * 1024;
                 pOut->PagingBufferPrivateDataSize = 64;
                 return STATUS_SUCCESS;
             }
 
-            if (pOut->NbSegment < 1)
+            if (pOut->NbSegment < Segments)
             {
                 return STATUS_BUFFER_TOO_SMALL;
             }
 
-            RtlZeroMemory(&pOut->pSegmentDescriptor[0], sizeof(DXGK_SEGMENTDESCRIPTOR));
+            RtlZeroMemory(&pOut->pSegmentDescriptor[0], Segments * sizeof(DXGK_SEGMENTDESCRIPTOR));
             pOut->pSegmentDescriptor[0].BaseAddress.QuadPart = 0;
             pOut->pSegmentDescriptor[0].CpuTranslatedAddress.QuadPart =
                 m_HwDevice.AperturePhys.QuadPart + m_HwDevice.VidMmApertureOffset;
@@ -397,7 +401,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pOut->pSegmentDescriptor[0].Flags.CpuVisible = 1;
             pOut->pSegmentDescriptor[0].Flags.CacheCoherent = 1; // Page by page, see MAP_APERTURE_SEGMENT
 
-            pOut->NbSegment = 1;
+            if (Segments > 1)
+            {
+                pOut->pSegmentDescriptor[1].BaseAddress.QuadPart = m_HwDevice.StolenBase;
+                pOut->pSegmentDescriptor[1].Size = m_HwDevice.StolenSize;
+                pOut->pSegmentDescriptor[1].CommitLimit = m_HwDevice.StolenSize;
+            }
+
+            pOut->NbSegment = Segments;
             pOut->PagingBufferSegmentId = 1;
             pOut->PagingBufferSize = 64 * 1024;
             pOut->PagingBufferPrivateDataSize = 64;

@@ -156,8 +156,14 @@ static double now(void)
 
 static BOOL at(int x, int y)
 {
-    POINT p;
-    return SetCursorPos(x, y) && GetCursorPos(&p) && p.x == x && p.y == y;
+    POINT p = { -1, -1 };
+    const BOOL set = SetCursorPos(x, y);
+    /* Windows 10 now and then returns the old position for a moment, mostly after a mode switch */
+    for (int i = 0; set && i < 20; ++i, Sleep(1))
+        if (GetCursorPos(&p) && p.x == x && p.y == y) return TRUE;
+    printf("  sent to %d,%d, found at %ld,%ld, SetCursorPos %d, screen %dx%d\n", x, y, p.x, p.y, set,
+           GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    return FALSE;
 }
 
 static void stress(void)

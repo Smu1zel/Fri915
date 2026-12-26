@@ -212,12 +212,15 @@ static void draw(void)
    IDirect3DSurface9_Release(rt);
 }
 
-/* Windows may ask for the password after sleep. Then another desktop is on the screen. */
+/* Windows may ask for the password after sleep. Then something else is on the screen. */
 static int locked(void)
 {
    HDESK d = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
    if (d) CloseDesktop(d);
-   return !d;
+   /* The lock screen of Windows 10 is a window on the same desktop */
+   char title[64] = "";
+   GetWindowTextA(GetForegroundWindow(), title, sizeof(title));
+   return !d || !strcmp(title, "Windows Default Lock Screen");
 }
 
 static void all(const char *when)

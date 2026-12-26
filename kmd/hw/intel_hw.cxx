@@ -290,6 +290,12 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
     if (!NT_SUCCESS(DxgkInterface->DxgkCbReadDeviceSpace(DxgkInterface->DeviceHandle, DXGK_WHICHSPACE_CONFIG,
                                                          &Dev->Gcfgc, 0xF0, sizeof(Dev->Gcfgc), &BytesRead)) ||
         BytesRead < sizeof(Dev->Gcfgc)) Dev->Gcfgc = 0;
+    if (!NT_SUCCESS(DxgkInterface->DxgkCbReadDeviceSpace(DxgkInterface->DeviceHandle, DXGK_WHICHSPACE_CONFIG,
+                                                         &Dev->Ggc, 0x52, sizeof(Dev->Ggc), &BytesRead)) ||
+        BytesRead < sizeof(Dev->Ggc)) Dev->Ggc = 0;
+    if (!NT_SUCCESS(DxgkInterface->DxgkCbReadDeviceSpace(DxgkInterface->DeviceHandle, DXGK_WHICHSPACE_CONFIG,
+                                                         &Dev->StolenBase, 0x5C, sizeof(Dev->StolenBase), &BytesRead)) ||
+        BytesRead < sizeof(Dev->StolenBase)) Dev->StolenBase = 0;
 
     IGFX_LOG_INFO("Probed PCI device VEN_%04X&DEV_%04X (Rev 0x%02X, Subsys 0x%08X)",
                   Dev->VendorId, Dev->DeviceId, Dev->RevisionId, Dev->SubsysId);

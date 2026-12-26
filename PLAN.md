@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.30) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.31) in `igfxkmd.vcxproj` and `igfxkmd.rc` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -369,11 +369,18 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [ ] The validator does not compare the vertex format with the vertex size and does not look into pixel shaders. A wrong stream may still hang the GPU.
   - [x] When the GPU stops, the driver records its registers, the ring and the last batch (`CollectDbgInfo`). In a crash dump: `dd igfxkmd!g_GpuState`.
   - [ ] `Gen3ResetRing` cannot restart a hung 3D engine, so a hang still ends in bug check 0x116. The G33 class has a reset register in PCI configuration space (0xC0).
+- [x] **5.4 Windows 10** (22H2 x86, 19045.7940, on the Q35), tested on 2026-12-25.
+  - [x] Settings > System > About said "No GPU installed". It skips every adapter without dedicated memory in DXGI, and the driver only described the aperture, which counts as shared. Since 8.14.1.31 a second segment describes the memory that the BIOS keeps for graphics (`Gen3StolenBytes`, 8 MB on the Q35), much as Intel's driver does. The page now shows the name and "8 MB". No allocation goes there. `wddm-check` fails without dedicated memory.
+  - [x] All tests of the suite pass, before and after a restart, and so do `video-check` and `mpeg-hw`. The Start menu, Settings and Edge draw correctly. Edge 159 does everything in software, because the chip only reaches feature level 9_1.
+  - [x] The driver can be replaced, disabled and enabled without a restart.
+  - [x] Sleep: the bitmap and the Direct3D and OpenGL contents survive, and the decoder is still exact. The unlocked desktop was not compared.
+  - [x] Windows 7 with the same version: the suite, the video tests and one sleep pass.
+  - Five tests expected Windows 7: glass is no longer blurred, the compositor cannot be turned off, 16-bit modes only exist for programs, the lock screen is a window on the same desktop, and the pointer may report its old position for a moment after a mode switch.
 
 ---
 
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is running 8.14.1.30 on other chips (5.1), then more games and programs (4.5).
+- **Next action** is running 8.14.1.31 on other chips (5.1), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.

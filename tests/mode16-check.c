@@ -73,7 +73,15 @@ static int depth(void)
    return bits;
 }
 
-// Windows turns Aero off in 16-bit modes and discards what was drawn before that. Mostly
+// Since Windows 8 the compositor always runs, and 16-bit modes only exist for programs.
+static int always_composed(void)
+{
+   OSVERSIONINFOW v = { .dwOSVersionInfoSize = sizeof(v) };
+   LONG (WINAPI *version)(OSVERSIONINFOW *) = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetVersion");
+   return version && !version(&v) && (v.dwMajorVersion > 6 || (v.dwMajorVersion == 6 && v.dwMinorVersion >= 2));
+}
+
+// Windows 7 turns Aero off in 16-bit modes and discards what was drawn before that. Mostly
 // it takes 10 ms, but dwmcore.dll may see the new mode first. It takes every depth below
 // 32 bits for a display that is not ready and tries again for up to 8.2 seconds.
 static int aero_off(void)
@@ -352,7 +360,7 @@ static void full9(IDirect3D9 *d3d, int w, int h, int buffers, UINT interval)
    look();
    sprintf(more, "%08lx, format %d, %.0f frames/s, %d pixels differ (%06lx for %06lx)", hr, mode.Format,
            frames * (double)f.QuadPart / (b.QuadPart - a.QuadPart), bad, got & 0xffffff, want);
-   report(name, SUCCEEDED(hr) && !bad && mode.Format == D3DFMT_R5G6B5, more);
+   report(name, SUCCEEDED(hr) && !bad && (mode.Format == D3DFMT_R5G6B5 || always_composed()), more);
    if (front) IDirect3DSurface9_Release(front);
    IDirect3DDevice9_Release(d);
    DestroyWindow(win);
@@ -425,7 +433,7 @@ int main(int argc, char **argv)
    const LONG set = set_mode(1024, 768, 16);
    sprintf(more, "result %ld, %d bits", set, depth());
    report("16-bit desktop", set == DISP_CHANGE_SUCCESSFUL && depth() == 16, more);
-   report("Aero is off", aero_off(), "");
+   if (!always_composed()) report("Aero is off", aero_off(), "");
    DestroyWindow(win);
    pump();
    IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
