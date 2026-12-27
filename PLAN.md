@@ -65,7 +65,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Hovering over Explorer's Back button no longer shows a black box while the glow fades (8.14.1.11). A blend without per-pixel alpha treated its source as opaque, so clear glass turned into solid black. The constant now fades alpha like the colors. `gdi-check` had only compared colors. It now compares alpha as well, except for color keys, where we copy the source's alpha as the WDK says and software GDI clears it.
   - [x] A page flip written between the start of vertical blank and its interrupt takes effect one frame later. The driver now reports the page that is really shown. Before that, Windows could draw into the visible page. This probably caused a half-drawn window seen once on 2026-12-24. It did not return in 18 screenshots of opening and closing windows.
   - [x] Microseconds per call, Aero on (GPU) and Aero off (software): fill 640x480 200 and 104, copy 256x256 175 and 55, scroll 600x440 508 and 280, blend 256x256 264 and 400, text line 24 and 16. Only blending gets faster; the CPU no longer has to do the rest.
-  - The version is fixed (8.14.1.41) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
+  - The version is fixed (8.14.1.42) in `common/igfx_version.h` and `igfxkmd.vcxproj` (Windows 7 numbering for WDDM 1.1). Raise both for a release.
   - In the debug boot entry each log line takes about 7 ms on the serial port. Measure speed in the normal entry.
 - [x] **2.7 Hardware mouse pointer** (`hw/gen3_cursor.cxx`): the cursor plane of pipe A shows all pointers up to 64x64. Windows still draws larger ones itself. Verified on the Q35 on 2026-12-24.
   - [x] All three pointer types: blended, monochrome with inversion, and masked color. In the masked mode a top byte of 0 is transparent, 0xFF shows the color and anything else inverts the screen. This was found by experiment.
@@ -404,7 +404,7 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [ ] A second monitor (clone and extended). The driver keeps one mode, one flip queue, one pointer and one palette, so all of these have to exist per pipe. Needs a PC with two monitors for testing.
   - [ ] TV output of the 915GM and 945GM. No such PC for testing.
   - [ ] Memory self-refresh while the display is on. Only the 945, the 915GM and Pineview have it, the Q35 does not. The levels must fit the mode or the picture flickers, so it stays off until such a PC can be tested.
-  - [ ] Laptops: frame buffer compression, lower refresh rates, dimming by content (DPST), brightness keys and the lid.
+  - [ ] Laptops: frame buffer compression, lower refresh rates, dimming by content (DPST) and the lid. For the brightness see 5.1.
   - [ ] No control panel, tray icon or hot keys. Windows' own settings cover the modes and the orientation.
 ### Milestone 5: Broadening Hardware & Polish
 - [ ] **5.1 All Gen 3 chips and laptop panels** (8.14.1.22): written after Linux 2.6.39 and checked on the build PC. Only the G31 has run it so far.
@@ -414,7 +414,15 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
   - [x] Laptop panels on pipe B (`hw/gen3_panel.cxx`): settings of the BIOS if it has lit the panel, else its EDID. Smaller modes are scaled up. `timing-test` checks this for six panels.
   - [x] Display FIFO for each mode, pixels in pairs above 90 % of the core clock, and fences that arrive in deep processor sleep.
   - [ ] Test on a 915GM, 945G, 945GM and Pineview.
-  - [ ] Brightness control, the lid, a second monitor while the panel is on, and boards that claim a panel but have none.
+  - [ ] The lid, a second monitor while the panel is on, and boards that claim a panel but have none.
+  - [ ] Brightness control and brightness keys (8.14.1.42). With `_BCL` and `_BCM` in the firmware the driver uses those, else the PWM register of the chip. **Not run on a laptop yet since the fix below**, only checked against the ACPI tables of a Toshiba NB255 (BIOS 1.90) and the code of `dxgkrnl.sys`, `acpi.sys` and `monitor.sys` of Windows 11.
+    - The NB255 sets the brightness in its embedded controller (`BRTS`, 0 to 7). The first version of this used the PWM register there, without success, because `_BCL` was not found (status C0000034). Three things were wrong:
+    - `AcpiUid` must be exactly the `_ADR` of the panel. `_DOD` says 0x10400 and `_ADR` 0x400, as `_DOD` has attributes above bit 15. With the wrong one Windows does not connect the monitor to its ACPI device: no methods, and the keys (`Notify` 0x86 and 0x87) get lost as well.
+    - Methods of a child only get their argument with the signature `DXGK_ACPI_PASS_ARGS_TO_CHILDREN`, else dxgkrnl passes on something else.
+    - `_BCM` and `_DOS` return nothing. With an output buffer dxgkrnl then reports C014000F although the method ran, so there must be none.
+    - The levels end at 70 there and Windows expects 100, so they are scaled (`core/acpi_brightness.hxx`, checked by `brightness-test` on the build PC).
+    - `_DOS` tells the firmware to leave the outputs and the brightness alone. The NB255 otherwise switches the output by itself on the display key.
+    - In the debug output of an NB255 look for `ACPI panel: _DOD=0x00010400, _ADR=0x00000400`, `ACPI _BCL: 8 levels, 0 to 70`, `QueryInterface(BRIGHTNESS) OK (ACPI` and `ACPI _BCM(... ) -> 0x00000000`.
 - [ ] **5.2 Additional Outputs & Real EDID**: Implement I2C/GMBUS EDID reading and SDVO/DVI digital output support.
   - [x] Q35 DVI through its SDVO encoder, with the mode taken from the monitor EDID (1280x720 at 60 Hz).
   - [x] VGA through a DVI-I socket (8.14.1.12). Since DVI support the SX280 showed a black screen on its VGA TV. Its log explains it: the SDVO encoder reported a monitor (`attached=1`), nothing answered with an EDID, and the driver chose DVI and turned the DAC off. The encoder also senses a monitor on the analog pins of a DVI-I socket, so its word is no proof of DVI. The port registers are none either, they may hold what this driver wrote earlier. Now only a monitor with a digital EDID gets DVI, everything else gets VGA.
@@ -464,5 +472,5 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
 ## Current Status
 - **Milestone 2 complete** on the SX280 Windows 7 desktop, including hardware 2D and raw 3D execution.
 - **OpenGL, Direct3D 7, 8, 9 and 11 (level 9_1) and Aero work** on the Q35 with Windows 7 SP1 x86 and x64, and Windows reports the driver as **WDDM 1.1** (since 2026-12-24, see 2.6). They also work on a G31 with 8.14.1.24 (5.1). On the SX280 only the display of 8.14.1.13 has been confirmed, 3D has not been tested there since Milestone 3.3c.
-- **Next action** is running 8.14.1.41 on other chips (5.1), a different monitor on the cable (4.8), then more games and programs (4.5).
+- **Next action** is the brightness of the NB255 with 8.14.1.42 and other chips (5.1), a different monitor on the cable (4.8), then more games and programs (4.5).
 - Still open on the SX280: `bench.cmd` from the 3.3c performance package. It compares full, render-only, render without CPU guard scans and presentation-only timings.

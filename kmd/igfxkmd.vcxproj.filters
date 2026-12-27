@@ -32,6 +32,7 @@
   <ItemGroup>
     <ClInclude Include="core\bdd.hxx"><Filter>Core</Filter></ClInclude>
     <ClInclude Include="core\bdd_errorlog.hxx"><Filter>Core</Filter></ClInclude>
+    <ClInclude Include="core\acpi_brightness.hxx"><Filter>Core</Filter></ClInclude>
     <ClInclude Include="hw\intel_hw.hxx"><Filter>Hardware</Filter></ClInclude>
     <ClInclude Include="hw\intel_blt.hxx"><Filter>Hardware</Filter></ClInclude>
     <ClInclude Include="hw\intel_render.hxx"><Filter>Hardware</Filter></ClInclude>

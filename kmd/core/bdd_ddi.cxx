@@ -259,7 +259,6 @@ BddDdiSetBrightness(
 
     BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(Context);
     if (!pBDD->IsDriverActive()) return STATUS_UNSUCCESSFUL;
-    const DISPLAY_LOCK Lock(pBDD);
     return pBDD->SetBrightness(Brightness);
 }
 
@@ -273,7 +272,6 @@ BddDdiGetBrightness(
 
     BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(Context);
     if (!pBDD->IsDriverActive()) return STATUS_UNSUCCESSFUL;
-    const DISPLAY_LOCK Lock(pBDD);
     return pBDD->GetBrightness(Brightness);
 }
 

@@ -91,6 +91,7 @@ static __forceinline VOID WRITE_REGISTER_ULONG(volatile ULONG* Register, ULONG V
 
 #include "BDD_ErrorLog.hxx"
 #include "intel_hw.hxx"
+#include "acpi_brightness.hxx"
 
 #define MIN_WIDTH                    640
 #define MIN_HEIGHT                   480
@@ -296,13 +297,12 @@ private:
     volatile BOOLEAN m_MonitorStop;
     KMUTEX          m_DisplayMutex;
 
-    // ACPI internal panel UID (_DOD) and brightness methods (_BCL/_BCM/_BQC)
+    // Address of the panel in the ACPI name space (_ADR) and its brightness methods (_BCL/_BCM/_BQC)
     ULONG           m_PanelAcpiUid;
     BOOLEAN         m_AcpiBrightnessProbed;
     BOOLEAN         m_UseAcpiBrightness;
-    UCHAR           m_AcpiBrightnessLevels[256];
-    UCHAR           m_AcpiBrightnessCount;
-    UCHAR           m_AcpiBrightness;
+    ACPI_BRIGHTNESS m_AcpiBrightness;
+    UCHAR           m_AcpiLevel; // The current one, as in m_AcpiBrightness.Levels
 
 public:
     // The monitor, its modes and the output only change with this held. At PASSIVE_LEVEL.
@@ -384,9 +384,13 @@ public:
     NTSTATUS SetBrightness(_In_ UCHAR Brightness);
 
 private:
+    NTSTATUS EvalPanelAcpi(_In_ ULONG Method, _In_opt_ const ULONG* Argument,
+                           _Out_writes_bytes_opt_(OutSize) PVOID Out, _In_ ULONG OutSize);
+    ULONG FindPanelAdr(_In_ ULONG DodId);
     VOID ProbePanelAcpiUid(VOID);
+    VOID TakeOverAcpiDisplay(VOID);
     VOID ProbeAcpiBrightness(VOID);
-    BOOLEAN EvalAcpiBqc(_Out_ PUCHAR Brightness);
+    BOOLEAN EvalAcpiBqc(_Out_ PUCHAR Level);
 public:
 
     // Used to either turn off/on monitor (if possible), or mark that system is going into hibernate

@@ -38,9 +38,8 @@ BASIC_DISPLAY_DRIVER::BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceOb
     m_PanelAcpiUid = 0;
     m_AcpiBrightnessProbed = FALSE;
     m_UseAcpiBrightness = FALSE;
-    RtlZeroMemory(m_AcpiBrightnessLevels, sizeof(m_AcpiBrightnessLevels));
-    m_AcpiBrightnessCount = 0;
-    m_AcpiBrightness = 100;
+    RtlZeroMemory(&m_AcpiBrightness, sizeof(m_AcpiBrightness));
+    m_AcpiLevel = 0;
     KeInitializeEvent(&m_MonitorEvent, SynchronizationEvent, FALSE);
     KeInitializeMutex(&m_DisplayMutex, 0);
 
@@ -98,10 +97,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
     m_PanelAcpiUid = 0;
     m_AcpiBrightnessProbed = FALSE;
     m_UseAcpiBrightness = FALSE;
-    m_AcpiBrightnessCount = 0;
     if (m_HwDevice.Panel)
     {
         ProbePanelAcpiUid();
+        TakeOverAcpiDisplay();
     }
 
     // Ignore return value, since it's not the end of the world if we failed to write these values to the registry
@@ -183,6 +182,57 @@ NTSTATUS BASIC_DISPLAY_DRIVER::DispatchIoRequest(_In_  ULONG                 Vid
     return STATUS_NOT_IMPLEMENTED;
 }
 
+// Method of the panel in the ACPI name space, with one number for it if there is an argument. The
+// signature matters: with any other one dxgkrnl keeps the argument to itself.
+NTSTATUS BASIC_DISPLAY_DRIVER::EvalPanelAcpi(_In_ ULONG Method, _In_opt_ const ULONG* Argument,
+                                             _Out_writes_bytes_opt_(OutSize) PVOID Out, _In_ ULONG OutSize)
+{
+    PAGED_CODE();
+
+    if (!m_HwDevice.Panel || m_PanelAcpiUid == 0 || m_DxgkInterface.DxgkCbEvalAcpiMethod == NULL) return STATUS_NOT_SUPPORTED;
+
+    ACPI_EVAL_INPUT_BUFFER_COMPLEX In;
+    RtlZeroMemory(&In, sizeof(In));
+    In.Signature = DXGK_ACPI_PASS_ARGS_TO_CHILDREN;
+    In.MethodNameAsUlong = Method;
+    if (Argument != NULL)
+    {
+        In.Size = sizeof(In.Argument[0]);
+        In.ArgumentCount = 1;
+        ACPI_METHOD_SET_ARGUMENT_INTEGER((&In.Argument[0]), *Argument);
+    }
+    if (Out != NULL) RtlZeroMemory(Out, OutSize);
+    return m_DxgkInterface.DxgkCbEvalAcpiMethod(m_DxgkInterface.DeviceHandle, 0 /* ChildUid */, &In, sizeof(In),
+                                                (PACPI_EVAL_OUTPUT_BUFFER)Out, OutSize);
+}
+
+// Windows finds the panel in the ACPI name space, and with it the brightness methods and keys, only
+// if AcpiUid is exactly its _ADR. _DOD adds attributes above bit 15 which most firmware leaves out of
+// _ADR: 0x10400 and 0x400 on the Toshiba NB255.
+ULONG BASIC_DISPLAY_DRIVER::FindPanelAdr(_In_ ULONG DodId)
+{
+    PAGED_CODE();
+
+    const ULONG Candidates[] = { DodId & 0xFFFFu, DodId };
+    for (ULONG i = 0; i < RTL_NUMBER_OF(Candidates); ++i)
+    {
+        ACPI_EVAL_INPUT_BUFFER_COMPLEX In;
+        ACPI_EVAL_OUTPUT_BUFFER Out;
+        RtlZeroMemory(&In, sizeof(In));
+        RtlZeroMemory(&Out, sizeof(Out));
+        In.Signature = DXGK_ACPI_USE_ACPI_UID; // The device with this _ADR, there are no children yet
+        In.MethodNameAsUlong = ACPI_METHOD_OUTPUT_ADR;
+        if (NT_SUCCESS(m_DxgkInterface.DxgkCbEvalAcpiMethod(
+                m_DxgkInterface.DeviceHandle, Candidates[i], &In, sizeof(In), &Out, sizeof(Out))) &&
+            Out.Signature == ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE && Out.Count >= 1 &&
+            Out.Argument[0].Type == ACPI_METHOD_ARGUMENT_INTEGER && Out.Argument[0].Argument == Candidates[i])
+        {
+            return Candidates[i];
+        }
+    }
+    return Candidates[0]; // As in Microsoft's example
+}
+
 VOID BASIC_DISPLAY_DRIVER::ProbePanelAcpiUid(VOID)
 {
     PAGED_CODE();
@@ -229,36 +279,46 @@ VOID BASIC_DISPLAY_DRIVER::ProbePanelAcpiUid(VOID)
         }
         Arg = ACPI_METHOD_NEXT_ARGUMENT(Arg);
     }
-
-    m_PanelAcpiUid = BestUid;
-    IGFX_LOG_INFO("ACPI panel UID: 0x%08X", m_PanelAcpiUid);
     ExFreePoolWithTag(Out, 'caGI');
+
+    m_PanelAcpiUid = BestUid ? FindPanelAdr(BestUid) : 0;
+    IGFX_LOG_INFO("ACPI panel: _DOD=0x%08X, _ADR=0x%08X", BestUid, m_PanelAcpiUid);
 }
 
-BOOLEAN BASIC_DISPLAY_DRIVER::EvalAcpiBqc(_Out_ PUCHAR Brightness)
+// Without this the firmware may switch the outputs by itself when the display key is pressed, behind
+// the back of the driver, and change the brightness by itself.
+VOID BASIC_DISPLAY_DRIVER::TakeOverAcpiDisplay(VOID)
 {
     PAGED_CODE();
 
-    if (m_DxgkInterface.DxgkCbEvalAcpiMethod == NULL || m_PanelAcpiUid == 0) return FALSE;
+    if (m_DxgkInterface.DxgkCbEvalAcpiMethod == NULL) return;
 
     ACPI_EVAL_INPUT_BUFFER_COMPLEX In;
     RtlZeroMemory(&In, sizeof(In));
-    In.Signature = ACPI_EVAL_INPUT_BUFFER_SIGNATURE;
-    In.MethodNameAsUlong = ACPI_METHOD_OUTPUT_BQC;
-
-    UCHAR OutBuf[sizeof(ACPI_EVAL_OUTPUT_BUFFER) + 64];
-    RtlZeroMemory(OutBuf, sizeof(OutBuf));
-    PACPI_EVAL_OUTPUT_BUFFER Out = (PACPI_EVAL_OUTPUT_BUFFER)OutBuf;
-
+    In.Signature = ACPI_EVAL_INPUT_BUFFER_COMPLEX_SIGNATURE;
+    In.MethodNameAsUlong = ACPI_METHOD_DISPLAY_DOS;
+    In.Size = sizeof(In.Argument[0]);
+    In.ArgumentCount = 1;
+    ACPI_METHOD_SET_ARGUMENT_INTEGER((&In.Argument[0]), ACPI_ARG_ENABLE_SWITCH_EVENT | ACPI_ARG_DISABLE_AUTO_LCD_BRIGHTNESS);
+    // No output buffer: the method returns nothing, which dxgkrnl reports as an error if there is one
     const NTSTATUS Status = m_DxgkInterface.DxgkCbEvalAcpiMethod(
-        m_DxgkInterface.DeviceHandle, 0, &In, sizeof(In), Out, sizeof(OutBuf));
-    if (!NT_SUCCESS(Status) || Out->Signature != ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE || Out->Count < 1 ||
-        Out->Argument[0].Type != ACPI_METHOD_ARGUMENT_INTEGER || Out->Argument[0].Argument > 100)
+        m_DxgkInterface.DeviceHandle, DISPLAY_ADAPTER_HW_ID, &In, sizeof(In), NULL, 0);
+    IGFX_LOG_INFO("ACPI _DOS -> 0x%08X", Status);
+}
+
+BOOLEAN BASIC_DISPLAY_DRIVER::EvalAcpiBqc(_Out_ PUCHAR Level)
+{
+    PAGED_CODE();
+
+    ACPI_EVAL_OUTPUT_BUFFER Out;
+    const NTSTATUS Status = EvalPanelAcpi(ACPI_METHOD_OUTPUT_BQC, NULL, &Out, sizeof(Out));
+    if (!NT_SUCCESS(Status) || Out.Signature != ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE || Out.Count < 1 ||
+        Out.Argument[0].Type != ACPI_METHOD_ARGUMENT_INTEGER || Out.Argument[0].Argument > 100)
     {
         return FALSE;
     }
 
-    *Brightness = (UCHAR)Out->Argument[0].Argument;
+    *Level = (UCHAR)Out.Argument[0].Argument;
     return TRUE;
 }
 
@@ -267,48 +327,41 @@ VOID BASIC_DISPLAY_DRIVER::ProbeAcpiBrightness(VOID)
     PAGED_CODE();
 
     if (m_AcpiBrightnessProbed) return;
-    m_AcpiBrightnessProbed = TRUE;
-    if (!m_HwDevice.Panel || m_PanelAcpiUid == 0 || m_DxgkInterface.DxgkCbEvalAcpiMethod == NULL) return;
 
-    ACPI_EVAL_INPUT_BUFFER_COMPLEX In;
-    RtlZeroMemory(&In, sizeof(In));
-    In.Signature = ACPI_EVAL_INPUT_BUFFER_SIGNATURE;
-    In.MethodNameAsUlong = ACPI_METHOD_OUTPUT_BCL;
-
-    const ULONG OutSize = sizeof(ACPI_EVAL_OUTPUT_BUFFER) + 256 * sizeof(ACPI_METHOD_ARGUMENT);
-    PACPI_EVAL_OUTPUT_BUFFER Out = (PACPI_EVAL_OUTPUT_BUFFER)ExAllocatePoolWithTag(PagedPool, OutSize, 'cbGI');
+    const ULONG MaxValues = 256;
+    const ULONG OutSize = sizeof(ACPI_EVAL_OUTPUT_BUFFER) + MaxValues * sizeof(ACPI_METHOD_ARGUMENT);
+    PACPI_EVAL_OUTPUT_BUFFER Out = (PACPI_EVAL_OUTPUT_BUFFER)ExAllocatePoolWithTag(
+        PagedPool, OutSize + MaxValues * sizeof(ULONG), 'cbGI');
     if (Out == NULL) return;
-    RtlZeroMemory(Out, OutSize);
+    ULONG* const Values = (ULONG*)((UCHAR*)Out + OutSize);
 
-    const NTSTATUS Status = m_DxgkInterface.DxgkCbEvalAcpiMethod(
-        m_DxgkInterface.DeviceHandle, 0, &In, sizeof(In), Out, OutSize);
-    if (!NT_SUCCESS(Status) || Out->Signature != ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE || Out->Count < 3)
+    const NTSTATUS Status = EvalPanelAcpi(ACPI_METHOD_OUTPUT_BCL, NULL, Out, OutSize);
+    // Windows does not know the panel until it has asked for the children, so ask again later then.
+    m_AcpiBrightnessProbed = Status != STATUS_NO_SUCH_DEVICE;
+
+    ULONG Count = 0;
+    if (NT_SUCCESS(Status) && Out->Signature == ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE)
     {
-        IGFX_LOG_INFO("ACPI _BCL unavailable (status=0x%08X, count=%lu); using native PWM", Status, Out->Count);
-        ExFreePoolWithTag(Out, 'cbGI');
+        PACPI_METHOD_ARGUMENT Arg = Out->Argument;
+        for (ULONG i = 0; i < Out->Count && Count < MaxValues; ++i)
+        {
+            if (Arg->Type == ACPI_METHOD_ARGUMENT_INTEGER) Values[Count++] = Arg->Argument;
+            Arg = ACPI_METHOD_NEXT_ARGUMENT(Arg);
+        }
+    }
+    m_UseAcpiBrightness = AcpiBrightnessParse(Values, Count, &m_AcpiBrightness);
+    ExFreePoolWithTag(Out, 'cbGI');
+    if (!m_UseAcpiBrightness)
+    {
+        IGFX_LOG_INFO("ACPI _BCL unavailable (status=0x%08X, count=%lu); using native PWM", Status, Count);
         return;
     }
 
-    ULONG Count = 0;
-    PACPI_METHOD_ARGUMENT Arg = Out->Argument;
-    for (ULONG i = 0; i < Out->Count && Count < RTL_NUMBER_OF(m_AcpiBrightnessLevels); ++i)
-    {
-        if (Arg->Type == ACPI_METHOD_ARGUMENT_INTEGER)
-        {
-            const ULONG Val = Arg->Argument > 100 ? 100 : Arg->Argument;
-            m_AcpiBrightnessLevels[Count++] = (UCHAR)Val;
-        }
-        Arg = ACPI_METHOD_NEXT_ARGUMENT(Arg);
-    }
-    ExFreePoolWithTag(Out, 'cbGI');
-
-    if (Count < 3) return;
-    m_AcpiBrightnessCount = (UCHAR)Count;
-    m_AcpiBrightness = m_AcpiBrightnessLevels[0];
-    (VOID)EvalAcpiBqc(&m_AcpiBrightness);
-    m_UseAcpiBrightness = TRUE;
-    IGFX_LOG_INFO("ACPI _BCL: %u entries (AC=%u, DC=%u, current=%u)",
-                  m_AcpiBrightnessCount, m_AcpiBrightnessLevels[0], m_AcpiBrightnessLevels[1], m_AcpiBrightness);
+    m_AcpiLevel = m_AcpiBrightness.Ac;
+    const BOOLEAN Known = EvalAcpiBqc(&m_AcpiLevel);
+    IGFX_LOG_INFO("ACPI _BCL: %u levels, %u to %u (AC=%u, DC=%u, _BQC=%d)", m_AcpiBrightness.Count,
+                  m_AcpiBrightness.Levels[0], m_AcpiBrightness.Levels[m_AcpiBrightness.Count - 1],
+                  m_AcpiBrightness.Ac, m_AcpiBrightness.Dc, Known ? (int)m_AcpiLevel : -1);
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::QueryInterface(_In_ PQUERY_INTERFACE QueryInterface)
@@ -333,9 +386,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetPossibleBrightness(_In_ ULONG BufferSize, _Out
 
     if (m_UseAcpiBrightness)
     {
-        if (BufferSize < m_AcpiBrightnessCount) return STATUS_BUFFER_TOO_SMALL;
-        RtlCopyMemory(BrightnessLevels, m_AcpiBrightnessLevels, m_AcpiBrightnessCount);
-        *LevelCount = m_AcpiBrightnessCount;
+        if (BufferSize < m_AcpiBrightness.Count + 2u) return STATUS_BUFFER_TOO_SMALL;
+        BrightnessLevels[0] = AcpiBrightnessToPercent(&m_AcpiBrightness, m_AcpiBrightness.Ac);
+        BrightnessLevels[1] = AcpiBrightnessToPercent(&m_AcpiBrightness, m_AcpiBrightness.Dc);
+        for (ULONG i = 0; i < m_AcpiBrightness.Count; ++i)
+        {
+            BrightnessLevels[i + 2] = AcpiBrightnessToPercent(&m_AcpiBrightness, m_AcpiBrightness.Levels[i]);
+        }
+        *LevelCount = (UCHAR)(m_AcpiBrightness.Count + 2);
         return STATUS_SUCCESS;
     }
 
@@ -352,6 +410,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetPossibleBrightness(_In_ ULONG BufferSize, _Out
     return STATUS_SUCCESS;
 }
 
+// The display lock is only for the registers. dxgkrnl takes a lock of its own for ACPI methods, and
+// it may call the driver while it holds that one.
 NTSTATUS BASIC_DISPLAY_DRIVER::GetBrightness(_Out_ PUCHAR Brightness)
 {
     PAGED_CODE();
@@ -361,55 +421,38 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetBrightness(_Out_ PUCHAR Brightness)
 
     if (m_UseAcpiBrightness)
     {
-        (VOID)EvalAcpiBqc(&m_AcpiBrightness);
-        *Brightness = m_AcpiBrightness;
+        (VOID)EvalAcpiBqc(&m_AcpiLevel);
+        *Brightness = AcpiBrightnessToPercent(&m_AcpiBrightness, m_AcpiLevel);
         return STATUS_SUCCESS;
     }
-    return IntelHwGetBrightness(&m_HwDevice, Brightness);
+
+    LockDisplay();
+    const NTSTATUS Status = IntelHwGetBrightness(&m_HwDevice, Brightness);
+    UnlockDisplay();
+    return Status;
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::SetBrightness(_In_ UCHAR Brightness)
 {
     PAGED_CODE();
 
+    if (Brightness > 100) return STATUS_INVALID_PARAMETER;
     ProbeAcpiBrightness();
 
     if (m_UseAcpiBrightness)
     {
-        if (Brightness > 100) return STATUS_INVALID_PARAMETER;
-
-        // Snap to the nearest level supported by _BCL[2..count-1].
-        UCHAR Target = m_AcpiBrightnessLevels[2];
-        ULONG BestDist = 255;
-        for (ULONG i = 2; i < m_AcpiBrightnessCount; ++i)
-        {
-            const UCHAR Level = m_AcpiBrightnessLevels[i];
-            const ULONG Dist = Level > Brightness ? (ULONG)(Level - Brightness) : (ULONG)(Brightness - Level);
-            if (Dist < BestDist)
-            {
-                BestDist = Dist;
-                Target = Level;
-            }
-        }
-
-        union {
-            ACPI_EVAL_INPUT_BUFFER_SIMPLE_INTEGER Simple;
-            ACPI_EVAL_INPUT_BUFFER_COMPLEX Pad;
-        } In;
-        RtlZeroMemory(&In, sizeof(In));
-        In.Simple.Signature = ACPI_EVAL_INPUT_BUFFER_SIMPLE_INTEGER_SIGNATURE;
-        In.Simple.MethodNameAsUlong = ACPI_METHOD_OUTPUT_BCM;
-        In.Simple.IntegerArgument = Target;
-
-        ACPI_EVAL_OUTPUT_BUFFER Out;
-        RtlZeroMemory(&Out, sizeof(Out));
-        const NTSTATUS Status = m_DxgkInterface.DxgkCbEvalAcpiMethod(
-            m_DxgkInterface.DeviceHandle, 0, &In.Pad, sizeof(In), &Out, sizeof(Out));
-        IGFX_LOG_INFO("ACPI _BCM(%u%% -> %u) -> 0x%08X", Brightness, Target, Status);
-        if (NT_SUCCESS(Status)) m_AcpiBrightness = Target;
-        return Status;
+        const ULONG Level = AcpiBrightnessFromPercent(&m_AcpiBrightness, Brightness);
+        // No output buffer, as for _DOS
+        const NTSTATUS AcpiStatus = EvalPanelAcpi(ACPI_METHOD_OUTPUT_BCM, &Level, NULL, 0);
+        IGFX_LOG_INFO("ACPI _BCM(%u%% -> %lu) -> 0x%08X", Brightness, Level, AcpiStatus);
+        if (NT_SUCCESS(AcpiStatus)) m_AcpiLevel = (UCHAR)Level;
+        return AcpiStatus;
     }
-    return IntelHwSetBrightness(&m_HwDevice, Brightness);
+
+    LockDisplay();
+    const NTSTATUS Status = IntelHwSetBrightness(&m_HwDevice, Brightness);
+    UnlockDisplay();
+    return Status;
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::SetPowerState(_In_  ULONG              HardwareUid,

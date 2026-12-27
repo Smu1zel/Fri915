@@ -96,7 +96,7 @@
     <Inf>
       <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in common\igfx_version.h. -->
       <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
-      <TimeStamp>8.14.1.41</TimeStamp>
+      <TimeStamp>8.14.1.42</TimeStamp>
     </Inf>
     <DriverSign>
       <!-- Windows 7 x64 only accepts sha256 after an update (KB3033929). The certificate uses sha1 as well. -->
@@ -127,6 +127,7 @@
   <ItemGroup>
     <ClInclude Include="core\bdd.hxx" />
     <ClInclude Include="core\bdd_errorlog.hxx" />
+    <ClInclude Include="core\acpi_brightness.hxx" />
     <ClInclude Include="hw\intel_hw.hxx" />
     <ClInclude Include="hw\intel_blt.hxx" />
     <ClInclude Include="hw\intel_render.hxx" />
