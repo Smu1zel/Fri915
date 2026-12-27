@@ -35,7 +35,7 @@ static Stream scene(UINT32 xmax = 63, UINT32 ymax = 63)
     s.emit({0x02000001, 0x7d070000, 0});
     s.emit({0x7d0407f0 | 6});
     s.reloc(3, 0, 0);
-    s.emit({0x05050000, 0xffffff02, 0, 0x00902440, 0, 0x000b000c}); // S1..S6, depth test and write
+    s.emit({0x05050000, 0xfffffff0, 0, 0x00902040, 0, 0x000b000c}); // S1..S6: XYZ, one 2D coordinate, depth test and write
     s.emit({0x7d8e0001, 0x03000100});
     s.reloc(1, 0, IGFX_EXEC_WRITE);
     s.emit({0x7d8e0001, 0x07000100});
@@ -76,7 +76,7 @@ int main()
             for (UINT32 index : {203u, 204u})
             {
                 s = base;
-                s.emit({0x7f820000 | count});
+                s.emit({0x7fa20000 | count}); // Points
                 for (UINT32 i = 0; i < count; i += 2)
                     s.emit({(i == at ? index : 0) | (i + 1 == at ? index : 0) << 16});
                 assert(s.ok() == (index == 203));
@@ -92,8 +92,113 @@ int main()
     s.emit({0x7f820000}); // Zero count means an open-ended index list
     assert(!s.ok());
 
-    // Drawing rectangle against the targets.
-    s = scene(64, 63); s.emit({0x7f800003, 0}); assert(!s.ok());
+    // The words of every vertex format.
+    assert(Gen3VertexWords(0xffffffff, 1 << 6) == 3 && Gen3VertexWords(0xffffffff, 2 << 6) == 4);
+    assert(Gen3VertexWords(0xffffffff, 3 << 6) == 2 && Gen3VertexWords(0xffffffff, 4 << 6) == 3);
+    for (UINT32 position : {0u, 5u, 6u, 7u}) assert(!Gen3VertexWords(0xffffffff, position << 6 | 1 << 10));
+    for (UINT32 bit : {2u, 9u, 10u, 11u, 12u}) assert(Gen3VertexWords(0xffffffff, 1 << 6 | 1u << bit) == 4);
+    for (UINT32 bit : {0u, 1u, 3u, 4u, 5u, 13u, 15u, 18u, 19u, 23u, 31u}) // Not part of the vertex
+        assert(Gen3VertexWords(0xffffffff, 1 << 6 | 1u << bit) == 3);
+    for (UINT32 unit = 0; unit < 8; ++unit)
+        for (UINT32 kind = 0; kind < 16; ++kind)
+        {
+            static const UINT32 size[16] = {2, 3, 4, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+            const UINT32 words = Gen3VertexWords((0xffffffffu & ~(0xfu << unit * 4)) | kind << unit * 4, 1 << 6);
+            assert(words == (kind == 15 ? 3 : size[kind] ? 3 + size[kind] : 0));
+        }
+
+    // Vertices of another size and incomplete primitives hang the GPU.
+    for (UINT32 width = 1; width < 64; ++width)
+    {
+        s = base;
+        s.w[5] = width << 24 | width << 16;
+        s.emit({0x7f800003, 0});
+        assert(s.ok() == (width == 5));
+    }
+    s = base; s.w[5] = 0x05080000; s.emit({0x7f800003, 0}); assert(s.ok()); // Gaps are fine
+    for (UINT32 type = 0; type < 32; ++type)
+        for (UINT32 count = 1; count <= 13; ++count)
+        {
+            const bool complete = type == 0 || type == 7 ? count % 3 == 0 : type < 5 ? count >= 3 :
+                                  type == 5 ? count % 2 == 0 : type == 6 ? count >= 2 : type == 8;
+            s = base;
+            s.emit({0x7f800000 | type << 18 | count, 0});
+            assert(s.ok() == complete);
+            s = base;
+            s.emit({0x7f820000 | type << 18 | count});
+            for (UINT32 i = 0; i < (count + 1) / 2; ++i) s.emit({0});
+            assert(s.ok() == complete);
+            for (int odd = -1; odd <= 1; ++odd) // The vertices in the stream itself, one word more or less
+            {
+                const UINT32 words = count * 5 + odd;
+                if (type == 0xa) continue;
+                s = base;
+                s.emit({0x7f000000 | type << 18 | (words - 1)});
+                for (UINT32 i = 0; i < words; ++i) s.emit({0});
+                assert(s.ok() == (complete && !odd));
+            }
+        }
+
+    // A shader may only read textures of this stream, through samplers of this stream.
+    {
+        size_t shader = 0, sampler = 0, map = 0;
+        while (base.w[shader] != 0x7d050005) ++shader;
+        while (base.w[sampler] != 0x7d010003) ++sampler;
+        while (base.w[map] != 0x7d000003) ++map;
+        auto reads = [&](UINT32 instruction, UINT32 unit, UINT32 mapUnit, UINT32 samplerMask = 1, UINT32 mapMask = 1) {
+            Stream t = base;
+            t.w[shader + 4] = instruction << 24 | unit;
+            t.w[sampler + 1] = samplerMask;
+            t.w[sampler + 3] = mapUnit << 1 | 0xffffffe1u;
+            t.w[map + 1] = mapMask;
+            t.emit({0x7f800003, 0});
+            return t.ok();
+        };
+        for (UINT32 instruction : {0x15u, 0x16u, 0x17u})
+            for (UINT32 unit = 0; unit < 16; ++unit)
+                for (UINT32 other = 0; other < 16; ++other)
+                {
+                    assert(reads(instruction, unit, other) == (!unit && !other));
+                    assert(reads(instruction, unit, other, 1u << unit, 1u << other));
+                    assert(reads(instruction, unit, other, 0x80, 0x20) == (unit == 7 && other == 5));
+                }
+        assert(reads(0x18, 5, 5) && reads(0x02, 5, 5)); // TEXKILL and MOV read none
+        for (UINT32 surface = 0; surface < 8; ++surface)
+        {
+            s = base;
+            s.w[map + 3] = 63u << 21 | 63u << 10 | surface << 7;
+            assert(s.ok() == (surface && surface != 4));
+        }
+        s = base;
+        for (size_t i = 0; i < 7; ++i) s.w[shader + i] = 0; // No shader
+        s.emit({0x7f800003, 0});
+        assert(!s.ok());
+    }
+
+    // Shaders: every first word that the hardware knows, and no more instructions than it has room for.
+    {
+        auto loads = [](UINT32 word, UINT32 times) {
+            Stream t;
+            t.emit({0x7d050000 | (3 * times - 1)});
+            for (UINT32 i = 0; i < times; ++i) t.emit({word, 0, 0});
+            return t.ok();
+        };
+        for (UINT32 op = 0; op < 256; ++op)
+            for (UINT32 type = 0; type < 8; ++type)
+                for (UINT32 number = 0; number < 32; ++number)
+                {
+                    const bool result = type == 0 ? number < 16 : type == 4 || type == 5 ? number == 0 : type == 6 && number < 3;
+                    const bool input = type == 1 ? number <= 10 : type == 3 && number < 16;
+                    const UINT32 word = op << 24 | type << 19 | number << 14;
+                    assert(loads(word, 1) == (op < 0x19 ? result : op == 0x19 && input));
+                    assert(loads(word | 1 << 22 | 0x3c00, 1) == loads(word, 1));
+                }
+        assert(loads(0x03003c00, 64) && !loads(0x03003c00, 65));
+        assert(loads(0x15000000, 32) && !loads(0x15000000, 33));
+        assert(loads(0x18000000, 32) && !loads(0x18000000, 33));
+        assert(loads(0x19080c00, 27) && !loads(0x19080c00, 28));
+    }
+    // Drawing rectangle against the targets.    s = scene(64, 63); s.emit({0x7f800003, 0}); assert(!s.ok());
     s = scene(63, 255); s.emit({0x7f800003, 0}); assert(s.ok());
     s = scene(63, 256); s.emit({0x7f800003, 0}); assert(!s.ok());
 

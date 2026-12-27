@@ -6,12 +6,18 @@
 //  * Only known state, blit and primitive packets are accepted.
 //  * Every address operand is zero in the stream and covered by a relocation.
 //    The kernel fills it in from the VidMm placement.
-//  * No state is inherited. A primitive needs its targets, drawing rectangle
-//    and write enables to be set earlier in the same stream.
+//  * No state is inherited. A primitive needs its targets, drawing rectangle,
+//    write enables and shader to be set earlier in the same stream, and so do the
+//    samplers and textures that the shader reads. The ones of another program may
+//    be gone, which stops the 3D engine too.
 //  * Every pixel and vertex access stays inside the allocation it names.
 //    Texture reads are checked for the base level only. They can never write.
 //  * Tiled surfaces need no fence on the G33 class, only on older chips. There they
 //    are refused. They cover whole tiles, so the last row of tiles has to fit.
+//  * Vertices have the size of their format, and triangles, lines and rectangles are
+//    complete. The 3D engine waits forever for the missing words.
+//  * Pixel shaders hold known instructions only and no more than there is room for.
+//    tests/hang-check.c probes all this on the hardware.
 #pragma once
 #include "../../common/igfx_shared.h"
 
@@ -34,6 +40,48 @@ inline UINT32 Gen3BitCount(UINT32 v)
     return n;
 }
 
+// Words of a vertex in the format of S2 (texture coordinates) and S4, or zero for none
+inline UINT32 Gen3VertexWords(UINT32 s2, UINT32 s4)
+{
+    UINT32 n = 0;
+    switch ((s4 >> 6) & 7)
+    {
+    case 1: case 4: n = 3; break; // XYZ, XYW
+    case 2: n = 4; break;         // XYZW
+    case 3: n = 2; break;         // XY
+    default: return 0;
+    }
+    // Point width, specular color, diffuse color, depth offset, fog
+    n += Gen3BitCount(s4 & 0x1e04u);
+    for (UINT32 i = 0; i < 8; ++i, s2 >>= 4)
+    {
+        switch (s2 & 0xf)
+        {
+        case 0: case 5: n += 2; break; // 2D, 4D with 16 bits
+        case 1: n += 3; break;
+        case 2: n += 4; break;
+        case 3: case 4: ++n; break;    // 1D, 2D with 16 bits
+        case 0xf: break;
+        default: return 0;
+        }
+    }
+    return n;
+}
+
+// Does a primitive of this type end with this vertex?
+inline bool Gen3Complete(UINT32 type, UINT32 vertices)
+{
+    switch (type)
+    {
+    case 0: case 7: return vertices && !(vertices % 3);        // Triangle and rectangle lists
+    case 1: case 2: case 3: case 4: return vertices >= 3;      // Strips, fan, polygon
+    case 5: return vertices && !(vertices & 1);                // Line list
+    case 6: return vertices >= 2;                              // Line strip
+    case 8: return vertices != 0;                              // Points
+    default: return false;
+    }
+}
+
 class GEN3_EXEC_VALIDATOR
 {
 public:
@@ -53,9 +101,10 @@ public:
         color.Set = depth.Set = vertex.Set = 0;
         color.Size = color.Offset = color.Pitch = color.TileRows = 0;
         depth = vertex = color;
-        s1 = s5 = s6 = dstVars = xmax = ymax = clearFlags = 0;
+        s1 = s2 = s4 = s5 = s6 = dstVars = xmax = ymax = clearFlags = vertexWords = 0;
         immediates = 0;
-        haveVars = haveRect = haveClear = false;
+        maps = samplers = sampled = 0;
+        haveVars = haveRect = haveClear = haveShader = false;
 
         *badWord = 0;
         if (!count || count > IGFX_EXEC_MAX_WORDS || nr > IGFX_EXEC_MAX_RELOCS) return false;
@@ -78,8 +127,10 @@ private:
     const GEN3_EXEC_BUFFER* b;
     UINT32 nr, nb, next;
     GEN3_EXEC_SURFACE color, depth, vertex;
-    UINT32 s1, s5, s6, dstVars, xmax, ymax, clearFlags, immediates;
-    bool haveVars, haveRect, haveClear;
+    UINT32 s1, s2, s4, s5, s6, dstVars, xmax, ymax, clearFlags, vertexWords, immediates;
+    UINT32 maps, samplers, sampled; // One bit each: textures, samplers, what the shader reads
+    UINT32 samplerMap[16];          // The texture of a sampler
+    bool haveVars, haveRect, haveClear, haveShader;
 
     // Operand count after the header, or Invalid for anything not accepted.
     static UINT32 Operands(UINT32 h)
@@ -214,11 +265,66 @@ private:
             GEN3_EXEC_SURFACE map;
             if ((ms3 & 4) || !Address(at, false, &map)) return false;
             const UINT32 height = (ms3 >> 21) + 1;
-            const bool compressed = ((ms3 >> 7) & 7) == 6;
+            const UINT32 surface = (ms3 >> 7) & 7;
+            if (!surface || surface == 4) return false; // Unknown types stop the 3D engine
+            const bool compressed = surface == 6;
             map.Pitch = ((ms4 >> 21) + 1) * 4;
             if (!Tiled(&map, (ms3 & 2) != 0, (ms3 & 1) != 0)) return false;
             if (!Fits(map, compressed ? (height + 3) / 4 : height, 4)) return false;
         }
+        maps |= mask;
+        return true;
+    }
+
+    bool Samplers(UINT32 h, UINT32 d)
+    {
+        const UINT32 mask = w[d];
+        if (mask > 0xffff || Gen3BitCount(mask) * 3 != (h & 0xffff)) return false;
+        for (UINT32 i = 0; i < 16; ++i)
+        {
+            if (!(mask & (1u << i))) continue;
+            samplerMap[i] = (w[d + 2] >> 1) & 0xf;
+            d += 3;
+        }
+        samplers |= mask;
+        return true;
+    }
+
+    // Too many instructions, unknown ones and reserved bits stop the 3D engine even before anything
+    // is drawn. Other mistakes in a shader give wrong pixels at worst.
+    bool Shader(UINT32 d, UINT32 n)
+    {
+        UINT32 calculations = 0, reads = 0, declarations = 0;
+        sampled = 0;
+        for (UINT32 i = 0; i < n; i += 3)
+        {
+            const UINT32 word = w[d + i], op = word >> 24, type = (word >> 19) & 7, number = (word >> 14) & 0x1f;
+            if (op == 0x19)
+            {
+                // Coordinates and colors or samplers
+                if (!(type == 1 && number <= 10) && !(type == 3 && number < 16)) return false;
+                ++declarations;
+                continue;
+            }
+            // Results go to R0..R15, the color, the depth or U0..U2.
+            if (op > 0x18 || !(type == 0 ? number < 16 : type == 4 || type == 5 ? !number : type == 6 && number < 3))
+                return false;
+            if (op < 0x15) ++calculations;
+            else
+            {
+                ++reads;
+                if (op != 0x18) sampled |= 1u << (word & 0xf); // TEXKILL reads no texture
+            }
+        }
+        haveShader = calculations <= 64 && reads <= 32 && declarations <= 27;
+        return haveShader;
+    }
+
+    bool Textures() const
+    {
+        if (!haveShader || (sampled & ~samplers)) return false;
+        for (UINT32 i = 0; i < 16; ++i)
+            if ((sampled & (1u << i)) && !(maps & (1u << samplerMap[i]))) return false;
         return true;
     }
 
@@ -235,11 +341,14 @@ private:
                 if (w[d]) return false;
             }
             else if (i == 1) s1 = w[d];
+            else if (i == 2) s2 = w[d];
+            else if (i == 4) s4 = w[d];
             else if (i == 5) s5 = w[d];
             else if (i == 6) s6 = w[d];
             immediates |= 1u << i;
             ++d;
         }
+        vertexWords = Gen3VertexWords(s2, s4); // Only drawing needs a valid one
         return true;
     }
 
@@ -273,12 +382,14 @@ private:
         if ((writesColor && !color.Set) || (usesDepth && !depth.Set)) return false;
         if (color.Set && !Target(color, colorCpp)) return false;
         if (depth.Set && !Target(depth, depthCpp)) return false;
-        if (!(h & (1u << 23))) return true;
+        if (type == 0xa) return true;
+        if (!vertexWords || !Textures()) return false;
+        if (!(h & (1u << 23))) return !(n % vertexWords) && Gen3Complete(type, n / vertexWords);
 
         // Vertices come from S0. S1 holds the width and pitch in words.
         const UINT32 width = (s1 >> 24) & 0x3f, pitch = (s1 >> 16) & 0x3f;
-        if (!vertex.Set || !width || pitch < width) return false;
         const UINT32 count = h & 0xffff;
+        if (!vertex.Set || width != vertexWords || pitch < width || !Gen3Complete(type, count)) return false;
         UINT32 last = 0;
         if (h & (1u << 17))
         {
@@ -310,8 +421,9 @@ private:
         switch ((h >> 16) & 0xff)
         {
         case 0x00: return Maps(h, d);
-        case 0x01: return w[d] <= 0xffff && Gen3BitCount(w[d]) * 3 == (h & 0xffff);
+        case 0x01: return Samplers(h, d);
         case 0x04: return Immediates(h, d);
+        case 0x05: return Shader(d, n);
         case 0x06: return Gen3BitCount(w[d]) * 4 == (h & 0xffff);
         case 0x07: return !w[d];
         case 0x80:

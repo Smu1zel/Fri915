@@ -4,6 +4,9 @@
 #include <cstring>
 typedef unsigned long ULONG;
 typedef unsigned int UINT32;
+typedef unsigned short USHORT;
+typedef unsigned char UCHAR, BOOLEAN;
+typedef unsigned long long ULONGLONG;
 typedef long LONG;
 struct RECT { LONG left, top, right, bottom; };
 #include "../kmd/hw/intel_render.hxx"

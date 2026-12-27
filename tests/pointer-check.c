@@ -168,6 +168,7 @@ static BOOL at(int x, int y)
 
 static void stress(void)
 {
+    const int width = GetSystemMetrics(SM_CXSCREEN), height = GetSystemMetrics(SM_CYSCREEN);
     HCURSOR cursors[TYPES];
     for (int i = 0; i < (int)TYPES; ++i)
     {
@@ -179,7 +180,7 @@ static void stress(void)
     double start = now();
     while (now() - start < 3e6)
     {
-        SetCursorPos(rand() % 1280, rand() % 720);
+        SetCursorPos(rand() % width, rand() % height);
         ++moves;
     }
     printf("move          %6.1f us\n", (now() - start) / moves);
@@ -189,12 +190,13 @@ static void stress(void)
     while (now() - start < 3e6)
     {
         SetCursor(cursors[shapes++ % TYPES]);
-        if (shapes % 16 == 0) SetCursorPos(rand() % 1280, rand() % 720);
+        if (shapes % 16 == 0) SetCursorPos(rand() % width, rand() % height);
     }
     printf("change shape  %6.1f us\n", (now() - start) / shapes);
 
     /* Every edge and corner with every shape */
-    static const POINT edges[] = { {0,0}, {640,0}, {1279,0}, {1279,360}, {1279,719}, {640,719}, {0,719}, {0,360} };
+    const int right = width - 1, bottom = height - 1;
+    const POINT edges[] = { {0,0}, {width/2,0}, {right,0}, {right,height/2}, {right,bottom}, {width/2,bottom}, {0,bottom}, {0,height/2} };
     BOOL ok = TRUE;
     for (int i = 0; i < (int)TYPES; ++i)
         for (int e = 0; e < 8; ++e)
@@ -228,7 +230,7 @@ static void stress(void)
         ChangeDisplaySettings(NULL, 0);
         pump(500);
     }
-    check(GetSystemMetrics(SM_CXSCREEN) >= 1280, "back in the desktop mode");
+    check(GetSystemMetrics(SM_CXSCREEN) == width && GetSystemMetrics(SM_CYSCREEN) == height, "back in the desktop mode");
 
     for (int i = 0; i < 3; ++i) DestroyCursor(cursors[i]);
 }

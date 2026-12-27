@@ -184,6 +184,39 @@ static void test_basic(void)
     CHECK("culling, lines and points", 1, {50, 50, 0x09c85a}, {150, 50, 0}, {150, 150, 0xffffff}, {250, 50, 0xffffff});
 }
 
+// Programs may ask for half a triangle. The driver has to leave it out: the kernel refuses such a stream
+// together with everything else in it, because the chip would hang.
+static void test_incomplete(void)
+{
+    static const GLfloat at[8][2] = {{20, 20}, {60, 20}, {60, 60}, {20, 60}, {80, 20}, {120, 20}, {120, 60}, {80, 60}};
+    static const GLushort order[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    int smooth, mode, n, i;
+    reset();
+    glColor3ub(200, 10, 20); rect(0, 120, 160, 240, 0);
+    glColor3ub(0, 0, 0);
+    glVertexPointer(2, GL_FLOAT, 0, at);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    for (smooth = 0; smooth < 2; ++smooth)
+    {
+        // Wide and stippled lines and outlines take another way through the driver.
+        if (smooth) { glLineWidth(5); glPointSize(9); glLineStipple(1, 0x5555); glEnable(GL_LINE_STIPPLE); glPolygonMode(GL_BACK, GL_LINE); }
+        for (mode = GL_POINTS; mode <= GL_POLYGON; ++mode)
+            for (n = 0; n <= 8; ++n)
+            {
+                glDrawArrays(mode, 0, n);
+                glDrawElements(mode, n, GL_UNSIGNED_SHORT, order);
+                glBegin(mode);
+                for (i = 0; i < n; ++i) glVertex2fv(at[i]);
+                glEnd();
+            }
+    }
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glDisable(GL_LINE_STIPPLE);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glColor3ub(30, 180, 40); rect(160, 120, 320, 240, 0);
+    CHECK("incomplete shapes", 1, {40, 200, 0xc80a14}, {240, 200, 0x1eb428}, {40, 40, 0}, {240, 40, 0});
+}
+
 static void test_textures(void)
 {
     static unsigned grid[100 * 50];
@@ -369,6 +402,98 @@ static void test_shaders(void)
     CHECK("12-tap shadow", 2, {40, 100, 0x00ff00}, {160, 100, 0xffff00}, {250, 100, 0});
 }
 
+// Shaders up to the longest that the hardware takes, into the window and into an RGBA texture. For the texture
+// the driver has to exchange red and blue, and the longest shader has no room for one more instruction.
+static void test_long_shaders(void)
+{
+    static const char* const ends[] = {
+        "gl_FragColor = s;", "gl_FragColor.xyz = s.zxy * c.xyx; gl_FragColor.w = 1.0;",
+        "gl_FragColor = vec4(dot(s, c), s.y * c.x, max(s.z, s.x), 1.0);", "gl_FragColor.zy = s.xz + v.xx; gl_FragColor.xw = s.yw * c.yw;"};
+    static const float c[4] = {.5f, .75f, .25f, 1};
+    GLuint fb, vs = p_glCreateShader(GL_VERTEX_SHADER);
+    const char* source = "varying vec4 v; void main() { v = vec4(0.05, 0.2, 0.45, 0.0) + gl_Vertex.xyxy * 0.0001; gl_Position = ftransform(); }";
+    int end, n, longest[4] = {0}, bad = 0;
+    reset();
+    p_glShaderSource(vs, 1, &source, NULL);
+    p_glCompileShader(vs);
+    p_glGenFramebuffersEXT(1, &fb);
+    texture(GL_TEXTURE_2D, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    p_glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fb);
+    p_glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, 0, 0);
+    {
+        GLint t;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &t);
+        p_glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, t, 0);
+    }
+    for (end = 0; end < 4; ++end)
+        for (n = 54; n < 66; ++n)
+        {
+            static char text[4096];
+            unsigned char got[2][4];
+            GLuint p = p_glCreateProgram(), fs = p_glCreateShader(GL_FRAGMENT_SHADER);
+            GLint ok;
+            int i;
+            strcpy(text, "uniform vec4 c; varying vec4 v; void main() { vec4 s = v;\n");
+            for (i = 0; i < n; ++i) strcat(text, "s = s.yzxw * c.xyxx + v;\n");
+            strcat(strcat(text, ends[end]), "}");
+            source = text;
+            p_glShaderSource(fs, 1, &source, NULL);
+            p_glCompileShader(fs);
+            p_glAttachShader(p, vs);
+            p_glAttachShader(p, fs);
+            p_glLinkProgram(p);
+            p_glGetProgramiv(p, GL_LINK_STATUS, &ok);
+            if (!ok) break; // Too long
+            longest[end] = n;
+            p_glUseProgram(p);
+            p_glUniform4fv(p_glGetUniformLocation(p, "c"), 1, c);
+            for (i = 0; i < 2; ++i)
+            {
+                p_glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, i ? fb : 0);
+                glClearColor(1, 0, 1, 1); // Stays if the driver loses the shader and all that is sent with it
+                glClear(GL_COLOR_BUFFER_BIT);
+                glFinish();
+                rect(0, 0, 100, 100, 0);
+                glReadPixels(50, 50, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got[i]);
+            }
+            for (i = 0; i < 3 && abs(got[0][i] - got[1][i]) <= 1; ++i) {}
+            if (!offline && (i < 3 || !(got[0][0] | got[0][1] | got[0][2])))
+            {
+                printf("  end %d, %d steps: %02x%02x%02x in the window, %02x%02x%02x in the texture\n", end, n, got[0][0],
+                       got[0][1], got[0][2], got[1][0], got[1][1], got[1][2]);
+                bad = 1;
+            }
+        }
+    printf("%s long shaders, up to %d, %d, %d and %d steps\n", bad ? "FAIL" : "PASS", longest[0], longest[1], longest[2], longest[3]);
+    failures += bad;
+    reset();
+}
+// A new context that makes textures and clears the window before it draws anything. The driver makes the smaller
+// levels with the 3D engine, and has to forget that texture although no shader of the program is there yet.
+static void test_first_clear(void)
+{
+    const HGLRC old = wglGetCurrentContext(), fresh = wglCreateContext(dc);
+    int i;
+    wglMakeCurrent(dc, fresh);
+    for (i = 0; i < 4; ++i)
+    {
+        glBindTexture(GL_TEXTURE_2D, 1 + i);
+        glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, solid(256 * 256, 0xff00ff00));
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if (i & 1) glFinish();
+        glClearColor(0, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glFinish();
+    }
+    glOrtho(0, W, 0, H, -1, 1);
+    glColor3ub(255, 0, 0);
+    rect(0, 0, 100, 100, 0);
+    CHECK("clear in a new context", 1, {50, 50, 0xff0000}, {200, 150, 0x0000ff});
+    wglMakeCurrent(dc, old);
+    wglDeleteContext(fresh);
+}
 static void test_targets(void)
 {
     GLuint fb, color, depth;
@@ -1013,9 +1138,12 @@ int main(int argc, char** argv)
     else
     {
         test_basic();
+        test_incomplete();
         test_textures();
         test_shaders();
-        test_targets();
+        test_long_shaders();
+    test_first_clear();
+    test_targets();
         test_vertex_textures();
         test_intel();
         if (argc > 1 && !strcmp(argv[1], "gl3")) test_gl3();

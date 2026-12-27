@@ -1,8 +1,11 @@
 /* MS-PL. Does the driver bring a GPU back that has stopped?
  *
  *   hang-check slow          work that takes minutes. Windows gives up after two seconds.
- *   hang-check stream <n>    a stream that the kernel accepts but the 3D engine may not, see bad()
  *   hang-check gl            an OpenGL frame that takes minutes, and the frames after it
+ *   hang-check probe [n] [m] vertices of every kind, right and wrong ones. The kernel has to refuse the wrong
+ *                            ones, and the GPU has to draw after each of the others.
+ *   hang-check bits [seed]   changes every bit of a good stream, then several words at random, for a minute.
+ *                            What the kernel accepts must not stop the GPU. Pixels may be wrong.
  *
  * Every hang makes the screen flicker. Windows stops the PC at the sixth one within a minute.
  * A Direct3D 9 device and an OpenGL context live through it, as those of other programs would.
@@ -207,31 +210,70 @@ static void build(DEVICE* d, unsigned quads, unsigned instructions, UINT32 color
     }
 }
 
-// Accepted by the kernel, which does not look into shaders and vertex formats
-static const char* bad(DEVICE* d, int n)
+// Vertices of a triangle or line in every format that matters here. S1 is the size of a vertex, S2 has the
+// texture coordinates and S4 the rest. A list without the element bit holds the vertices themselves.
+typedef struct { const char* what; int good; UINT32 s1, s2, s4, head, data[12], words; } PROBE;
+#define FMT 0xffffffff, 0x00902440
+#define SIZE4 0x04040000, FMT
+#define ABC {0x00010000, 0x00030002}, 2
+static const PROBE probes[] = {
+    {"triangle list, 3 vertices", 1, SIZE4, 0x7f820003, ABC},
+    {"triangle list, 1", 0, SIZE4, 0x7f820001, ABC - 1},
+    {"triangle list, 2", 0, SIZE4, 0x7f820002, ABC - 1},
+    {"triangle list, 4", 0, SIZE4, 0x7f820004, ABC},
+    {"triangle list in sequence, 3", 1, SIZE4, 0x7f800003, {0}, 1},
+    {"triangle list in sequence, 2", 0, SIZE4, 0x7f800002, {0}, 1},
+    {"triangle strip, 3", 1, SIZE4, 0x7f860003, ABC},
+    {"triangle strip, 2", 0, SIZE4, 0x7f860002, ABC - 1},
+    {"reversed triangle strip, 3", 1, SIZE4, 0x7f8a0003, ABC},
+    {"reversed triangle strip, 1", 0, SIZE4, 0x7f8a0001, ABC - 1},
+    {"triangle fan, 3", 1, SIZE4, 0x7f8e0003, ABC},
+    {"triangle fan, 2", 0, SIZE4, 0x7f8e0002, ABC - 1},
+    {"polygon, 3", 1, SIZE4, 0x7f920003, ABC},
+    {"polygon, 2", 0, SIZE4, 0x7f920002, ABC - 1},
+    {"line list, 2", 1, SIZE4, 0x7f960002, ABC - 1},
+    {"line list, 1", 0, SIZE4, 0x7f960001, ABC - 1},
+    {"line list, 3", 0, SIZE4, 0x7f960003, ABC},
+    {"line strip, 2", 1, SIZE4, 0x7f9a0002, ABC - 1},
+    {"line strip, 1", 0, SIZE4, 0x7f9a0001, ABC - 1},
+    {"rectangle list, 3", 1, SIZE4, 0x7f9e0003, ABC},
+    {"rectangle list, 2", 0, SIZE4, 0x7f9e0002, ABC - 1},
+    {"point list, 1", 1, SIZE4, 0x7fa20001, ABC - 1},
+    {"inline triangle", 1, SIZE4, 0x7f00000b, {0}, 12},
+    {"inline triangle, one word short", 0, SIZE4, 0x7f00000a, {0}, 11},
+    {"inline triangle, one vertex", 0, SIZE4, 0x7f000003, {0}, 4},
+    {"vertices one word short", 0, 0x03040000, FMT, 0x7f820003, ABC},
+    {"vertices three words short", 0, 0x01010000, FMT, 0x7f820003, ABC},
+    {"vertices one word long", 0, 0x05050000, FMT, 0x7f820003, ABC},
+    {"a coordinate that is not in the vertex", 0, 0x04040000, 0xfffffff0, 0x00902440, 0x7f820003, ABC},
+    {"a coordinate that is", 1, 0x06060000, 0xfffffff0, 0x00902440, 0x7f820003, ABC},
+    {"all kinds of coordinates", 1, 0x0f0f0000, 0xff543210, 0x009020c0, 0x7f820003, ABC},
+    {"an unknown kind of coordinate", 0, 0x06060000, 0xfffffff6, 0x00902440, 0x7f820003, ABC},
+    {"position, width, colors, offset and fog", 1, 0x09090000, 0xffffffff, 0x00903e84, 0x7f820003, ABC},
+    {"position without depth", 1, 0x03030000, 0xffffffff, 0x00902100, 0x7f820003, ABC},
+    {"no position", 0, 0x01010000, 0xffffffff, 0x00902400, 0x7f820003, ABC},
+    {"an unknown kind of position", 0, 0x04040000, 0xffffffff, 0x00902540, 0x7f820003, ABC},
+    {"an impossible vertex format", 0, 0x04040000, 0xffffffff, 0xffffffff, 0x7f820003, ABC},
+};
+
+static unsigned find(UINT32 word)
 {
     unsigned i;
+    for (i = 0; words[i] != word; ++i) {}
+    return i;
+}
+
+static void change(DEVICE* d, const PROBE* p)
+{
+    unsigned s;
     build(d, 1, 1, 0xffffffff);
-    for (i = 0; i < count && words[i] >> 16 != 0x7d05; ++i) {}
-    switch (n)
-    {
-    case 0: words[i + 1] = 0x1f000000; return "an unknown shader instruction";
-    case 1: words[i + 7] = 0x15000000; words[i + 8] = 0x0f000000; return "a texture read without a texture";
-    case 2: words[i + 7] = 0x02003c00; return "a shader without a color";
-    case 3: // S1: one word for each vertex, of which the format needs four
-        for (i = 0; words[i] != 0x04040000; ++i) {}
-        words[i] = 0x01010000;
-        return "vertices that are too short";
-    case 4:
-        for (i = 0; words[i] != 0x00902440; ++i) {}
-        words[i] = 0xffffffff;
-        return "an impossible vertex format";
-    case 5:
-        words[count - 4] = 0x7f820001;
-        count -= 2;
-        return "a triangle list with one vertex";
-    }
-    return NULL;
+    s = find(0x04040000);
+    words[s] = p->s1;
+    words[s + 1] = p->s2;
+    words[s + 3] = p->s4;
+    count -= 4; // The two triangles
+    EMIT(p->head);
+    emit(p->words, p->data);
 }
 
 static int draws(DEVICE* d, UINT32 color)
@@ -319,6 +361,151 @@ static HGLRC glStart(HDC dc)
     return gl;
 }
 
+// Did the GPU get over this stream? If not, a new device and time, as six hangs within a minute stop Windows.
+static int survives(DEVICE* d, int quiet)
+{
+    static unsigned n;
+    const UINT32 color = 0xff000000 | ++n * 0x010305;
+    if (draws(d, color) || (quiet && state(d) == D3DKMT_DEVICEEXECUTION_ACTIVE && draws(d, color))) return 1;
+    printf("  this device is %s\n", states[state(d) & 7]);
+    Sleep(12000);
+    stop(d);
+    start(d, SMALL);
+    return 0;
+}
+
+#define TEXLD 0x15000000, 0x01100000, 0          // R0 from S0 at T8
+#define MUL 0x03003c00, 0x01232801, 0x23000000   // R0 *= T8
+
+// A clear, then a quad with a texture. The body of the shader ends up in R0.
+static void rich(DEVICE* d, const UINT32* body, unsigned times)
+{
+    build(d, 1, 1, 0xffffffff);
+    count -= 4;
+    EMIT(0x7d000003, 1);
+    address(VERTEX, 0); // Its contents do not matter
+    EMIT(31 << 21 | 31 << 10 | 3 << 7, 31 << 21);
+    EMIT(0x7d010003, 1, 0, 1 << 5, 0);
+    EMIT(0x7d050000 | (3 * (4 + times) - 1), 0x190a3c00, 0, 0, 0x19180000, 0, 0, TEXLD); // DCL T8 (diffuse), DCL S0
+    while (times--) emit(3, body);
+    EMIT(0x02203c00, 0x01230000, 0); // MOV oC, R0
+    EMIT(0x7d9c0005, 0x00010004, 0, 0, 0xff102030, 0, 0);
+    EMIT(0x7f280005, 0x42800000, 0x42800000, 0, 0x42800000, 0, 0); // 64 by 64
+    EMIT(0x7f820006, 0x00010000, 0x00000002, 0x00030002);
+}
+
+// One instruction, as often as given
+typedef struct { const char* what; int good; UINT32 body[3]; unsigned times; } SHADER;
+static const SHADER shaders[] = {
+    {"a good shader", 1, {MUL}, 1},
+    {"no channels to write", 1, {0x03000000, 0x01232801, 0x23000000}, 1},
+    {"no channels to write, DP3", 1, {0x06000000, 0x01232801, 0x23000000}, 1},
+    {"no operation", 1, {0, 0, 0}, 1},
+    {"reserved bits", 0, {0x63003c00, 0x01232801, 0x23000000}, 1},
+    {"instruction 1a", 0, {0x1a003c00, 0x01232801, 0x23000000}, 1},
+    {"instruction 1f", 0, {0x1f003c00, 0x01232801, 0x23000000}, 1},
+    {"into a coordinate", 0, {0x03083c00, 0x01232801, 0x23000000}, 1},
+    {"into a constant", 0, {0x03103c00, 0x01232801, 0x23000000}, 1},
+    {"into a sampler", 0, {0x03183c00, 0x01232801, 0x23000000}, 1},
+    {"into color 1", 0, {0x03207c00, 0x01232801, 0x23000000}, 1},
+    {"into depth", 1, {0x03283c00, 0x01232801, 0x23000000}, 1},
+    {"into U0", 1, {0x03303c00, 0x01232801, 0x23000000}, 1},
+    {"into U3", 0, {0x0330fc00, 0x01232801, 0x23000000}, 1},
+    {"into U12", 0, {0x03333c00, 0x01232801, 0x23000000}, 1},
+    {"into register type 7", 0, {0x03383c00, 0x01232801, 0x23000000}, 1},
+    {"from a sampler", 1, {0x03003d80, 0x01232801, 0x23000000}, 1},
+    {"from register type 7", 1, {0x03003f80, 0x01232801, 0x23000000}, 1},
+    {"from R31", 1, {0x03003c7c, 0x01232801, 0x23000000}, 1},
+    {"from T0, not declared", 1, {0x03003c80, 0x01232801, 0x23000000}, 1},
+    {"from T15", 1, {0x03003cbc, 0x01232801, 0x23000000}, 1},
+    {"a coordinate declared twice", 1, {0x190a3c00, 0, 0}, 1},
+    {"a declaration without channels", 1, {0x19080000, 0, 0}, 1},
+    {"a temporary declared", 0, {0x19003c00, 0, 0}, 1},
+    {"a texture read into nothing", 0, {0x15080000, 0x01100000, 0}, 1},
+    {"a texture read at a sampler", 1, {0x15000000, 0x03000000, 0}, 1},
+    {"64 calculations", 1, {MUL}, 63},
+    {"65 calculations", 0, {MUL}, 64},
+    {"100 calculations", 0, {MUL}, 99},
+    {"27 declarations", 1, {0x190a3c00, 0, 0}, 25},
+    {"28 declarations", 0, {0x190a3c00, 0, 0}, 26},
+    {"reserved bits, DP3 into R5", 0, {0x66014140, 0x01232801, 0x23000000}, 1},
+    {"32 texture reads", 1, {TEXLD}, 31},
+    {"33 texture reads", 0, {TEXLD}, 32},
+    {"4 dependent texture reads", 1, {0x15000000, 0, 0}, 3},
+    {"5 dependent texture reads", 1, {0x15000000, 0, 0}, 4},
+    {"12 dependent texture reads", 1, {0x15000000, 0, 0}, 11},
+};
+
+static int probe(int from, int to)
+{
+    DEVICE d;
+    int i;
+    start(&d, SMALL);
+    result(draws(&d, 0xff336699), "draws before");
+    for (i = from; i < to && i < ARRAYSIZE(probes) + ARRAYSIZE(shaders); ++i)
+    {
+        NTSTATUS status;
+        int alive;
+        char text[160];
+        const SHADER* s = i < ARRAYSIZE(probes) ? NULL : &shaders[i - ARRAYSIZE(probes)];
+        if (s) rich(&d, s->body, s->times);
+        else change(&d, &probes[i]);
+        status = submit(&d);
+        alive = survives(&d, 0);
+        sprintf(text, "%2d %s: %s%s", i, s ? s->what : probes[i].what, status ? "refused" : "accepted", alive ? "" : ", HANG");
+        result(alive && !status == (s ? s->good : probes[i].good), text);
+    }
+    stop(&d);
+    printf("%s hang-check: %u failures\n", failures ? "FAIL" : "PASS", failures);
+    return failures != 0;
+}
+
+static UINT32 next(UINT32* seed)
+{
+    *seed = *seed * 1664525 + 1013904223;
+    return *seed >> 8;
+}
+
+static int bits(UINT32 seed)
+{
+    static const UINT32 mul[] = {MUL};
+    DEVICE d;
+    const DWORD t0 = GetTickCount();
+    unsigned sent = 0, refused = 0, hangs = 0, total;
+    start(&d, SMALL);
+    result(draws(&d, 0xff336699), "draws before");
+    rich(&d, mul, 1);
+    total = count * 32;
+    result(!submit(&d) && survives(&d, 0), "the unchanged stream");
+    // Every single bit, then up to three changed words: other bits, words from elsewhere or anything
+    for (; hangs < 4 && GetTickCount() - t0 < 55000; ++sent)
+    {
+        unsigned at[3], n = sent < total ? 1 : 1 + next(&seed) % 3, i;
+        UINT32 good[3], bad[3];
+        rich(&d, mul, 1);
+        for (i = 0; i < n; ++i)
+        {
+            const UINT32 kind = next(&seed) % 3, r = next(&seed);
+            at[i] = sent < total ? sent / 32 : next(&seed) % count;
+            good[i] = words[at[i]];
+            if (sent < total) words[at[i]] ^= 1u << sent % 32;
+            else words[at[i]] = !kind ? good[i] ^ 1u << r % 32 : kind == 1 ? words[r % count] : r << 16 ^ next(&seed);
+            bad[i] = words[at[i]];
+        }
+        if (submit(&d)) { ++refused; continue; }
+        if (survives(&d, 1)) continue;
+        ++hangs;
+        printf("HANG stream %u:", sent);
+        rich(&d, mul, 1); // Shows what the words belong to
+        for (i = 0; i < n; ++i) printf(" word %u %08x instead of %08x after %08x", at[i], bad[i], good[i], at[i] ? words[at[i] - 1] : 0);
+        puts("");
+    }
+    printf("%u streams, all %u bits: %s, %u refused, %u hangs\n", sent, total, sent < total ? "no" : "yes", refused, hangs);
+    result(!hangs && sent >= total, "no hang");
+    stop(&d);
+    printf("%s hang-check: %u failures\n", failures ? "FAIL" : "PASS", failures);
+    return failures != 0;
+}
 typedef GLuint (APIENTRY* CREATE)(GLenum);
 typedef void (APIENTRY* SOURCE)(GLuint, GLsizei, const char* const*, const GLint*);
 typedef void (APIENTRY* OBJECT)(GLuint);
@@ -384,17 +571,22 @@ int main(int argc, char** argv)
     HGLRC gl;
     HRESULT hr;
     NTSTATUS status;
-    const char* what = "work without an end";
     double waited;
     D3DKMT_DEVICEEXECUTION_STATE now;
     setvbuf(stdout, NULL, _IONBF, 0);
     if (!strcmp(mode, "gl")) return glHang();
-    if (strcmp(mode, "slow") && strcmp(mode, "stream")) { puts("hang-check slow | stream <n> | gl"); return 2; }
+    if (strcmp(mode, "slow") && strcmp(mode, "probe") && strcmp(mode, "bits"))
+    {
+        puts("hang-check slow | gl | probe [from] [to] | bits [seed]");
+        return 2;
+    }
 
     open.hDc = CreateDCA("DISPLAY", NULL, NULL, NULL);
     must("OpenAdapter", D3DKMTOpenAdapterFromHdc(&open));
     adapter = open.hAdapter;
-    start(&victim, *mode == 's' && mode[1] == 'l' ? LARGE : SMALL);
+    if (*mode == 'p') return probe(n, argc > 3 ? atoi(argv[3]) : 1000);
+    if (*mode == 'b') return bits(n);
+    start(&victim, LARGE);
     start(&other, SMALL);
     result(draws(&victim, 0xff336699) && draws(&other, 0xffcc9966), "both devices draw before the hang");
 
@@ -413,9 +605,8 @@ int main(int argc, char** argv)
     printf("OpenGL: %s\n", glGetString(GL_RENDERER));
     result(glDraws(dc, 0.2f), "OpenGL draws before the hang");
 
-    if (victim.side == LARGE) build(&victim, 2500, 60, 0xff336699);
-    else if (!(what = bad(&victim, n))) { puts("no such stream"); return 2; }
-    printf("%s, %u words\n", what, count);
+    build(&victim, 2500, 60, 0xff336699);
+    printf("work without an end, %u words\n", count);
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t0);
     status = submit(&victim);
@@ -426,7 +617,7 @@ int main(int argc, char** argv)
         now = state(&victim);
         QueryPerformanceCounter(&t1);
         waited = (double)(t1.QuadPart - t0.QuadPart) / f.QuadPart;
-    } while (now == D3DKMT_DEVICEEXECUTION_ACTIVE && waited < (victim.side == LARGE ? 20 : 6));
+    } while (now == D3DKMT_DEVICEEXECUTION_ACTIVE && waited < 20);
     printf("after %.1f s: this device is %s\n", waited, states[now < 7 ? now : 0]);
     if (now == D3DKMT_DEVICEEXECUTION_ACTIVE && draws(&victim, 0xff336699))
     {
