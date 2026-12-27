@@ -1939,7 +1939,10 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3FixTiming,
     Gen3WatchMonitors,
     Gen3SeenMonitors,
-    Gen3FindMonitor
+    Gen3FindMonitor,
+    Gen3PanelHasBacklight,
+    Gen3PanelGetBrightness,
+    Gen3PanelSetBrightness
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

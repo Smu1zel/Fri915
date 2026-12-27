@@ -130,6 +130,9 @@ typedef struct _INTEL_HW_OPS
     BOOLEAN  (*WatchMonitors)(_Inout_ INTEL_HW_DEVICE* Dev);
     ULONG    (*SeenMonitors)(_Inout_ INTEL_HW_DEVICE* Dev);
     BOOLEAN  (*FindMonitor)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
+    BOOLEAN  (*HasBacklight)(_In_ const INTEL_HW_DEVICE* Dev);
+    NTSTATUS (*GetBrightness)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ PUCHAR Brightness);
+    NTSTATUS (*SetBrightness)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightness);
 } INTEL_HW_OPS;
 
 // What the GPU was doing when it stopped
@@ -152,6 +155,7 @@ typedef struct _INTEL_HW_DEVICE
 
     const INTEL_CHIP_INFO* ChipInfo;
     const INTEL_HW_OPS*    Ops;
+    DXGKRNL_INTERFACE      DxgkInterface;
 
     // PCI Memory Regions
     PHYSICAL_ADDRESS       MmioPhys;
@@ -209,7 +213,10 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  PanelDpll;       // As set by the BIOS, zero if the panel was dark
     ULONG                  PanelDivisors;
     ULONG                  PanelPort;       // LVDS register without the border bit
-    ULONG                  Backlight;       // BLC_PWM_CTL while the panel is on
+    ULONG                  BacklightCtl;    // Saved BLC_PWM_CTL frequency/mode/polarity bits
+    ULONG                  BacklightLevel;  // Current hardware PWM level (0..max)
+    UCHAR                  Brightness;      // Current Windows brightness percentage (0..100)
+    BOOLEAN                BrightnessSet;   // TRUE once initialized or set by Windows
     USHORT                 Gcfgc;           // Clock settings in the configuration space
     USHORT                 Ggc;             // Says how much memory the BIOS keeps for graphics
     ULONG                  StolenBase;      // Physical address of that memory
@@ -398,6 +405,11 @@ VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN
 
 // Signal to the monitor. Setting a mode turns it on.
 VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
+
+// Internal panel backlight brightness (0..100) for DXGK_BRIGHTNESS_INTERFACE.
+BOOLEAN  IntelHwHasBacklight(_In_ const INTEL_HW_DEVICE* Dev);
+NTSTATUS IntelHwGetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ PUCHAR Brightness);
+NTSTATUS IntelHwSetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightness);
 
 // The output always gets this timing, before the mode list is filled. Fails without room for two
 // pictures of its size in the aperture.

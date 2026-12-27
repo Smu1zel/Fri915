@@ -38,12 +38,146 @@ static __inline ULONG DutyMask(_In_ const INTEL_HW_DEVICE* Dev)
     return Dev->ChipInfo->IsPineview ? 0xFFFEu : 0xFFFFu; // Bit 0 is the polarity on Pineview
 }
 
+static __inline BOOLEAN IsBacklightInverted(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Ctl)
+{
+    return Dev->ChipInfo->IsPineview && (Ctl & GEN3_BLC_PNV_POLARITY) != 0;
+}
+
+static __inline BOOLEAN IsBacklightLegacy(_In_ ULONG Ctl)
+{
+    return (Ctl & GEN3_BLC_LEGACY_MODE) != 0;
+}
+
+static __inline ULONG PwmMax(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Ctl)
+{
+    return Dev->ChipInfo->IsPineview ? (Ctl >> 17) : ((Ctl >> 16) & ~1u);
+}
+
+static __inline ULONG BacklightMax(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Ctl)
+{
+    return PwmMax(Dev, Ctl);
+}
+
+static UCHAR ReadLbb(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    UCHAR Lbb = 0xFF;
+    ULONG BytesRead = 0;
+    if (Dev->DxgkInterface.DxgkCbReadDeviceSpace != NULL &&
+        NT_SUCCESS(Dev->DxgkInterface.DxgkCbReadDeviceSpace(
+            Dev->DxgkInterface.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &Lbb, GEN3_PCI_LBB, sizeof(Lbb), &BytesRead)) &&
+        BytesRead == sizeof(Lbb))
+    {
+        return Lbb;
+    }
+    return 0xFF;
+}
+
+static VOID WriteLbb(_In_ const INTEL_HW_DEVICE* Dev, _In_ UCHAR Lbb)
+{
+    PAGED_CODE();
+
+    ULONG BytesWritten = 0;
+    if (Dev->DxgkInterface.DxgkCbWriteDeviceSpace != NULL &&
+        NT_SUCCESS(Dev->DxgkInterface.DxgkCbWriteDeviceSpace(
+            Dev->DxgkInterface.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &Lbb, GEN3_PCI_LBB, sizeof(Lbb), &BytesWritten)) &&
+        BytesWritten == sizeof(Lbb))
+    {
+        return;
+    }
+    PCI_SLOT_NUMBER Slot;
+    Slot.u.AsULONG = 0;
+    Slot.u.bits.DeviceNumber = 2;
+#pragma warning(suppress : 4996)
+    HalSetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &Lbb, GEN3_PCI_LBB, sizeof(Lbb));
+}
+
+static ULONG ReadBacklightLevel(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Ctl)
+{
+    PAGED_CODE();
+
+    const ULONG Pwm = PwmMax(Dev, Ctl);
+    if (!Pwm) return 0;
+    ULONG RawDuty = Dev->ChipInfo->IsPineview ? ((Ctl & 0xFFFEu) >> 1) : (Ctl & 0xFFFFu);
+    if (IsBacklightLegacy(Ctl) && !Dev->ChipInfo->IsPineview) RawDuty &= ~1u;
+    return IsBacklightInverted(Dev, Ctl)
+        ? (RawDuty >= Pwm ? 0 : Pwm - RawDuty)
+        : (RawDuty > Pwm ? Pwm : RawDuty);
+}
+
+static VOID WriteBacklightLevel(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Level)
+{
+    PAGED_CODE();
+
+    ULONG Ctl = IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL);
+    if (!PwmMax(Dev, Ctl) && Dev->BacklightCtl) Ctl = Dev->BacklightCtl;
+    const ULONG Pwm = PwmMax(Dev, Ctl);
+    if (!Pwm) return;
+
+    ULONG Duty = Level > Pwm ? Pwm : Level;
+    if (IsBacklightLegacy(Ctl))
+    {
+        // Modulate BLC_PWM_CTL directly; only touch PCI LBB (0xF4) if it was left at zero.
+        if (Duty > 0 && ReadLbb(Dev) == 0) WriteLbb(Dev, 0xFF);
+        if (!Dev->ChipInfo->IsPineview) Duty &= ~1u;
+    }
+
+    const ULONG RawDuty = IsBacklightInverted(Dev, Ctl) ? (Pwm - Duty) : Duty;
+    const ULONG Field = Dev->ChipInfo->IsPineview ? ((RawDuty << 1) & 0xFFFEu) : (RawDuty & 0xFFFFu);
+    IntelWrite32(Dev, INTEL_REG_BLC_PWM_CTL, (Ctl & ~DutyMask(Dev)) | Field);
+    IntelPostingRead32(Dev, INTEL_REG_BLC_PWM_CTL);
+}
+
+// Keep a small minimum floor for slider 0% so users cannot accidentally black out the screen;
+// Gen3PanelPower(FALSE) still writes true 0 to turn the backlight completely off.
+static ULONG LevelFromPercent(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Ctl, _In_ UCHAR Percent)
+{
+    const ULONG Max = BacklightMax(Dev, Ctl);
+    if (!Max) return 0;
+    const ULONG Floor = max(1u, Max / 20u);
+    if (Percent >= 100) return Max;
+    return Floor + (ULONG)((ULONGLONG)(Max - Floor) * Percent / 100u);
+}
+
+static UCHAR PercentFromLevel(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Ctl, _In_ ULONG Level)
+{
+    const ULONG Max = BacklightMax(Dev, Ctl);
+    if (!Max || Level >= Max) return 100;
+    const ULONG Floor = max(1u, Max / 20u);
+    if (Level <= Floor) return 0;
+    return (UCHAR)(((ULONGLONG)(Level - Floor) * 100u + (Max - Floor) / 2u) / (Max - Floor));
+}
+
 static VOID KeepBacklight(_Inout_ INTEL_HW_DEVICE* Dev)
 {
-    // The BIOS changes it for the brightness keys. It reads as dark while we have it off.
+    PAGED_CODE();
+
     const ULONG Value = IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL);
-    if (Value & DutyMask(Dev)) Dev->Backlight = Value;
-    else if (!Dev->Backlight && Value >> 17) Dev->Backlight = Value | (Value >> 17) << 1; // Full
+    if (PwmMax(Dev, Value)) Dev->BacklightCtl = Value & ~DutyMask(Dev);
+    const ULONG Ctl = PwmMax(Dev, Value) ? Value : Dev->BacklightCtl;
+    const ULONG Max = BacklightMax(Dev, Ctl);
+    if (!Max) return;
+
+    const ULONG Level = ReadBacklightLevel(Dev, Value);
+    if (Level)
+    {
+        Dev->BacklightLevel = Level;
+        if (!Dev->BrightnessSet)
+        {
+            Dev->Brightness = PercentFromLevel(Dev, Ctl, Level);
+            Dev->BrightnessSet = TRUE;
+        }
+    }
+    else if (!Dev->BacklightLevel)
+    {
+        Dev->BacklightLevel = Max;
+        if (!Dev->BrightnessSet)
+        {
+            Dev->Brightness = 100;
+            Dev->BrightnessSet = TRUE;
+        }
+    }
 }
 
 BOOLEAN Gen3PanelLit(_Inout_ INTEL_HW_DEVICE* Dev)
@@ -165,7 +299,7 @@ VOID Gen3PanelPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
     if (!On)
     {
         KeepBacklight(Dev);
-        IntelWrite32(Dev, INTEL_REG_BLC_PWM_CTL, IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL) & ~DutyMask(Dev));
+        WriteBacklightLevel(Dev, 0);
     }
     const ULONG Control = IntelRead32(Dev, INTEL_REG_PP_CONTROL) & GEN3_PP_RESET;
     IntelWrite32(Dev, INTEL_REG_PP_CONTROL, GEN3_PP_KEY | Control | (On ? GEN3_PP_ON : 0));
@@ -179,8 +313,76 @@ VOID Gen3PanelPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
         PanelSleepMs(5);
     }
     if (Waited >= 1000) IGFX_LOG_WARN("Panel power %s takes too long, PP_STATUS=%08X", On ? "on" : "off", Status);
-    if (On && Dev->Backlight) IntelWrite32(Dev, INTEL_REG_BLC_PWM_CTL, Dev->Backlight);
-    IntelPostingRead32(Dev, INTEL_REG_BLC_PWM_CTL);
+    if (On && Dev->BacklightLevel) WriteBacklightLevel(Dev, Dev->BacklightLevel);
+}
+
+BOOLEAN Gen3PanelWakeEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
+{
+    PAGED_CODE();
+
+    if (!Dev->ChipInfo->HasPanelPort) return FALSE;
+    if (IntelRead32(Dev, INTEL_REG_PP_STATUS) & GEN3_PP_STATUS_ON) return FALSE;
+    if (!IntelRead32(Dev, INTEL_REG_PP_ON_DELAYS)) return FALSE;
+
+    // Power VDD only (keep backlight off) so the panel's EDID EEPROM can answer on GPIOC.
+    Gen3PanelUnlock(Dev);
+    const ULONG Control = IntelRead32(Dev, INTEL_REG_PP_CONTROL) & GEN3_PP_RESET;
+    IntelWrite32(Dev, INTEL_REG_PP_CONTROL, GEN3_PP_KEY | Control | GEN3_PP_ON);
+    IntelPostingRead32(Dev, INTEL_REG_PP_CONTROL);
+    for (ULONG Waited = 0; Waited < 1000; Waited += 5)
+    {
+        const ULONG Status = IntelRead32(Dev, INTEL_REG_PP_STATUS);
+        if (!(Status & GEN3_PP_STATUS_BUSY) && (Status & GEN3_PP_STATUS_ON)) break;
+        PanelSleepMs(5);
+    }
+    if (NT_SUCCESS(Gen3ReadPanelEdid(Dev, Edid))) return TRUE;
+
+    IntelWrite32(Dev, INTEL_REG_PP_CONTROL, GEN3_PP_KEY | Control);
+    IntelPostingRead32(Dev, INTEL_REG_PP_CONTROL);
+    return FALSE;
+}
+
+BOOLEAN Gen3PanelHasBacklight(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    return Dev->Panel && (Dev->BacklightCtl != 0 || PwmMax(Dev, IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL)) != 0);
+}
+
+NTSTATUS Gen3PanelGetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ PUCHAR Brightness)
+{
+    PAGED_CODE();
+
+    if (!Gen3PanelHasBacklight(Dev)) return STATUS_NOT_SUPPORTED;
+    if (!Dev->BrightnessSet && Dev->Powered) KeepBacklight(Dev);
+    *Brightness = Dev->Brightness;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS Gen3PanelSetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightness)
+{
+    PAGED_CODE();
+
+    if (!Gen3PanelHasBacklight(Dev)) return STATUS_NOT_SUPPORTED;
+    if (Brightness > 100) return STATUS_INVALID_PARAMETER;
+
+    const ULONG Before = Dev->Powered ? IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL) : 0;
+    const ULONG Ctl = Dev->Powered && PwmMax(Dev, Before) ? Before : Dev->BacklightCtl;
+    const ULONG Level = LevelFromPercent(Dev, Ctl, Brightness);
+    Dev->Brightness = Brightness;
+    Dev->BrightnessSet = TRUE;
+    Dev->BacklightLevel = Level;
+
+    // Only write hardware while powered and the panel is lit; otherwise Gen3PanelPower(TRUE) applies it.
+    if (Dev->Powered && Dev->OutputOn)
+    {
+        WriteBacklightLevel(Dev, Level);
+    }
+    const ULONG After = Dev->Powered ? IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL) : 0;
+    IGFX_LOG_INFO("SetBrightness(%u%%): duty=%lu/%lu BLC=%08X->%08X LBB=%02X inv=%u leg=%u on=%u pwr=%u",
+                  Brightness, Level, PwmMax(Dev, Ctl), Before, After, ReadLbb(Dev),
+                  IsBacklightInverted(Dev, Ctl), IsBacklightLegacy(Ctl), Dev->OutputOn, Dev->Powered);
+    return STATUS_SUCCESS;
 }
 
 VOID Gen3PanelDark(_Inout_ INTEL_HW_DEVICE* Dev)

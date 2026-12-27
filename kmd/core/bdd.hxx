@@ -296,6 +296,14 @@ private:
     volatile BOOLEAN m_MonitorStop;
     KMUTEX          m_DisplayMutex;
 
+    // ACPI internal panel UID (_DOD) and brightness methods (_BCL/_BCM/_BQC)
+    ULONG           m_PanelAcpiUid;
+    BOOLEAN         m_AcpiBrightnessProbed;
+    BOOLEAN         m_UseAcpiBrightness;
+    UCHAR           m_AcpiBrightnessLevels[256];
+    UCHAR           m_AcpiBrightnessCount;
+    UCHAR           m_AcpiBrightness;
+
 public:
     // The monitor, its modes and the output only change with this held. At PASSIVE_LEVEL.
     VOID LockDisplay(VOID) { KeWaitForSingleObject(&m_DisplayMutex, Executive, KernelMode, FALSE, NULL); }
@@ -368,6 +376,18 @@ public:
     // Not implemented since no IOCTLs currently handled.
     NTSTATUS DispatchIoRequest(_In_  ULONG                 VidPnSourceId,
                                _In_  VIDEO_REQUEST_PACKET* pVideoRequestPacket);
+
+    NTSTATUS QueryInterface(_In_ PQUERY_INTERFACE QueryInterface);
+    NTSTATUS GetPossibleBrightness(_In_ ULONG BufferSize, _Out_ PUCHAR LevelCount,
+                                   _Out_writes_bytes_to_(BufferSize, *LevelCount) PUCHAR BrightnessLevels);
+    NTSTATUS GetBrightness(_Out_ PUCHAR Brightness);
+    NTSTATUS SetBrightness(_In_ UCHAR Brightness);
+
+private:
+    VOID ProbePanelAcpiUid(VOID);
+    VOID ProbeAcpiBrightness(VOID);
+    BOOLEAN EvalAcpiBqc(_Out_ PUCHAR Brightness);
+public:
 
     // Used to either turn off/on monitor (if possible), or mark that system is going into hibernate
     NTSTATUS SetPowerState(_In_  ULONG              HardwareUid,
@@ -601,6 +621,11 @@ BddDdiDispatchIoRequest(
     _In_  VOID*                 pDeviceContext,
     _In_  ULONG                 VidPnSourceId,
     _In_  VIDEO_REQUEST_PACKET* pVideoRequestPacket);
+
+NTSTATUS
+BddDdiQueryInterface(
+    _In_ CONST PVOID      pDeviceContext,
+    _In_ PQUERY_INTERFACE QueryInterface);
 
 NTSTATUS
 BddDdiSetPowerState(

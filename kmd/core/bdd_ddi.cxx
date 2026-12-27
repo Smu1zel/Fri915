@@ -46,6 +46,7 @@ DriverEntry(
     InitialData.DxgkDdiQueryDeviceDescriptor        = BddDdiQueryDeviceDescriptor;
     InitialData.DxgkDdiSetPowerState                = BddDdiSetPowerState;
     InitialData.DxgkDdiNotifyAcpiEvent              = BddDdiNotifyAcpiEvent;
+    InitialData.DxgkDdiQueryInterface               = BddDdiQueryInterface;
     InitialData.DxgkDdiUnload                       = BddDdiUnload;
 
     // Adapter / VidMm / VidSch DDIs
@@ -224,6 +225,101 @@ BddDdiDispatchIoRequest(
         return STATUS_UNSUCCESSFUL;
     }
     return pBDD->DispatchIoRequest(VidPnSourceId, pVideoRequestPacket);
+}
+
+static VOID
+BddBrightnessInterfaceRef(_In_ PVOID Context)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(Context);
+}
+
+static NTSTATUS
+BddDdiGetPossibleBrightness(
+    _In_  PVOID  Context,
+    _In_  ULONG  BufferSize,
+    _Out_ PUCHAR LevelCount,
+    _Out_writes_bytes_to_(BufferSize, *LevelCount) PUCHAR BrightnessLevels)
+{
+    PAGED_CODE();
+    BDD_ASSERT_CHK(Context != NULL);
+
+    BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(Context);
+    if (!pBDD->IsDriverActive()) return STATUS_UNSUCCESSFUL;
+    return pBDD->GetPossibleBrightness(BufferSize, LevelCount, BrightnessLevels);
+}
+
+static NTSTATUS
+BddDdiSetBrightness(
+    _In_ PVOID Context,
+    _In_ UCHAR Brightness)
+{
+    PAGED_CODE();
+    BDD_ASSERT_CHK(Context != NULL);
+
+    BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(Context);
+    if (!pBDD->IsDriverActive()) return STATUS_UNSUCCESSFUL;
+    const DISPLAY_LOCK Lock(pBDD);
+    return pBDD->SetBrightness(Brightness);
+}
+
+static NTSTATUS
+BddDdiGetBrightness(
+    _In_  PVOID  Context,
+    _Out_ PUCHAR Brightness)
+{
+    PAGED_CODE();
+    BDD_ASSERT_CHK(Context != NULL);
+
+    BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(Context);
+    if (!pBDD->IsDriverActive()) return STATUS_UNSUCCESSFUL;
+    const DISPLAY_LOCK Lock(pBDD);
+    return pBDD->GetBrightness(Brightness);
+}
+
+NTSTATUS
+BddDdiQueryInterface(
+    _In_ CONST PVOID      pDeviceContext,
+    _In_ PQUERY_INTERFACE QueryInterface)
+{
+    PAGED_CODE();
+    BDD_ASSERT_CHK(pDeviceContext != NULL);
+
+    // GUID_DEVINTERFACE_BRIGHTNESS {FDE5BBA4-B3F9-46FB-BDAA-0728CE3100B4}
+    static const GUID kGuidBrightness = {
+        0xFDE5BBA4u, 0xB3F9u, 0x46FBu, { 0xBD, 0xAA, 0x07, 0x28, 0xCE, 0x31, 0x00, 0xB4 }
+    };
+
+    BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(pDeviceContext);
+    if (!pBDD->IsDriverActive() || QueryInterface == NULL || QueryInterface->InterfaceType == NULL)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    if (RtlCompareMemory(QueryInterface->InterfaceType, &kGuidBrightness, sizeof(GUID)) == sizeof(GUID))
+    {
+        if (QueryInterface->Version < DXGK_BRIGHTNESS_INTERFACE_VERSION_1 ||
+            QueryInterface->Size < sizeof(DXGK_BRIGHTNESS_INTERFACE) ||
+            QueryInterface->Interface == NULL)
+        {
+            return STATUS_NOT_SUPPORTED;
+        }
+        NTSTATUS Status = pBDD->QueryInterface(QueryInterface);
+        if (!NT_SUCCESS(Status)) return Status;
+
+        DXGK_BRIGHTNESS_INTERFACE* pBright = reinterpret_cast<DXGK_BRIGHTNESS_INTERFACE*>(QueryInterface->Interface);
+        pBright->Size                  = sizeof(DXGK_BRIGHTNESS_INTERFACE);
+        pBright->Version               = DXGK_BRIGHTNESS_INTERFACE_VERSION_1;
+        pBright->Context               = pBDD;
+        pBright->InterfaceReference    = BddBrightnessInterfaceRef;
+        pBright->InterfaceDereference  = BddBrightnessInterfaceRef;
+        pBright->GetPossibleBrightness = BddDdiGetPossibleBrightness;
+        pBright->SetBrightness         = BddDdiSetBrightness;
+        pBright->GetBrightness         = BddDdiGetBrightness;
+        return STATUS_SUCCESS;
+    }
+
+    return STATUS_NOT_SUPPORTED;
 }
 
 NTSTATUS

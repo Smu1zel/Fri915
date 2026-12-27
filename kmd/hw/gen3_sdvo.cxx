@@ -371,11 +371,12 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
         Dev->SdvoPort = 0;
     }
 
-    // Nothing else is lit, for example after the monitor was off while the driver restarted.
+    // Nothing else is lit, for example after the monitor was off or another driver was replaced.
     if (Dev->ChipInfo->HasPanelPort && !DacOn)
     {
         UCHAR Edid[128];
         if (NT_SUCCESS(Gen3ReadPanelEdid(Dev, Edid)) && Gen3PanelFromEdid(Dev, Edid)) return;
+        if (Gen3PanelWakeEdid(Dev, Edid) && Gen3PanelFromEdid(Dev, Edid)) return;
     }
     IGFX_LOG_INFO("Using analog VGA output");
 }

@@ -301,6 +301,7 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
     }
 
     RtlZeroMemory(Dev, sizeof(*Dev));
+    Dev->DxgkInterface = *DxgkInterface;
     KeInitializeSpinLock(&Dev->FlipLock);
     ExInitializeFastMutex(&Dev->ShadowMutex);
     ExInitializeFastMutex(&Dev->OverlayMutex);
@@ -446,6 +447,37 @@ VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
     {
         Dev->Ops->SetOutput(Dev, On);
     }
+}
+
+BOOLEAN IntelHwHasBacklight(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    return (Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) &&
+           (Dev->Ops->HasBacklight != NULL) && Dev->Ops->HasBacklight(Dev);
+}
+
+NTSTATUS IntelHwGetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ PUCHAR Brightness)
+{
+    PAGED_CODE();
+
+    if ((Dev == NULL) || (Brightness == NULL) || !Dev->Initialized ||
+        (Dev->Ops == NULL) || (Dev->Ops->GetBrightness == NULL))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+    return Dev->Ops->GetBrightness(Dev, Brightness);
+}
+
+NTSTATUS IntelHwSetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightness)
+{
+    PAGED_CODE();
+
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetBrightness == NULL))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+    return Dev->Ops->SetBrightness(Dev, Brightness);
 }
 
 NTSTATUS IntelHwSetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay)

@@ -221,6 +221,11 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 #define GEN3_PP_STATUS_BUSY             (3u << 28)
 #define GEN3_PFIT_DITHER                (1u << 3)   // From 8 to 6 bits per color
 
+// Backlight PWM (BLC_PWM_CTL, 0x61254) and PCI config legacy brightness (LBB, 0xF4)
+#define GEN3_BLC_LEGACY_MODE            (1u << 16)
+#define GEN3_BLC_PNV_POLARITY           (1u << 0)   // Pineview: 1 = inverted (0 is brightest)
+#define GEN3_PCI_LBB                    0xF4u
+
 // VGACNTRL bits
 #define GEN3_VGA_DISP_DISABLE           (1u << 31)
 

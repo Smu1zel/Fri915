@@ -11,6 +11,8 @@
 BOOLEAN Gen3PanelLit(_Inout_ INTEL_HW_DEVICE* Dev);
 // For a dark panel that answers with an EDID.
 BOOLEAN Gen3PanelFromEdid(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(128) const UCHAR* Edid);
+// Temporarily powers a dark panel (with BIOS delays) to read its EDID on hot-swap.
+BOOLEAN Gen3PanelWakeEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
 
 // Lets the display registers be written while the panel has power. Mobile chips only.
 VOID Gen3PanelUnlock(_In_ const INTEL_HW_DEVICE* Dev);
@@ -20,5 +22,10 @@ VOID Gen3PanelDark(_Inout_ INTEL_HW_DEVICE* Dev); // Also when this driver does 
 VOID Gen3PanelPort(_In_ const INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Border);
 VOID Gen3PanelFit(_In_ const INTEL_HW_DEVICE* Dev, _In_ const GEN3_PANEL_FIT* Fit);
 VOID Gen3PanelPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On); // With the backlight
+
+// Backlight brightness control (0..100) for DXGK_BRIGHTNESS_INTERFACE.
+BOOLEAN  Gen3PanelHasBacklight(_In_ const INTEL_HW_DEVICE* Dev);
+NTSTATUS Gen3PanelGetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ PUCHAR Brightness);
+NTSTATUS Gen3PanelSetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightness);
 
 #endif

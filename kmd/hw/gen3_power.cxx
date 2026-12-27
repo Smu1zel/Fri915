@@ -52,6 +52,7 @@ static const struct { ULONG Reg; BOOLEAN Masked; UCHAR Chips; } g_BiosRegs[] =
     { INTEL_REG_PP_ON_DELAYS,  FALSE, PANEL_ONLY },
     { INTEL_REG_PP_OFF_DELAYS, FALSE, PANEL_ONLY },
     { INTEL_REG_PP_DIVISOR,    FALSE, PANEL_ONLY },
+    { INTEL_REG_BLC_PWM_CTL,   FALSE, PANEL_ONLY },
 };
 // Scratch registers that the video BIOS keeps its own state in
 static const struct { ULONG Reg; ULONG Count; } g_BiosScratch[] =
