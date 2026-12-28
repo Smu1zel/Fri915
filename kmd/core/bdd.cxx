@@ -44,6 +44,9 @@ BASIC_DISPLAY_DRIVER::BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceOb
     m_AcpiLevel = 0;
     KeInitializeEvent(&m_MonitorEvent, SynchronizationEvent, FALSE);
     KeInitializeMutex(&m_DisplayMutex, 0);
+    ExInitializeFastMutex(&m_DesktopMutex);
+    RtlZeroMemory(m_Desktops, sizeof(m_Desktops));
+    RtlZeroMemory(m_DesktopLeft, sizeof(m_DesktopLeft));
 
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)

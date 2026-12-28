@@ -7,6 +7,8 @@
 // multi-check mode <n> <width> <height>  this mode on display <n>, until the next change
 // multi-check flip <n> [seconds] [interval]  fullscreen Direct3D 9 on display <n>, green frames only
 // multi-check both [seconds] [interval]  the same on all displays at once, each with its own color
+// multi-check background       is the background there after one monitor, two, and a small mode? With Aero on
+//                              and a picture that is not black.
 // multi-check pointer          moves the pointer over all displays and draws a window on each
 // Run it on the desktop. Software cannot read what a monitor gets, so look at them as well.
 // gcc -O2 -Wall -static multi-check.c -o multi-check.exe -ld3d9 -luser32 -lgdi32
@@ -377,6 +379,50 @@ static void pointer(void)
    for (int i = 0; i < count; i++) DestroyWindow(w[i]);
 }
 
+// Black places of the background of every monitor. The taskbar is left out.
+static void background(const char *when)
+{
+   for (DWORD end = GetTickCount() + 3500; (LONG)(end - GetTickCount()) > 0; Sleep(10)) pump();
+   HDC screen = GetDC(NULL), memory = CreateCompatibleDC(NULL);
+   find();
+   for (int i = 0; i < count; i++) {
+      const int w = displays[i].mode.dmPelsWidth, h = displays[i].mode.dmPelsHeight;
+      const POINTL at = displays[i].mode.dmPosition;
+      BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), w, -h, 1, 32}};
+      DWORD *bits;
+      HBITMAP bitmap = CreateDIBSection(NULL, &info, 0, (void **)&bits, NULL, 0);
+      HGDIOBJ old = SelectObject(memory, bitmap);
+      BitBlt(memory, 0, 0, w, h, screen, at.x, at.y, SRCCOPY);
+      GdiFlush();
+      int black = 0, all = 0;
+      for (int y = 25; y < h - 60; y += 50)
+         for (int x = 25; x < w; x += 50, all++) black += !(bits[y * w + x] & 0xffffff);
+      printf("%s: %s %dx%d, %d of %d places black\n", when, displays[i].name, w, h, black, all);
+      check(black < all / 10, "background", i);
+      SelectObject(memory, old);
+      DeleteObject(bitmap);
+   }
+   DeleteDC(memory);
+   ReleaseDC(NULL, screen);
+}
+
+static void backgrounds(void)
+{
+   HWND bar = FindWindowA("Shell_TrayWnd", NULL);
+   SendMessageA(bar, WM_COMMAND, 419, 0); // Minimize everything
+   background("before");
+   check(!topology(SDC_TOPOLOGY_INTERNAL), "one monitor", 0);
+   background("one monitor");
+   check(!topology(SDC_TOPOLOGY_EXTEND), "two monitors", 0);
+   background("two monitors");
+   DEVMODEA small = {.dmSize = sizeof(small), .dmPelsWidth = 640, .dmPelsHeight = 480, .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT};
+   check(!ChangeDisplaySettingsA(&small, CDS_FULLSCREEN), "640x480", 0);
+   for (int i = 0; i < 200; i++, Sleep(10)) pump();
+   ChangeDisplaySettingsA(NULL, 0);
+   background("after 640x480");
+   SendMessageA(bar, WM_COMMAND, 416, 0);
+}
+
 int main(int argc, char **argv)
 {
    const char *what = argc > 1 ? argv[1] : "";
@@ -392,6 +438,7 @@ int main(int argc, char **argv)
    check(!r, "change of the displays", n);
    rates(1);
    if (!strcmp(what, "modes")) modes(n);
+   if (!strcmp(what, "background")) backgrounds();
    if (!strcmp(what, "pointer")) pointer();
    if (!strcmp(what, "flip") && n < count) {
       struct flipper f = {.n = n, .seconds = argc > 3 ? atoi(argv[3]) : 5, .interval = argc > 4 ? atoi(argv[4]) : 1, .color = 0xff00c000};
