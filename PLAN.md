@@ -425,7 +425,8 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - With Aero on, a fullscreen Direct3D 9 program that changes the mode loses its device once, a few frames after the start, and goes on after Reset. Windows takes its surfaces away (C01E0106) when the compositor starts again for the other monitor. Without Aero it does not happen, also not with two fullscreen programs. `flip-check contents` and `d3d9ex-check` do not reset and so fail with two monitors.
     - Windows 7 lets only one thread of a program wait for a vertical blank, so a program that draws on both monitors follows the slower one. Two programs do not disturb each other.
     - There is one pair of private surfaces and one overlay, for either monitor. Two programs that both flip faster than their screens then hold each other up, about 100 frames per second each.
-    - [ ] Not tested: pulling and plugging in one of two cables, a PC with an encoder but nothing on VGA, 32-bit Windows, Windows 10, and a 945G or 915G. The 915 cannot sense VGA, so there a second monitor needs an EDID.  - [ ] TV output of the 915GM and 945GM. No such PC for testing.
+    - [ ] Not tested: pulling and plugging in one of two cables, a PC with an encoder but nothing on VGA, 32-bit Windows, Windows 10, and a 945G or 915G. The 915 cannot sense VGA, so there a second monitor needs an EDID.
+  - [ ] TV output of the 915GM and 945GM. No such PC for testing.
   - [ ] Memory self-refresh while the display is on. Only the 945, the 915GM and Pineview have it, the Q35 does not. The levels must fit the mode or the picture flickers, so it stays off until such a PC can be tested.
   - [ ] Laptops: frame buffer compression, lower refresh rates, dimming by content (DPST) and the lid. For the brightness see 5.1.
   - [ ] No control panel, tray icon or hot keys. Windows' own settings cover the modes and the orientation.
