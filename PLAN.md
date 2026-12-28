@@ -315,6 +315,21 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - [x] 3DMark 99 crashed after its second game. It cleared a depth buffer at a moment when no pixel shader was set, and i915g looked into the missing one. Clears no longer need the shader of the program.
     - [x] 3DMark05 was red all over. Its glow reads 31 texels: one group of reads needs 31 registers of 16, and single reads need 31 texture phases of 4. i915g now tries smaller groups too. The water needed 68 arithmetic instructions of 64. A comparison now takes one instruction instead of three, and the clamps that Nine adds for 1/0 are left out if a shader does not fit otherwise. All pixel shaders collected so far fit: 326 from games and Windows, 82 from 3DMark05 and 86 from 3DMark06. `ps-check` has a shader for each of these cases.
     - [x] Nine compiled every pixel shader twice, first for an alpha test that never passes and that no draw used.
+    - [x] 64-bit Windows 7 with 8.14.1.41 (2026-12-27, a monitor with 1920x1080 at 50 Hz). The driver refused no stream in any of them, and the pictures look right:
+
+      | Benchmark | Result |
+      |---|---|
+      | 3DMark 99 Max | 6255, CPU 80142 |
+      | 3DMark 2000 | 6154: 108 / 79 / 37, 104 / 97 / 88, CPU 728. Repeated: 6357 |
+      | 3DMark 2001 SE | 6986: 100.1 / 53.0, 103.1 / 57.7, 105.0 / 61.9, 22.6 |
+      | 3DMark03 | 1812: 70.6, 10.1, 9.2, 12.7, CPU 926 |
+      | 3DMark05 | No score, see below. Its frame counter gives 4.4, 2.4 and 3.7 for parts of the games |
+      | 3DMark06 | No score. Its frame counter gives 1.2 and 0.9 for parts of the games |
+
+      They were not installed on that Windows but started from the folders of the 32-bit one, on a PC without a sound device. None of the following is the fault of the driver:
+      - 99 compares the version of `ddraw.dll` with the numbers of DirectX 6 and refuses Windows 7, and it finds its files only if it is started with its full path. 2000 takes 4 GB of memory for a negative number, like Half-Life 2.
+      - 03 crashes in `fmod.dll` without a sound device. 03 to 06 want the SystemInfo service of Futuremark, or `-nosysteminfo`, which 03 does not honor.
+      - The free editions of 05 and 06 show the score only online. 06 needs `d3dx9_28.dll` and `OpenAL32.dll`.
     - Not possible on Gen 3: the HDR/SM3.0 tests of 3DMark06, which it leaves out by itself.
     - Up to 8.14.1.15, many tests of 3DMark 2000 and 2001 SE stopped at 120 or 60 frames per second (see "Fullscreen games without VSync"). In 2000 the texture tests went from 120 to between 222 and 254.
     - The picture around the 3DMark splash screens is black. Their window covers the whole screen and only draws the logo, and at the same time Windows switches Aero off for them. A small program that does the same looks the same.
