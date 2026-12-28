@@ -453,8 +453,8 @@ Build an open-source **WDDM 1.1** (falling back to WDDM 1.0 if required) graphic
     - Windows reads the modes of a monitor only when it arrives, so a new mode unplugs and plugs the monitor for the driver. Told both at once, Windows left it off in about one of eight cases. The driver now waits until the picture is gone and checks that it comes back (`ReplugMonitor`); 32 of 32 came back. Windows may move windows to the other monitor meanwhile.
     - Laptop panels and the fixed timing keep their signal and only get more sizes. Two monitors with the same picture must be separated before a signal can change. Hue is left out for the encoder in the chip, because the direction is not known.
     - Tests: `tests/panel-test.cpp` (formulas against the numbers of VESA), `tests/tv-test.cmd` (borders and TV settings on simulated chips), and `tests/custom-check.cpp` on the PC itself. `panel.cpp` built with `FRI915_PANEL_DEMO` shows the windows without the driver.
-    - Checked on the Q35 (Windows 7 x64, 2026-12-28), on DVI and VGA: other rates, sizes, borders, moves, going back, keeping, a restart, sleep with borders, and the regression tests with 64 and 32 bits. The rates were measured with the vertical blank.
-    - [ ] Not checked: any TV setting on a real TV, laptop panels, a CRT, 32-bit Windows, Windows 10 and other chips.
+    - Checked on the Q35 (Windows 7, 64 and 32 bits, 2026-12-28), on DVI and VGA: other rates, sizes, borders, moves, going back, keeping, and the regression tests. A restart and sleep with borders only with 64 bits. The rates were measured with the vertical blank.
+    - [ ] Not checked: any TV setting on a real TV, laptop panels, a CRT, Windows 10 and other chips.
   - [ ] No tray icon or hot keys.
 ### Milestone 5: Broadening Hardware & Polish
 - [ ] **5.1 All Gen 3 chips and laptop panels** (8.14.1.22): written after Linux 2.6.39 and checked on the build PC. Only the G31 has run it so far.
