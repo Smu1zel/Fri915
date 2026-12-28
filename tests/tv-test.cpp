@@ -1,10 +1,11 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // Composite video, S-Video and component video against the simulated PC of sim.cpp: finding the
 // cable, the modes, and what the encoders are told. The expected numbers come from the TV standards.
-// Also what fri915-panel.exe can change: the picture on the TV, and the user's own modes.
+// Also what fri915-panel.exe can change: the picture on the TV, the user's own modes and power saving.
 // Build it with tv-test.cmd. -v shows the messages of the driver.
 #include "sim.h"
 #include "gen3_tv.hxx"
+#include "gen3_dimming.hxx"
 #include <math.h>
 
 static INTEL_HW_DEVICE Dev;
@@ -292,27 +293,32 @@ static void Boards()
     NoFaults();
 }
 
+// The BIOS shows its picture on the panel, from pipe B.
+static void LightPanel(bool Pineview)
+{
+    Sim.PanelEdid = Digital;
+    Sim.Regs[INTEL_REG_LVDS / 4] = 1u << 31 | 1u << 30 | 3u << 8;
+    Sim.Regs[INTEL_REG_PP_CONTROL / 4] = 1;
+    Sim.Regs[INTEL_REG_PIPEBCONF / 4] = 1u << 31;
+    Sim.Regs[INTEL_REG_DPLL_B / 4] = 1u << 31 | 2u << 26 | 1u << (Pineview ? 16 : 17);
+    Sim.Regs[INTEL_REG_FPB0 / 4] = Pineview ? 1u << 19 | 55 : 0x21207;
+    const INTEL_DISPLAY_TIMING* p = IntelHwFindStandardTiming(1024, 768);
+    Sim.Regs[INTEL_REG_HTOTAL_B / 4] = (p->HTotal - 1) << 16 | (p->HActive - 1);
+    Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 1] = Sim.Regs[INTEL_REG_HTOTAL_B / 4];
+    Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 2] = (p->HSyncEnd - 1) << 16 | (p->HSyncStart - 1);
+    Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 3] = (p->VTotal - 1) << 16 | (p->VActive - 1);
+    Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 4] = Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 3];
+    Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 5] = (p->VSyncEnd - 1) << 16 | (p->VSyncStart - 1);
+}
+
 static void Laptop()
 {
     for (USHORT Chip : TvChips)
     {
         Case = "laptop";
         SimReset(Chip);
-        Sim.PanelEdid = Digital;
         Sim.TvPins = Pins[2];
-        // The BIOS shows its picture on the panel, from pipe B.
-        Sim.Regs[INTEL_REG_LVDS / 4] = 1u << 31 | 1u << 30 | 3u << 8;
-        Sim.Regs[INTEL_REG_PP_CONTROL / 4] = 1;
-        Sim.Regs[INTEL_REG_PIPEBCONF / 4] = 1u << 31;
-        Sim.Regs[INTEL_REG_DPLL_B / 4] = 1u << 31 | 2u << 26 | 1u << 17;
-        Sim.Regs[INTEL_REG_FPB0 / 4] = 0x21207;
-        const INTEL_DISPLAY_TIMING* p = IntelHwFindStandardTiming(1024, 768);
-        Sim.Regs[INTEL_REG_HTOTAL_B / 4] = (p->HTotal - 1) << 16 | (p->HActive - 1);
-        Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 1] = Sim.Regs[INTEL_REG_HTOTAL_B / 4];
-        Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 2] = (p->HSyncEnd - 1) << 16 | (p->HSyncStart - 1);
-        Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 3] = (p->VTotal - 1) << 16 | (p->VActive - 1);
-        Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 4] = Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 3];
-        Sim.Regs[INTEL_REG_HTOTAL_B / 4 + 5] = (p->VSyncEnd - 1) << 16 | (p->VSyncStart - 1);
+        LightPanel(false);
         SimStart(&Dev);
         Check(Dev.Panel && Dev.PipeCount == 2 && Dev.MonitorPorts[0] == INTEL_PORT_PANEL && Dev.MonitorPorts[1] == INTEL_PORT_TV,
               "ports", Dev.MonitorPorts[0], Dev.MonitorPorts[1]);
@@ -729,6 +735,289 @@ static void CustomModes()
     NoFaults();
 }
 
+// ---- Power saving ----
+
+static ULONG Light() // Of the panel, from the register
+{
+    const ULONG v = Reg(INTEL_REG_BLC_PWM_CTL);
+    return v & 0xFFFF;
+}
+
+static ULONG Color(ULONG i) { return Reg(INTEL_REG_PALETTE_A + 0x800 + i * 4); } // On pipe B
+
+static bool Plain()
+{
+    for (ULONG i = 0; i < 256; ++i) if (Color(i) != i * 0x010101u) return false;
+    return true;
+}
+
+static void Fill(ULONG Dark, ULONG White)
+{
+    memset(Sim.Bright, 0, sizeof(Sim.Bright));
+    Sim.Bright[0] = Dark; // From 192 to 199
+    Sim.Bright[7] = White;
+}
+
+static void SelfRefresh()
+{
+    static const struct { USHORT Chip; ULONG Can; } Chips[] =
+    {
+        { PCI_DEVICE_ID_INTEL_945GM, 3 }, { PCI_DEVICE_ID_INTEL_945GME, 3 }, { PCI_DEVICE_ID_INTEL_PNV_M, 1 }, { PCI_DEVICE_ID_INTEL_PNV_D, 1 },
+        { PCI_DEVICE_ID_INTEL_915GM, 0 }, { PCI_DEVICE_ID_INTEL_945G, 0 }, { PCI_DEVICE_ID_INTEL_Q35_D, 0 }, { PCI_DEVICE_ID_INTEL_915G, 0 },
+    };
+    for (const auto& c : Chips) for (int Panel = 0; Panel < 2; ++Panel)
+    {
+        const bool Pineview = c.Chip == PCI_DEVICE_ID_INTEL_PNV_M || c.Chip == PCI_DEVICE_ID_INTEL_PNV_D;
+        const bool Lvds = Pineview || Sim.HasTv || (c.Can & 2) || c.Chip == PCI_DEVICE_ID_INTEL_915GM;
+        if (Panel && !Lvds) continue;
+        char Name[80];
+        sprintf_s(Name, "self-refresh, chip %04X, %s", c.Chip, Panel ? "panel" : "VGA");
+        Case = Name;
+        SimReset(c.Chip);
+        Sim.Vga = Analog;
+        Sim.TvPins = Panel ? Pins[2] : 0;
+        if (Panel) LightPanel(Pineview);
+        if (Panel) Sim.Regs[INTEL_REG_BLC_PWM_CTL / 4] = 0x10000C00;
+        Check(NT_SUCCESS(SimStart(&Dev)), "start");
+        Check(!!Dev.Panel == !!Panel, "panel");
+        if (!!Dev.Panel != !!Panel) continue;
+        Check(IntelHwSavingCan(&Dev) == (Panel ? c.Can : c.Can & 1), "what the chip can do", IntelHwSavingCan(&Dev), c.Can);
+        IntelHwFindMonitors(&Dev, Now);
+        INTEL_DISPLAY_TIMING m = Panel ? Dev.PanelTiming : *IntelHwFindStandardTiming(1024, 768);
+        m.Pitch = 4096;
+        m.BitsPerPixel = 32;
+        const ULONG Port = Dev.MonitorPorts[0];
+        const ULONG Start = Dev.VidMmApertureOffset;
+        Check(Set(0, Port, m), "mode");
+        IntelHwSetPrimarySurface(&Dev, 0, Start, 4096, FALSE);
+        Check(IntelHwSavePower(&Dev, TRUE) == 0 && !IntelHwSavingNow(&Dev) && !Sim.Sleeps, "off until somebody wants it");
+        Dev.Saving.Features = 1;
+        if (!(c.Can & 1))
+        {
+            Check(IntelHwSavePower(&Dev, TRUE) == 0 && !Sim.Sleeps, "this chip does not do it");
+            NoFaults();
+            continue;
+        }
+        if (Port == INTEL_PORT_TV)
+        {
+            // Without a panel the TV comes first, and VGA has plane B.
+            Check(IntelHwSavePower(&Dev, FALSE) && !Sim.Sleeps, "not for the TV");
+            IntelHwStopPipe(&Dev, 0);
+            Check(Set(1, INTEL_PORT_VGA, m), "VGA");
+            IntelHwSetPrimarySurface(&Dev, 1, Start, 4096, FALSE);
+            Check(IntelHwSavePower(&Dev, FALSE) && !Sim.Sleeps, "not for plane B");
+            NoFaults();
+            continue;
+        }
+        Check(IntelHwSavePower(&Dev, FALSE) && Sim.Sleeps && IntelHwSavingNow(&Dev) == 1, "on");
+        const double KHz = Dev.Pipes[0].WireKHz;
+        if (Pineview)
+        {
+            const ULONG Left = 512 - (Reg(INTEL_REG_DSPFW1) >> 23), Pointer = 64 - (Reg(INTEL_REG_DSPFW3) >> 24 & 63);
+            Check(Left * 64 / (KHz / 1000 * 4) > 7.1 && Pointer * 64 / (KHz / 1000 * 4) > 7.1, "time to wake up", Left, Pointer);
+        }
+        else
+        {
+            const ULONG Left = 127 - (Reg(INTEL_REG_FW_BLC_SELF) & 0xFF);
+            Check(Left == 64, "a line of the picture is left", Left);
+        }
+        // Another mode, and one that cannot do it
+        Check(Set(0, Port, m) && Sim.Sleeps, "the same mode again");
+        INTEL_DISPLAY_TIMING Small = m;
+        Small.HActive = 800; Small.VActive = 600; Small.Pitch = 3200;
+        if (!Panel) { Small = *IntelHwFindStandardTiming(800, 600); Small.Pitch = 3200; Small.BitsPerPixel = 32; }
+        Check(Set(0, Port, Small) && !Sim.Sleeps && !IntelHwSavingNow(&Dev), "off after a mode change");
+        IntelHwSavePower(&Dev, FALSE);
+        Check(!Sim.Sleeps, "not before there is a picture");
+        IntelHwSetPrimarySurface(&Dev, 0, Start, 3200, FALSE);
+        IntelHwSavePower(&Dev, FALSE);
+        Check(Sim.Sleeps == !Pineview, "short lines");
+        Check(Set(0, Port, m), "mode");
+        IntelHwSetPrimarySurface(&Dev, 0, Start, 4096, FALSE);
+        IntelHwSavePower(&Dev, FALSE);
+        Check(Sim.Sleeps, "on again");
+
+        // A film in the overlay
+        INTEL_OVERLAY o = {};
+        o.Info.Magic = IGFX_OVERLAY_MAGIC;
+        o.Info.Width = 320; o.Info.Height = 240; o.Info.Pitch = 640;
+        o.Src.right = o.Dst.right = 320; o.Src.bottom = o.Dst.bottom = 240;
+        o.Offset = Start;
+        IntelHwSetOverlay(&Dev, &o);
+        Check(!Sim.Sleeps, "off for the overlay");
+        Dev.OverlayOn = TRUE; // Nobody works through the ring here.
+        IntelHwSavePower(&Dev, FALSE);
+        Check(!Sim.Sleeps, "not with the overlay");
+        Dev.OverlayOn = Dev.OverlayWanted = FALSE;
+        IntelHwSavePower(&Dev, FALSE);
+        Check(Sim.Sleeps, "on after the overlay");
+
+        // Two pictures
+        if (Dev.PipeCount > 1)
+        {
+            INTEL_MODES Modes;
+            IntelHwSetupModes(&Dev, 1, NULL, &Modes);
+            Check(Set(1, Dev.MonitorPorts[1], Modes.List[0]) && !Sim.Sleeps, "off with two pictures");
+            IntelHwSetPrimarySurface(&Dev, 1, Start, Modes.List[0].Pitch, FALSE);
+            IntelHwSavePower(&Dev, FALSE);
+            Check(!Sim.Sleeps, "not with two pictures");
+            IntelHwStopPipe(&Dev, 1);
+            IntelHwSavePower(&Dev, FALSE);
+            Check(Sim.Sleeps, "on with one picture");
+            // The TV alone, from plane B
+            Check(Set(1, Dev.MonitorPorts[1], Modes.List[0]), "both");
+            IntelHwSetPrimarySurface(&Dev, 1, Start, Modes.List[0].Pitch, FALSE);
+            IntelHwStopPipe(&Dev, 0);
+            IntelHwSavePower(&Dev, FALSE);
+            Check(!Sim.Sleeps, "not for the TV");
+            IntelHwStopPipe(&Dev, 1);
+            Check(Set(0, Port, m), "back");
+            IntelHwSetPrimarySurface(&Dev, 0, Start, 4096, FALSE);
+            IntelHwSavePower(&Dev, FALSE);
+        }
+        Check(Sim.Sleeps, "on before sleep");
+        Dev.RingTail = 0;
+        IntelHwSetPower(&Dev, FALSE, FALSE);
+        Check(!Sim.Sleeps && !(Dev.SavedRegs[12] >> 30 & 1) && IntelHwSavePower(&Dev, FALSE) && !Sim.Sleeps, "off for sleep");
+        IntelHwSetPower(&Dev, TRUE, FALSE);
+        Check(!Sim.Sleeps && Set(0, Port, m), "mode after sleep");
+        IntelHwSetPrimarySurface(&Dev, 0, Start, 4096, FALSE);
+        IntelHwSavePower(&Dev, FALSE);
+        Check(Sim.Sleeps, "on after sleep");
+        Dev.Saving.Features = 0;
+        Check(IntelHwSavePower(&Dev, FALSE) == 0 && !Sim.Sleeps, "off when nobody wants it");
+        Dev.Saving.Features = 1;
+        IntelHwSavePower(&Dev, FALSE);
+        IntelHwCleanup(&Dev);
+        Check(!Sim.Sleeps, "off at the end");
+        NoFaults();
+    }
+}
+
+static void Dimming()
+{
+    for (USHORT Chip : { PCI_DEVICE_ID_INTEL_945GM, PCI_DEVICE_ID_INTEL_945GME }) for (ULONG Strength = 0; Strength < 3; ++Strength)
+        for (int Legacy = 0; Legacy < 2; ++Legacy)
+    {
+        char Name[80];
+        sprintf_s(Name, "dimming %lu, chip %04X%s", Strength, Chip, Legacy ? ", old PWM" : "");
+        Case = Name;
+        SimReset(Chip);
+        LightPanel(false);
+        const ULONG Full = 0x0C00, Pixels = 1024 * 768, Last = g_Gen3DimLimits[Strength].Steps;
+        Sim.Regs[INTEL_REG_BLC_PWM_CTL / 4] = 0x10000000 | Legacy << 16 | Full;
+        SimStart(&Dev);
+        IntelHwFindMonitors(&Dev, Now);
+        INTEL_DISPLAY_TIMING m = Dev.PanelTiming;
+        m.Pitch = 4096;
+        m.BitsPerPixel = 32;
+        Set(0, INTEL_PORT_PANEL, m);
+        IntelHwSetPrimarySurface(&Dev, 0, Dev.VidMmApertureOffset, 4096, FALSE);
+        Check(Light() == Full && Plain(), "start", Light());
+        Dev.Saving.Features = 2;
+        Dev.Saving.Dimming = Strength;
+        auto Ticks = [&](int Count, BOOLEAN Battery) { for (int i = 0; i < Count; ++i) { IntelHwSavePower(&Dev, Battery); Sim.Time += 250000; } };
+        auto Dimmed = [&](ULONG Step, ULONG From)
+        {
+            Check(Dev.DimStep == Step, "step", Dev.DimStep, Step);
+            Check(fabs((double)Light() - From * pow((255.0 - Step) / 255, 2.2)) <= From * 0.002 + 2, "light", Light(), From);
+            bool Same = true;
+            for (ULONG i = 0; i < 256; ++i) Same = Same && Color(i) == Gen3DimEntry(Dev.Pipes[0].Gamma[i], Step);
+            Check(Same, "colors");
+        };
+        Ticks(100, FALSE);
+        Check(Light() == Full && Plain() && !IntelHwSavingNow(&Dev), "nothing on mains");
+        Dev.BacklightUnsure = TRUE;
+        Ticks(100, TRUE);
+        Check(Light() == Full && Plain() && !IntelHwSavingNow(&Dev), "nothing while the light may not follow");
+        Dev.BacklightUnsure = FALSE;
+        Fill(0, Pixels);
+        Ticks(100, TRUE);
+        Check(Light() == Full && Plain() && IntelHwSavingNow(&Dev) == 2, "nothing for a white picture");
+        Fill(0, 0);
+        Ticks(1, TRUE);
+        Dimmed(1, Full);
+        Ticks(100, TRUE);
+        Dimmed(Last, Full);
+        // Some pixels between 192 and 199 fit under every limit of 55 steps.
+        Fill(Pixels / 4, 0);
+        Ticks(100, TRUE);
+        Dimmed(min(Last, 56u), Full);
+        Fill(0, 0);
+        Ticks(100, TRUE);
+
+        // Windows changes the brightness and the colors.
+        IntelHwSetBrightness(&Dev, 50);
+        const ULONG Half = Dev.BacklightLevel;
+        Check(Half > 0x800 && Half < 0x900, "half", Half);
+        Dimmed(Last, Half);
+        ULONG Ramp[256];
+        for (ULONG i = 0; i < 256; ++i) Ramp[i] = (i / 2) * 0x010101u;
+        IntelHwSetGamma(&Dev, 0, Ramp);
+        Dimmed(Last, Half);
+        for (ULONG i = 0; i < 256; ++i) Ramp[i] = i * 0x010101u;
+        IntelHwSetGamma(&Dev, 0, Ramp);
+        // The firmware does it.
+        Sim.Regs[INTEL_REG_BLC_PWM_CTL / 4] = (Reg(INTEL_REG_BLC_PWM_CTL) & 0xFFFF0000) | 0xE00;
+        Ticks(1, TRUE);
+        Dimmed(Last, 0xE00);
+        UCHAR Percent = 0;
+        Check(NT_SUCCESS(IntelHwGetBrightness(&Dev, &Percent)) && Dev.BacklightLevel == 0xE00, "the whole light is remembered");
+
+        // A film, and mains
+        Dev.OverlayOn = TRUE;
+        Ticks(1, TRUE);
+        Check(Light() == 0xE00 && Plain() && !(Reg(INTEL_REG_BRIGHT_CTL) >> 31), "whole light for the overlay");
+        Dev.OverlayOn = FALSE;
+        Ticks(100, TRUE);
+        Dimmed(Last, 0xE00);
+        Ticks(1, FALSE);
+        Check(Light() == 0xE00 && Plain() && !IntelHwSavingNow(&Dev), "whole light on mains");
+        Ticks(100, TRUE);
+        Dimmed(Last, 0xE00);
+        // A white picture comes back within two seconds, most of it at once.
+        Fill(0, Pixels);
+        Ticks(1, TRUE);
+        Check(Dev.DimStep <= Last / 2 + 1, "quickly back", Dev.DimStep);
+        Ticks(7, TRUE);
+        Check(Light() == 0xE00 && Plain(), "whole light for white", Light());
+        Fill(0, 0);
+        Ticks(100, TRUE);
+
+        // The panel goes off and on, a mode change, and sleep
+        IntelHwSetOutput(&Dev, INTEL_PORT_PANEL, FALSE);
+        Check(Light() == 0 && Plain() && Dev.BacklightLevel == 0xE00, "panel off", Light());
+        Ticks(3, TRUE);
+        Check(Light() == 0, "stays dark");
+        IntelHwSetOutput(&Dev, INTEL_PORT_PANEL, TRUE);
+        Check(Light() == 0xE00, "panel on", Light());
+        Ticks(100, TRUE);
+        Dimmed(Last, 0xE00);
+        INTEL_DISPLAY_TIMING Small = m;
+        Small.HActive = 800; Small.VActive = 600; Small.Pitch = 3200;
+        Check(Set(0, INTEL_PORT_PANEL, Small) && Light() == 0xE00 && Plain(), "whole light after a mode change", Light());
+        IntelHwSetPrimarySurface(&Dev, 0, Dev.VidMmApertureOffset, 3200, FALSE);
+        Ticks(100, TRUE);
+        Dimmed(Last, 0xE00);
+        IntelHwSetPower(&Dev, FALSE, TRUE); // Hibernation leaves the picture on.
+        Check(Light() == 0xE00 && Plain(), "whole light for hibernation");
+        IntelHwSetPower(&Dev, TRUE, TRUE);
+        Set(0, INTEL_PORT_PANEL, m);
+        IntelHwSetPrimarySurface(&Dev, 0, Dev.VidMmApertureOffset, 4096, FALSE);
+        Check(Light() == 0xE00 && Plain(), "after sleep", Light());
+        IntelHwSetBrightness(&Dev, 0);
+        const ULONG Low = Light();
+        Ticks(100, TRUE);
+        Check(Light() == Low && Plain(), "nothing when it is dark already", Light(), Low);
+        IntelHwSetBrightness(&Dev, 100);
+        Ticks(100, TRUE);
+        Dimmed(Last, 0x1000);
+        IntelHwCleanup(&Dev);
+        Check(Light() == 0x1000 && Plain() && !(Reg(INTEL_REG_BRIGHT_CTL) >> 31), "whole light at the end");
+        NoFaults();
+    }
+}
+
 int main(int Count, char**){
     Sim.Verbose = Count > 1;
     SimMakeEdid(Analog, false);
@@ -741,6 +1030,8 @@ int main(int Count, char**){
     ChipPicture();
     CardPicture();
     CustomModes();
+    SelfRefresh();
+    Dimming();
     printf("%d checks, %d failures\n", Checks, Failures);
     return Failures != 0;
 }

@@ -1,7 +1,7 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // fri915-panel.exe: resolutions, refresh rates and timings of the user's own, size and position of
-// the picture, and the settings of a TV. Each change is shown first, and goes back after 15 seconds
-// if nobody presses OK.
+// the picture, the settings of a TV, and power saving. Each change is shown first, and goes back
+// after 15 seconds if nobody presses OK.
 // To look at it without the driver:
 //   rc /dFRI915_PANEL_DEMO panel.rc && cl /DFRI915_PANEL_DEMO /EHsc /MT panel.cpp panel.res /link /manifest:embed
 #pragma comment(lib, "user32.lib")
@@ -22,7 +22,7 @@
 #define CONFIRM_SECONDS 15
 
 static HINSTANCE Instance;
-static HWND Main, Pages[3];
+static HWND Main, Pages[4];
 static std::vector<DISPLAY> Displays;
 static int Chosen = -1;
 static bool Busy; // A change is on its way, or the controls are being filled
@@ -669,6 +669,72 @@ static INT_PTR CALLBACK TvProc(HWND Page, UINT Message, WPARAM w, LPARAM)
     return TRUE;
 }
 
+// ---- Fourth page: power saving, for the whole adapter ----
+
+static void ShowPowerState()
+{
+    const HWND Page = Pages[3];
+    const DISPLAY* d = Now();
+    const UINT32 Can = d ? d->Now.SavingCan : 0, On = d ? d->Now.Saving.Features : 0, Works = d ? d->Now.SavingNow : 0;
+    auto State = [&](UINT32 Feature, const wchar_t* Text, const wchar_t* Waits)
+    {
+        if (!(Can & Feature)) return std::wstring(d ? L"This computer cannot do it." : L"");
+        return std::wstring(Text) + (!(On & Feature) ? L"" : Works & Feature ? L"\nWorking now." : Waits);
+    };
+    Say(Page, IDC_SLEEP_TEXT, State(IGFX_SAVE_SELF_REFRESH, L"The picture stays the same. Only with one screen, and not while a film plays.", L"\nNot possible right now."));
+    Say(Page, IDC_DIM_TEXT, State(IGFX_SAVE_DIMMING, L"Less light behind the screen, and brighter colors make up for it. Very bright spots lose some detail.",
+                                  L"\nWaiting: only on battery, and not while a film plays."));
+}
+
+static void ReadPowerPage()
+{
+    const HWND Page = Pages[3];
+    const DISPLAY* d = Now();
+    const UINT32 Can = d ? d->Now.SavingCan : 0;
+    const IGFX_SAVING_SETTINGS s = d ? d->Now.Saving : IGFX_SAVING_SETTINGS{};
+    CheckDlgButton(Page, IDC_SLEEP, s.Features & IGFX_SAVE_SELF_REFRESH ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(Page, IDC_DIM, s.Features & IGFX_SAVE_DIMMING ? BST_CHECKED : BST_UNCHECKED);
+    ComboBox_SetCurSel(GetDlgItem(Page, IDC_STRENGTH), std::min(s.Dimming, 2u));
+    Enable(Page, IDC_SLEEP, (Can & IGFX_SAVE_SELF_REFRESH) != 0);
+    Enable(Page, IDC_DIM, (Can & IGFX_SAVE_DIMMING) != 0);
+    Enable(Page, IDC_STRENGTH, (Can & IGFX_SAVE_DIMMING) != 0);
+    Enable(Page, IDC_APPLY, Can != 0);
+    Say(Page, IDC_POWER_TEXT, Can ? L"This is new and was not tried on many laptops yet. Apply shows it and then asks whether to keep it. If the picture flickers or has stripes, choose Revert or wait 15 seconds." :
+        d ? L"These are for laptops with a mobile 945 chipset and for Atom processors with GMA 3150." : L"");
+    ShowPowerState();
+}
+
+static INT_PTR CALLBACK PowerProc(HWND Page, UINT Message, WPARAM w, LPARAM)
+{
+    if (Message == WM_INITDIALOG)
+    {
+        for (const wchar_t* s : { L"Low, hardly visible", L"Medium", L"High, saves the most" }) ComboBox_AddString(GetDlgItem(Page, IDC_STRENGTH), s);
+        return TRUE;
+    }
+    if (Message == WM_SHOWWINDOW)
+    {
+        if (w) SetTimer(Page, 1, 1000, NULL); else KillTimer(Page, 1);
+        return FALSE;
+    }
+    DISPLAY* d = Now();
+    if (Busy || !d || !d->Now.SavingCan) return FALSE;
+    if (Message == WM_TIMER)
+    {
+        // Only what works right now. The rest may be half changed by the user.
+        IGFX_DISPLAY Request = {};
+        Request.Monitor = d->Now.Monitor;
+        if (AskMonitor(*d, &Request) >= 0) d->Now.SavingNow = Request.SavingNow;
+        ShowPowerState();
+        return TRUE;
+    }
+    if (Message != WM_COMMAND || LOWORD(w) != IDC_APPLY) return FALSE;
+    CHANGE c = NoChange(*d);
+    c.Saving.Features = (IsDlgButtonChecked(Page, IDC_SLEEP) ? IGFX_SAVE_SELF_REFRESH : 0) | (IsDlgButtonChecked(Page, IDC_DIM) ? IGFX_SAVE_DIMMING : 0);
+    c.Saving.Dimming = std::max(Choice(Page, IDC_STRENGTH), 0);
+    if (memcmp(&c.Saving, &d->Now.Saving, sizeof(c.Saving))) Try(c);
+    return TRUE;
+}
+
 // ---- Main window ----
 
 static void ShowStatus()
@@ -693,6 +759,7 @@ static void ReadPages()
     ReadModePage();
     ReadSizePage();
     ReadTvPage();
+    ReadPowerPage();
     Busy = false;
 }
 
@@ -718,7 +785,7 @@ static void Read()
 static void ShowPage()
 {
     const int Page = TabCtrl_GetCurSel(GetDlgItem(Main, IDC_TABS));
-    for (int i = 0; i < 3; ++i) ShowWindow(Pages[i], i == Page ? SW_SHOW : SW_HIDE);
+    for (int i = 0; i < (int)ARRAYSIZE(Pages); ++i) ShowWindow(Pages[i], i == Page ? SW_SHOW : SW_HIDE);
 }
 
 static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
@@ -731,9 +798,9 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
             SendMessageW(Dialog, WM_SETICON, ICON_BIG, (LPARAM)LoadImageW(Instance, MAKEINTRESOURCEW(IDI_PANEL), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
             SendMessageW(Dialog, WM_SETICON, ICON_SMALL, (LPARAM)LoadImageW(Instance, MAKEINTRESOURCEW(IDI_PANEL), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
             static const struct { const wchar_t* Name; int Id; DLGPROC Proc; } All[] =
-                { { L"Resolution", IDD_MODE, ModeProc }, { L"Size and position", IDD_SIZE, SizeProc }, { L"TV", IDD_TV, TvProc } };
+                { { L"Resolution", IDD_MODE, ModeProc }, { L"Size and position", IDD_SIZE, SizeProc }, { L"TV", IDD_TV, TvProc }, { L"Power", IDD_POWER, PowerProc } };
             const HWND Tabs = GetDlgItem(Dialog, IDC_TABS);
-            for (int i = 0; i < 3; ++i)
+            for (int i = 0; i < (int)ARRAYSIZE(Pages); ++i)
             {
                 TCITEMW Item = { TCIF_TEXT };
                 Item.pszText = (wchar_t*)All[i].Name;

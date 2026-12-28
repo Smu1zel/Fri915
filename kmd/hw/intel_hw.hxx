@@ -184,6 +184,9 @@ typedef struct _INTEL_HW_OPS
     BOOLEAN  (*HasBacklight)(_In_ const INTEL_HW_DEVICE* Dev);
     NTSTATUS (*GetBrightness)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ PUCHAR Brightness);
     NTSTATUS (*SetBrightness)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightness);
+    ULONG    (*BacklightMark)(_In_ const INTEL_HW_DEVICE* Dev);
+    ULONG    (*SavingCan)(_In_ const INTEL_HW_DEVICE* Dev);
+    ULONG    (*SavePower)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Battery);
 } INTEL_HW_OPS;
 
 // What the GPU was doing when it stopped
@@ -335,6 +338,15 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  BacklightLevel;  // Current hardware PWM level (0..max)
     UCHAR                  Brightness;      // Current Windows brightness percentage (0..100)
     BOOLEAN                BrightnessSet;   // TRUE once initialized or set by Windows
+    BOOLEAN                BacklightUnsure; // The firmware sets the brightness, maybe without this chip
+
+    // Power saving while the display is on, see IntelHwSavePower
+    IGFX_SAVING_SETTINGS   Saving;          // What the user wants
+    BOOLEAN                SelfRefresh;     // Memory may sleep between the lines of the picture
+    BOOLEAN                DimWatch;        // The chip counts bright pixels
+    ULONG                  DimStep;         // See gen3_dimming.hxx. Zero is all of BacklightLevel.
+    ULONG                  DimLevel;        // What is in the PWM register then
+    FAST_MUTEX             PaletteMutex;    // Windows changes the colors at any time
     USHORT                 Gcfgc;           // Clock settings in the configuration space
     USHORT                 Ggc;             // Says how much memory the BIOS keeps for graphics
     ULONG                  StolenBase;      // Physical address of that memory
@@ -501,6 +513,17 @@ VOID IntelHwStopPipe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
 BOOLEAN  IntelHwHasBacklight(_In_ const INTEL_HW_DEVICE* Dev);
 NTSTATUS IntelHwGetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ PUCHAR Brightness);
 NTSTATUS IntelHwSetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightness);
+
+// Changes with the light of the panel, whoever changes that
+ULONG IntelHwBacklightMark(_In_ const INTEL_HW_DEVICE* Dev);
+
+// Power saving while the display is on, IGFX_SAVE_*. Dev->Saving says what the user wants. Mode
+// changes, sleep and the overlay turn it off, and only this function turns it on. It also moves
+// the light of the panel a step at a time. Call it again after the milliseconds that it returns, or
+// after a change of Dev->Saving if that is zero. With the display locked, at PASSIVE_LEVEL.
+ULONG IntelHwSavingCan(_In_ const INTEL_HW_DEVICE* Dev);
+ULONG IntelHwSavingNow(_In_ const INTEL_HW_DEVICE* Dev);
+ULONG IntelHwSavePower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Battery);
 
 // The output always gets this timing, and there is only one. Before the mode list is filled. Fails without room for two
 // pictures of its size in the aperture.

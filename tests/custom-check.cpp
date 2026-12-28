@@ -31,6 +31,7 @@ static void Print(const DISPLAY& d)
     const IGFX_TIMING& t = d.Now.Timing;
     printf("monitor %u of %u, %ls, %ls: port %u, state %x, %u own modes, at most %u kHz\n", d.Now.Monitor, d.Now.Monitors, d.Device.empty() ? L"no picture" : d.Device.c_str(),
            d.Name.c_str(), d.Now.Port, d.Now.State, d.Now.Settings.Count, d.Now.MaxClockKHz);
+    printf("  power saving: can %x, wanted %x, works %x\n", d.Now.SavingCan, d.Now.Saving.Features, d.Now.SavingNow);
     if (On) printf("  Windows: %lux%lu %lu Hz %lu bits. Signal: %u kHz, %u %u %u %u, %u %u %u %u, borders %u %u %u %u, %.2f Hz\n", m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency, m.dmBitsPerPel,
                    t.ClockKHz, t.HActive, t.HSyncStart, t.HSyncEnd, t.HTotal, t.VActive, t.VSyncStart, t.VSyncEnd, t.VTotal, t.Left, t.Right, t.Top, t.Bottom, RefreshOf(t));
 }
@@ -136,9 +137,13 @@ static void Rights(const DISPLAY& d)
     Bad("count", [](IGFX_DISPLAY& q) { q.Settings.Count = 0xFFFFFFFF; });
     Bad("empty timing", [](IGFX_DISPLAY& q) { q.Settings.Count = 1; q.Settings.Modes[0] = {}; });
     Bad("clock", [](IGFX_DISPLAY& q) { q.Settings.Count = 1; q.Settings.Modes[0] = CvtTiming(1024, 768, 60, false); q.Settings.Modes[0].ClockKHz = 900000; });
+    Bad("version", [](IGFX_DISPLAY& q) { q.Settings.Count = 0xFFFFFFFF; q.Version = 1; });
+    Bad("power saving that the chip lacks", [](IGFX_DISPLAY& q) { q.Saving.Features = ~q.SavingCan; });
+    Bad("strength", [](IGFX_DISPLAY& q) { q.Saving.Dimming = 3; });
     r = d.Now;
     r.Command = IGFX_DISPLAY_GET;
     Check(AskMonitor(d, &r) >= 0 && !memcmp(&r.Settings, &d.Now.Settings, sizeof(r.Settings)), "nothing changed");
+    Check(!memcmp(&r.Saving, &d.Now.Saving, sizeof(r.Saving)) && !(r.Saving.Features & ~r.SavingCan) && !(r.SavingNow & ~r.Saving.Features), "power saving", r.SavingCan, r.SavingNow);
 }
 
 static void All(DISPLAY d)

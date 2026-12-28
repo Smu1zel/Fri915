@@ -439,6 +439,7 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
     KeInitializeSpinLock(&Dev->FlipLock);
     ExInitializeFastMutex(&Dev->ShadowMutex);
     ExInitializeFastMutex(&Dev->OverlayMutex);
+    ExInitializeFastMutex(&Dev->PaletteMutex);
     Dev->PipeCount = 1;
 
     // Read standard PCI configuration header (first 64 bytes)
@@ -636,6 +637,30 @@ NTSTATUS IntelHwSetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightnes
         return STATUS_NOT_SUPPORTED;
     }
     return Dev->Ops->SetBrightness(Dev, Brightness);
+}
+
+ULONG IntelHwBacklightMark(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    return Dev->Initialized && Dev->Ops->BacklightMark ? Dev->Ops->BacklightMark(Dev) : 0;
+}
+
+ULONG IntelHwSavingCan(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    return Dev->Initialized && Dev->Ops->SavingCan ? Dev->Ops->SavingCan(Dev) : 0;
+}
+
+ULONG IntelHwSavingNow(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    return (Dev->SelfRefresh ? IGFX_SAVE_SELF_REFRESH : 0) | (Dev->DimWatch ? IGFX_SAVE_DIMMING : 0);
+}
+
+ULONG IntelHwSavePower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Battery)
+{
+    PAGED_CODE();
+    return Dev->Initialized && Dev->Ops->SavePower ? Dev->Ops->SavePower(Dev, Battery) : 0;
 }
 
 NTSTATUS IntelHwSetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay)

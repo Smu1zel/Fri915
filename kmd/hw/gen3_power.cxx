@@ -179,6 +179,8 @@ static VOID DisplayOff(_Inout_ INTEL_HW_DEVICE* Dev)
 static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
 {
     for (ULONG i = 0; i < Dev->PipeCount; ++i) Gen3CursorAllow(Dev, &Dev->Pipes[i], FALSE);
+    Gen3StopSelfRefresh(Dev);
+    Gen3PanelStopDimming(Dev);
     if (Dev->SubmissionStopped) Gen3OverlayLost(Dev);
     if (!KeepDisplay)
     {

@@ -304,6 +304,12 @@ ULONG SimRead(volatile ULONG* Address)
     {
         case INTEL_REG_HOTPLUG_EN: return v & ~GEN3_HOTPLUG_VGA_SENSE;
         case INTEL_REG_HOTPLUG_STAT: return Sim.Vga || Sim.VgaLoad ? GEN3_HOTPLUG_VGA_SEEN : 0;
+        case INTEL_REG_BRIGHT_COUNT: case INTEL_REG_BRIGHT_COUNT + 4: case INTEL_REG_BRIGHT_COUNT + 8: case INTEL_REG_BRIGHT_COUNT + 12:
+        {
+            if (!(Reg(INTEL_REG_BRIGHT_CTL) >> 31)) Fault("read counts that nobody makes");
+            const ULONG i = (r - INTEL_REG_BRIGHT_COUNT) / 2;
+            return min(Sim.Bright[i] / 16, 0xFFFFu) | min(Sim.Bright[i + 1] / 16, 0xFFFFu) << 16;
+        }
         case INTEL_REG_PP_STATUS: return Reg(INTEL_REG_PP_CONTROL) & 1 ? 1u << 31 : 0;
     }
     return v;
@@ -340,8 +346,26 @@ void SimWrite(volatile ULONG* Address, ULONG Value)
         if (!Clock) { Lines(g, false, Buses[g].Data); Lines(g, false, Data); }
         else { Lines(g, Buses[g].Clock, Data); Lines(g, true, Data); }
     }
+    const bool Mobile945 = Sim.Device == PCI_DEVICE_ID_INTEL_945GM || Sim.Device == PCI_DEVICE_ID_INTEL_945GME;
+    if (r >= INTEL_REG_BRIGHT_CTL && r <= INTEL_REG_BRIGHT_MARGIN && !Mobile945) Fault("write to counters that this chip does not have");
+    if (r == INTEL_REG_FW_BLC_SELF)
+    {
+        if (!Mobile945 && Sim.Device != PCI_DEVICE_ID_INTEL_945G) Fault("write to a register that this chip does not have");
+        if ((Value >> 16 & 1) && Sim.Sleeps) Fault("level changed while memory may sleep");
+        if (Value >> 31) Sim.Sleeps = (Value >> 15 & 1) != 0;
+        Sim.Regs[r / 4] = Value >> 16 & 1 ? (Before & ~0xFFu) | (Value & 0xFF) : Value >> 31 ? (Before & ~0x8000u) | (Value & 0x8000) : Before;
+        if (Sim.Sleeps && PipeOn(0) && PipeOn(1)) Fault("memory sleeps with two pictures");
+        return;
+    }
+    if (r == INTEL_REG_DSPFW3)
+    {
+        Sim.Sleeps = (Value >> 30 & 1) != 0;
+        if (Value >> 31) Fault("the clock of memory stops too");
+        if (Sim.Sleeps && PipeOn(0) && PipeOn(1)) Fault("memory sleeps with two pictures");
+    }
     if ((r == INTEL_REG_PIPEACONF || r == INTEL_REG_PIPEBCONF) && (Value >> 31) && !(Before >> 31))
     {
+        if (Sim.Sleeps) Fault("pipe on while memory may sleep");
         const bool b = r == INTEL_REG_PIPEBCONF;
         Sim.PllAtPipe = Reg(b ? INTEL_REG_DPLL_B : INTEL_REG_DPLL_A);
         Sim.TvAtPipe = Sim.HasTv ? Reg(0x68000) : 0;

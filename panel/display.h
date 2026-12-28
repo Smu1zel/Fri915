@@ -26,6 +26,7 @@ struct CHANGE
 {
     IGFX_MONITOR_SETTINGS Settings;
     IGFX_TV_SETTINGS Tv;
+    IGFX_SAVING_SETTINGS Saving;
     unsigned Width, Height, Bits; // The mode afterwards. No width: whatever Windows makes of it.
     double   Hz;                  // Zero: any
 };
@@ -235,7 +236,9 @@ inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Conte
     if (AskMonitor(*d, &Request) < 0) return RESULT_GONE;
     const IGFX_MONITOR_SETTINGS OldSettings = Request.Settings;
     const IGFX_TV_SETTINGS OldTv = Request.Tv;
-    const bool Driver = memcmp(&OldSettings, &c.Settings, sizeof(OldSettings)) || (d->Now.Port == IGFX_PORT_TV && memcmp(&OldTv, &c.Tv, sizeof(OldTv)));
+    const IGFX_SAVING_SETTINGS OldSaving = Request.Saving;
+    const bool Driver = memcmp(&OldSettings, &c.Settings, sizeof(OldSettings)) || (d->Now.Port == IGFX_PORT_TV && memcmp(&OldTv, &c.Tv, sizeof(OldTv))) ||
+                        memcmp(&OldSaving, &c.Saving, sizeof(OldSaving));
     DEVMODEW Old, Mode = {};
     const bool HadMode = CurrentMode(*d, &Old);
     bool Replugged = false, ModeChanged = false;
@@ -246,6 +249,7 @@ inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Conte
         Request.Command = IGFX_DISPLAY_SET;
         Request.Settings = c.Settings;
         Request.Tv = c.Tv;
+        Request.Saving = c.Saving;
         const NTSTATUS Status = AskMonitor(*d, &Request);
         if (Status < 0) return Status == (NTSTATUS)0xC0000022 ? RESULT_NOT_ADMIN : RESULT_REFUSED;
         Replugged = Request.Replugged != 0;
@@ -288,6 +292,7 @@ inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Conte
         Request.Command = IGFX_DISPLAY_SET;
         Request.Settings = OldSettings;
         Request.Tv = OldTv;
+        Request.Saving = OldSaving;
         if (AskMonitor(*d, &Request) >= 0 && Request.Replugged) WaitForModes(d, NULL, NULL);
     }
     if (HadMode && CurrentMode(*d, &Current) && !SameMode(Current, Old))
@@ -306,5 +311,6 @@ inline CHANGE NoChange(const DISPLAY& d)
     CHANGE c = {};
     c.Settings = d.Now.Settings;
     c.Tv = d.Now.Tv;
+    c.Saving = d.Now.Saving;
     return c;
 }

@@ -43,6 +43,8 @@ struct SIM
     ULONG    Regs[0x80000 / 4];
     std::vector<std::string> Faults; // Things that no driver should do
     ULONG    PllAtPipe, TvAtPipe;    // When a pipe was turned on
+    ULONG    Bright[8];     // Pixels that the 945GM counts, from 192 to 199 and so on
+    bool     Sleeps;        // Memory may, between the lines of the picture
 };
 extern SIM Sim;
 

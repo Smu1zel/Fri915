@@ -309,6 +309,11 @@ private:
     volatile BOOLEAN m_MonitorStop;
     KMUTEX          m_DisplayMutex;
 
+    // Power saving, see saving.cxx
+    PVOID           m_SavingThread;
+    KEVENT          m_SavingEvent;
+    volatile BOOLEAN m_SavingStop;
+
     // What all monitors show together, the latest first. See IsMemoryWindow.
     struct IGFX_DESKTOP { ULONG SumX, SumY, MaxX, MaxY; } m_Desktops[4];
     ULONGLONG       m_DesktopLeft[4]; // When it was replaced
@@ -512,6 +517,12 @@ private:
     VOID MakeModes(_In_ ULONG Child);
     const INTEL_PIPE* PipeOf(_In_ ULONG Child) const; // NULL if this monitor has no picture
     VOID FixTiming(_In_reads_opt_(128) const UCHAR* Edid);
+
+    VOID LoadSavingSettings(VOID);
+    static KSTART_ROUTINE SavingThreadStart;
+    VOID StartSavingThread(VOID);
+    VOID StopSavingThread(VOID);
+    VOID SavingThread(VOID);
 
     static KSTART_ROUTINE MonitorThreadStart;
     VOID StartMonitorThread(VOID);

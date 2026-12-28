@@ -22,6 +22,7 @@ Environment:
 #include "gen3_hw.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_panel.hxx"
+#include "gen3_dimming.hxx"
 #include "gen3_sdvo.hxx"
 
 #pragma code_seg("PAGE")
@@ -159,7 +160,7 @@ static VOID KeepBacklight(_Inout_ INTEL_HW_DEVICE* Dev)
     const ULONG Max = BacklightMax(Dev, Ctl);
     if (!Max) return;
 
-    const ULONG Level = ReadBacklightLevel(Dev, Value);
+    const ULONG Level = Dev->DimStep ? Dev->BacklightLevel : ReadBacklightLevel(Dev, Value);
     if (Level)
     {
         Dev->BacklightLevel = Level;
@@ -178,6 +179,106 @@ static VOID KeepBacklight(_Inout_ INTEL_HW_DEVICE* Dev)
             Dev->BrightnessSet = TRUE;
         }
     }
+}
+
+static VOID ApplyBacklight(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    WriteBacklightLevel(Dev, max(1u, Dev->BacklightLevel * Gen3DimLight(Dev->DimStep) / 1000));
+    Dev->DimLevel = ReadBacklightLevel(Dev, IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL)); // It may take only even numbers.
+}
+
+// Everything but the light
+static VOID EndDimming(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (Dev->DimWatch) IntelWrite32(Dev, INTEL_REG_BRIGHT_CTL, IntelRead32(Dev, INTEL_REG_BRIGHT_CTL) & GEN3_BRIGHT_KEEP);
+    Dev->DimWatch = FALSE;
+    if (!Dev->DimStep) return;
+    Dev->DimStep = 0;
+    Gen3WritePalette(Dev, &Dev->Pipes[0]);
+}
+
+VOID Gen3PanelStopDimming(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    const BOOLEAN Dimmed = Dev->DimStep != 0;
+    EndDimming(Dev);
+    if (Dimmed && IntelIsPanelOn(Dev)) ApplyBacklight(Dev);
+}
+
+// The next counts come when one of them has left these.
+static VOID WatchBrightPixels(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_(GEN3_DIM_BUCKETS) const ULONG* Bright, _In_ ULONG Pixels)
+{
+    PAGED_CODE();
+
+    const ULONG Margin = Pixels / 100 * 3 / GEN3_BRIGHT_UNIT;
+    IntelWrite32(Dev, INTEL_REG_BRIGHT_MARGIN, (IntelRead32(Dev, INTEL_REG_BRIGHT_MARGIN) & ~GEN3_BRIGHT_MARGIN_MASK) | Margin);
+    for (ULONG i = 0; i < GEN3_DIM_BUCKETS; i += 2)
+    {
+        ULONG Value = 0;
+        for (ULONG k = 0; k < 2; ++k)
+            Value |= max(Margin, min(0xFFFFu, Bright[i + k] / GEN3_BRIGHT_UNIT + Margin / 2)) << (16 * k);
+        IntelWrite32(Dev, INTEL_REG_BRIGHT_LIMIT + i * 2, Value);
+    }
+}
+
+BOOLEAN Gen3PanelDim(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Allowed)
+{
+    PAGED_CODE();
+
+    const INTEL_PIPE* P = &Dev->Pipes[0];
+    if (!Allowed && !Dev->DimWatch && !Dev->DimStep) return FALSE;
+    const ULONG Pixels = min(P->HActive * P->VActive, Dev->PanelTiming.HActive * Dev->PanelTiming.VActive);
+    const ULONG Ctl = IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL), Level = ReadBacklightLevel(Dev, Ctl);
+    // A film in the overlay does not get the brighter colors.
+    if (!Allowed || !Dev->Panel || Dev->BacklightUnsure || !IntelIsPanelOn(Dev) || !P->ModeSet || P->Unused || P->PlaneWaits || Dev->OverlayOn ||
+        !(IntelRead32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPACNTR)) & GEN3_DISPPLANE_ENABLE) || !Pixels || Pixels > 0x300000 ||
+        Dev->Saving.Dimming >= RTL_NUMBER_OF(g_Gen3DimLimits))
+    {
+        Gen3PanelStopDimming(Dev);
+        return FALSE;
+    }
+    // The firmware may have changed the brightness by itself.
+    const BOOLEAN Changed = Level != 0 && Level != (Dev->DimStep ? Dev->DimLevel : Dev->BacklightLevel);
+    if (Changed) Dev->BacklightLevel = Level;
+    if (Dev->BacklightLevel < BacklightMax(Dev, Ctl) / 10)
+    {
+        Gen3PanelStopDimming(Dev); // Already hard to see
+        return FALSE;
+    }
+
+    ULONG Bright[GEN3_DIM_BUCKETS] = {};
+    if (!Dev->DimWatch)
+    {
+        // The first counts are there the next time.
+        WatchBrightPixels(Dev, Bright, Pixels);
+        IntelWrite32(Dev, INTEL_REG_BRIGHT_CTL,
+                     (IntelRead32(Dev, INTEL_REG_BRIGHT_CTL) & GEN3_BRIGHT_KEEP) | GEN3_BRIGHT_ENABLE | GEN3_BRIGHT_BUCKETS);
+        Dev->DimWatch = TRUE;
+        return TRUE;
+    }
+    for (ULONG i = 0; i < GEN3_DIM_BUCKETS; i += 2)
+    {
+        const ULONG Value = IntelRead32(Dev, INTEL_REG_BRIGHT_COUNT + i * 2);
+        Bright[i] = (Value & 0xFFFF) * GEN3_BRIGHT_UNIT;
+        Bright[i + 1] = (Value >> 16) * GEN3_BRIGHT_UNIT;
+    }
+    WatchBrightPixels(Dev, Bright, Pixels);
+    IntelWrite32(Dev, INTEL_REG_BRIGHT_CTL, IntelRead32(Dev, INTEL_REG_BRIGHT_CTL)); // Clears what it reported
+
+    const ULONG Step = Gen3DimNext(Dev->DimStep, Gen3DimGoal(Bright, Pixels, Dev->Saving.Dimming, Dev->DimStep));
+    if (Step == Dev->DimStep && !(Changed && Step)) return TRUE;
+    if (Step != Dev->DimStep)
+    {
+        Dev->DimStep = Step;
+        Gen3WritePalette(Dev, P);
+    }
+    ApplyBacklight(Dev);
+    return TRUE;
 }
 
 BOOLEAN Gen3PanelLit(_Inout_ INTEL_HW_DEVICE* Dev)
@@ -300,6 +401,7 @@ VOID Gen3PanelPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
     {
         KeepBacklight(Dev);
         WriteBacklightLevel(Dev, 0);
+        EndDimming(Dev);
     }
     const ULONG Control = IntelRead32(Dev, INTEL_REG_PP_CONTROL) & GEN3_PP_RESET;
     IntelWrite32(Dev, INTEL_REG_PP_CONTROL, GEN3_PP_KEY | Control | (On ? GEN3_PP_ON : 0));
@@ -376,13 +478,21 @@ NTSTATUS Gen3PanelSetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightn
     // Only write hardware while powered and the panel is lit; otherwise Gen3PanelPower(TRUE) applies it.
     if (Dev->Powered && IntelIsPanelOn(Dev))
     {
-        WriteBacklightLevel(Dev, Level);
+        ApplyBacklight(Dev);
     }
     const ULONG After = Dev->Powered ? IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL) : 0;
     IGFX_LOG_INFO("SetBrightness(%u%%): duty=%lu/%lu BLC=%08X->%08X LBB=%02X inv=%u leg=%u on=%u pwr=%u",
                   Brightness, Level, PwmMax(Dev, Ctl), Before, After, ReadLbb(Dev),
                   IsBacklightInverted(Dev, Ctl), IsBacklightLegacy(Ctl), IntelIsPanelOn(Dev), Dev->Powered);
     return STATUS_SUCCESS;
+}
+
+ULONG Gen3PanelBacklightMark(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (!Dev->Panel || !Dev->Powered) return 0;
+    return (IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL) & 0xFFFF) << 8 | ReadLbb(Dev);
 }
 
 VOID Gen3PanelDark(_Inout_ INTEL_HW_DEVICE* Dev)

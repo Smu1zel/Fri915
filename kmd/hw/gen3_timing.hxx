@@ -244,3 +244,22 @@ inline ULONG Gen3FifoLevels(ULONG Dsparb, ULONG ClockA, ULONG BytesA, ULONG Cloc
     const ULONG B = C > A ? C - A : 0;
     return 1u << 24 | 1u << 8 | Gen3FifoLevel(B, ClockB, BytesB) << 16 | Gen3FifoLevel(A, ClockA, BytesA);
 }
+
+// The same for the 945GM while memory sleeps, with the whole FIFO for one plane. Memory needs up to
+// 6 us to wake up, and a line of any picture takes longer than that. Zero if a line does not fit.
+inline ULONG Gen3SleepLevel(ULONG Width, ULONG BytesPerPixel)
+{
+    const ULONG Entries = 127, Needed = (Width * BytesPerPixel + 63) / 64;
+    return Needed < Entries ? Entries - Needed : 0;
+}
+
+// Pineview has 512 entries, and 64 for the pointer. FALSE if either could run empty.
+inline BOOLEAN Gen3PineviewSleepLevels(ULONG ClockKHz, ULONG BytesPerPixel, ULONG* Plane, ULONG* Pointer)
+{
+    const ULONG Picture = (ClockKHz / 100 * BytesPerPixel * 72 / 100 + 63) / 64 + 10; // 7.2 us
+    const ULONG Cursor = (ClockKHz / 100 * 4 * 72 / 100 + 63) / 64 + 10;
+    if (Picture >= 512 || Cursor >= 64) return FALSE;
+    *Plane = 512 - Picture;
+    *Pointer = 64 - Cursor;
+    return TRUE;
+}

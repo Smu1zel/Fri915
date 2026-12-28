@@ -27,5 +27,11 @@ VOID Gen3PanelPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On); // With the 
 BOOLEAN  Gen3PanelHasBacklight(_In_ const INTEL_HW_DEVICE* Dev);
 NTSTATUS Gen3PanelGetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ PUCHAR Brightness);
 NTSTATUS Gen3PanelSetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightness);
+ULONG    Gen3PanelBacklightMark(_In_ const INTEL_HW_DEVICE* Dev);
+
+// Dimming by content, see gen3_dimming.hxx. One step, or back to normal if it is not allowed or
+// not possible now. FALSE: nothing to do for a while. 945GM only.
+BOOLEAN  Gen3PanelDim(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Allowed);
+VOID     Gen3PanelStopDimming(_Inout_ INTEL_HW_DEVICE* Dev); // At once
 
 #endif

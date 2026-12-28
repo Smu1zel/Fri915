@@ -7,6 +7,7 @@
 #define IDD_TV           103
 #define IDD_TIMING       104
 #define IDD_CONFIRM      105
+#define IDD_POWER        106
 
 #define IDC_MONITOR      200
 #define IDC_STATUS       201
@@ -45,6 +46,13 @@
 #define IDC_TVLABEL      260 // Ten of each
 #define IDC_TVSLIDER     270
 #define IDC_TVVALUE      280
+
+#define IDC_SLEEP        290
+#define IDC_SLEEP_TEXT   291
+#define IDC_DIM          292
+#define IDC_DIM_TEXT     293
+#define IDC_STRENGTH     294
+#define IDC_POWER_TEXT   295
 
 #define IDC_WIDTH        300
 #define IDC_HEIGHT       301

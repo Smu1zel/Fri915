@@ -10,6 +10,7 @@ struct INTEL_DISPLAY_TIMING
     USHORT Left, Right, Top, Bottom;
 };
 #include "../kmd/hw/gen3_timing.hxx"
+#include "../kmd/hw/gen3_dimming.hxx"
 
 static int checks, failures;
 static void Check(bool ok, const char* what, ULONG a, ULONG b, ULONG c)
@@ -115,6 +116,73 @@ int main()
                 Check((w & 0x3f) >= 1 && d >= 1 && (w & ~0x3f003fu) == 0x01000100, "FIFO register", w, split, khz);
                 Check(d == 1 || (127 - split - d) * 64.0 >= khz / 1000 * bytes * 5.0, "FIFO of plane B too late", split, khz, d);
             }
+
+    // Memory sleeps: what the FIFO has left must last until it is awake.
+    for (ULONG width = 640; width <= 2048; width += 8)
+        for (ULONG bytes = 2; bytes <= 4; bytes += 2)
+        {
+            const ULONG level = Gen3SleepLevel(width, bytes);
+            Check(level < 127 && (!level || (127 - level) * 64 >= width * bytes), "945GM sleep", width, bytes, level);
+            Check(level || width * bytes > 126 * 64, "945GM sleeps when it can", width, bytes, level);
+        }
+    for (ULONG khz = 25000; khz <= 210000; khz += 250)
+        for (ULONG bytes = 2; bytes <= 4; bytes += 2)
+        {
+            ULONG plane = 0, pointer = 0;
+            const BOOLEAN can = Gen3PineviewSleepLevels(khz, bytes, &plane, &pointer);
+            Check(can ? plane && plane < 512 && pointer && pointer < 64 : !plane && !pointer, "Pineview sleep levels", khz, plane, pointer);
+            if (can) Check((512 - plane) * 64.0 / (khz / 1000.0 * bytes) >= 7.15 && (64 - pointer) * 64.0 / (khz / 1000.0 * 4) >= 7.15, "Pineview wakes up in time", khz, plane, pointer);
+            Check(can || khz > 110000, "Pineview sleeps when it can", khz, bytes, 0);
+        }
+
+    // Dimming
+    for (ULONG step = 0; step <= GEN3_DIM_STEPS; ++step)
+    {
+        const double light = Gen3DimLight(step) / 1000.0, right = pow((255.0 - step) / 255, 2.2);
+        Check(fabs(light - right) < 0.002, "light", step, (ULONG)(light * 1000), (ULONG)(right * 1000));
+        Check(!step || Gen3DimLight(step) < Gen3DimLight(step - 1), "each step is darker", step, 0, 0);
+        const ULONG bend = 255 - step - step / 2;
+        ULONG before = 0;
+        for (ULONG v = 0; v < 256; ++v)
+        {
+            const ULONG c = Gen3DimColor(v, step);
+            Check(c >= before && c <= 255 && c >= v, "colors in order", step, v, c);
+            // What the eye gets, compared with the picture at full light
+            const double seen = pow(c / 255.0, 2.2) * light, was = pow(v / 255.0, 2.2);
+            if (v <= bend) Check(fabs(pow(seen, 1 / 2.2) - pow(was, 1 / 2.2)) < 0.0035, "same picture", step, v, c);
+            before = c;
+        }
+        Check(Gen3DimColor(0, step) == 0 && Gen3DimColor(255, step) == 255, "ends", step, 0, 0);
+        if (!step) for (ULONG v = 0; v < 256; ++v) Check(Gen3DimEntry(v * 0x010101u, 0) == v * 0x010101u, "nothing at step 0", v, 0, 0);
+        Check(Gen3DimEntry(0x804020, step) == (Gen3DimColor(0x80, step) << 16 | Gen3DimColor(0x40, step) << 8 | Gen3DimColor(0x20, step)), "entry", step, 0, 0);
+    }
+    const ULONG pixels = 1280 * 800;
+    for (ULONG strength = 0; strength < 3; ++strength)
+    {
+        const ULONG allowed = pixels / 1000 * g_Gen3DimLimits[strength].Lost, last = g_Gen3DimLimits[strength].Steps;
+        ULONG dark[8] = {}, white[8] = {};
+        white[7] = pixels;
+        ULONG step = 0, ticks = 0;
+        for (; ticks < 1000 && step != Gen3DimGoal(dark, pixels, strength, step); ++ticks) step = Gen3DimNext(step, Gen3DimGoal(dark, pixels, strength, step));
+        Check(step == last && ticks == last, "dark picture", strength, step, ticks);
+        for (ticks = 0; step && ticks < 1000; ++ticks) step = Gen3DimNext(step, Gen3DimGoal(white, pixels, strength, step));
+        Check(!step && ticks <= 7, "white picture", strength, step, ticks);
+        for (ULONG i = 0; i < 8; ++i)
+        {
+            ULONG some[8] = {};
+            some[i] = allowed + allowed / 4; // Too many to come here, not enough to leave
+            const ULONG goal = Gen3DimGoal(some, pixels, strength, 0);
+            Check(goal == min((7 - i) * 8, last), "goal below the bright pixels", strength, i, goal);
+            Check(Gen3DimGoal(some, pixels, strength, last) == last, "stays at the limit", strength, i, last);
+            some[i] = allowed * 2;
+            Check(Gen3DimGoal(some, pixels, strength, last) == goal, "goes back", strength, i, goal);
+            for (step = 0; step <= last; ++step)
+            {
+                const ULONG next = Gen3DimNext(step, goal);
+                Check(step == goal ? next == goal : step < goal ? next > step && next <= goal : next < step && next >= goal, "towards the goal", step, goal, next);
+            }
+        }
+    }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

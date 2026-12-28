@@ -6,7 +6,8 @@ Module Name:
 
 Abstract:
 
-    What fri915-panel.exe changes: the user's own modes for each monitor, and the picture on a TV.
+    What fri915-panel.exe changes: the user's own modes for each monitor, the picture on a TV, and
+    power saving.
     Changes work at once but only until the driver starts again. A second command keeps them, so
     that a setting which leaves the screen black is gone after a restart. They are values
     in the registry key of the driver, one for each monitor.
@@ -104,6 +105,9 @@ VOID BASIC_DISPLAY_DRIVER::DescribeDisplay(_Inout_ IGFX_DISPLAY* d)
     d->MaxClockKHz = IntelHwMaxClock(&m_HwDevice);
     d->Settings = m->Settings;
     d->Tv = m_HwDevice.TvPicture;
+    d->SavingCan = IntelHwSavingCan(&m_HwDevice);
+    d->SavingNow = IntelHwSavingNow(&m_HwDevice);
+    d->Saving = m_HwDevice.Saving;
     RtlZeroMemory(d->Edid, sizeof(d->Edid));
     if (m->HasEdid) RtlCopyMemory(d->Edid, m->Edid, sizeof(d->Edid));
 
@@ -169,6 +173,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ChangeDisplay(_Inout_ IGFX_DISPLAY* d)
     if (d->Settings.Count > IGFX_CUSTOM_MODES) return STATUS_INVALID_PARAMETER;
     for (ULONG i = 0; i < d->Settings.Count; ++i)
         if (!IntelHwCheckTiming(&d->Settings.Modes[i], IntelHwMaxClock(&m_HwDevice))) return STATUS_INVALID_PARAMETER;
+    if ((d->Saving.Features & ~IntelHwSavingCan(&m_HwDevice)) || d->Saving.Dimming > 2) return STATUS_INVALID_PARAMETER;
 
     struct WORK { INTEL_MODES Modes; IGFX_MONITOR_SETTINGS Settings; IGFX_TV_SETTINGS Tv; };
     WORK* Before = (WORK*)ExAllocatePoolWithTag(PagedPool, sizeof(WORK), SETTINGS_TAG);
@@ -195,6 +200,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ChangeDisplay(_Inout_ IGFX_DISPLAY* d)
             MakeModes(Child);
             if (TvChanged) ShowSettings(Child, TRUE);
         }
+    }
+    if (NT_SUCCESS(Status))
+    {
+        m_HwDevice.Saving = d->Saving;
+        KeSetEvent(&m_SavingEvent, IO_NO_INCREMENT, FALSE);
     }
     BOOLEAN New = m->Modes.Count != Before->Modes.Count;
     for (ULONG i = 0; i < m->Modes.Count && !New; ++i)
@@ -234,6 +244,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SaveDisplay(_In_ ULONG Child)
             RtlInitUnicodeString(&Name, Values[i].Name);
             Status = ZwSetValueKey(Key, &Name, 0, Values[i].Type, Values[i].Data, Values[i].Size);
         }
+    }
+    if (NT_SUCCESS(Status) && IntelHwSavingCan(&m_HwDevice))
+    {
+        ULONG Saving = m_HwDevice.Saving.Features | m_HwDevice.Saving.Dimming << 8;
+        RtlInitUnicodeString(&Name, L"PowerSaving");
+        Status = ZwSetValueKey(Key, &Name, 0, REG_DWORD, &Saving, sizeof(Saving));
     }
     ZwClose(Key);
     IGFX_LOG_INFO("Settings of monitor %lu saved: 0x%08X", Child, Status);

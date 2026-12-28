@@ -29,6 +29,7 @@ Environment:
 #include "gen3_cursor.hxx"
 #include "gen3_overlay_hw.hxx"
 #include "gen3_gamma.hxx"
+#include "gen3_dimming.hxx"
 #include "gen3_power.hxx"
 #include "intel_render.hxx"
 #include "gen3_smoke.hxx"
@@ -512,6 +513,11 @@ static VOID Gen3Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
+    if (Dev->MmioBase != NULL && Dev->Powered) // Whatever comes next does not expect it
+    {
+        Gen3StopSelfRefresh(Dev);
+        Gen3PanelStopDimming(Dev);
+    }
     Gen3OverlayCleanup(Dev); // Needs the ring
     Gen3CursorCleanup(Dev);
     Gen3PowerCleanup(Dev);
@@ -692,26 +698,120 @@ static VOID Gen3SetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_read
 
     INTEL_PIPE* P = &Dev->Pipes[Pipe];
     if (Entries != P->Gamma) RtlCopyMemory(P->Gamma, Entries, sizeof(P->Gamma));
-    // Without its clock the palette cannot be written. The next mode change does it.
-    if (Dev->MmioBase == NULL || !Dev->Powered || !Gen3PipeRuns(Dev, P)) return;
-    for (ULONG i = 0; i < GEN3_GAMMA_ENTRIES; ++i) IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PALETTE_A) + i * 4, P->Gamma[i]);
-    IntelPostingRead32(Dev, Gen3PipeReg(P, INTEL_REG_PALETTE_A));
+    Gen3WritePalette(Dev, P);
 }
 
-// How early the display asks for memory. The BIOS set this up for its own mode, and too late
-// a request makes the picture flicker. Memory self refresh was tuned for that mode as well.
-static VOID Gen3SetFifo(_In_ const INTEL_HW_DEVICE* Dev)
+VOID Gen3WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
+{
+    PAGED_CODE();
+
+    // Without its clock the palette cannot be written. The next mode change does it.
+    if (Dev->MmioBase == NULL || !Dev->Powered || !Gen3PipeRuns(Dev, P)) return;
+    ExAcquireFastMutex(&Dev->PaletteMutex);
+    const ULONG Step = Dev->Panel && P->PipeB ? Dev->DimStep : 0;
+    for (ULONG i = 0; i < GEN3_GAMMA_ENTRIES; ++i)
+        IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PALETTE_A) + i * 4, Step ? Gen3DimEntry(P->Gamma[i], Step) : P->Gamma[i]);
+    IntelPostingRead32(Dev, Gen3PipeReg(P, INTEL_REG_PALETTE_A));
+    ExReleaseFastMutex(&Dev->PaletteMutex);
+}
+
+static VOID Gen3SelfRefreshOff(_In_ const INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
     if (Dev->ChipInfo->IsPineview)
-    {
-        // Has a much larger FIFO, whose levels do not depend on the mode.
         IntelWrite32(Dev, INTEL_REG_DSPFW3, IntelRead32(Dev, INTEL_REG_DSPFW3) & ~GEN3_DSPFW3_SELF_REFRESH);
-        return;
-    }
-    if (IntelIs945(Dev)) IntelWrite32(Dev, INTEL_REG_FW_BLC_SELF, GEN3_FW_BLC_SELF_ENABLE_MASK);
+    else if (IntelIs945(Dev)) IntelWrite32(Dev, INTEL_REG_FW_BLC_SELF, GEN3_FW_BLC_SELF_ENABLE_MASK);
     else if (IntelIs915Mobile(Dev)) IntelWrite32(Dev, INTEL_REG_INSTPM, GEN3_INSTPM_SELF_REFRESH << GEN3_MASK_SHIFT);
+}
+
+VOID Gen3StopSelfRefresh(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (!Dev->SelfRefresh) return;
+    Dev->SelfRefresh = FALSE;
+    Gen3SelfRefreshOff(Dev);
+    IntelPostingRead32(Dev, Dev->ChipInfo->IsPineview ? INTEL_REG_DSPFW3 : INTEL_REG_FW_BLC_SELF);
+}
+
+// Memory can only sleep while the FIFO of a single plane bridges the time until it is awake again.
+static VOID Gen3StartSelfRefresh(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    const INTEL_PIPE* P = NULL;
+    for (ULONG i = 0; i < Dev->PipeCount; ++i)
+    {
+        if (!Dev->Pipes[i].WireKHz) continue;
+        if (P != NULL) return;
+        P = &Dev->Pipes[i];
+    }
+    // The TV encoder takes its pixels at times of its own. The FIFO of the 945GM is for plane A.
+    if (P == NULL || !P->ModeSet || P->PlaneWaits || (P->Ports & INTEL_PORT_TV) || (!Dev->ChipInfo->IsPineview && P->PlaneBase)) return;
+    ExAcquireFastMutex(&Dev->OverlayMutex);
+    const ULONG Conf = IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF));
+    if (!Dev->OverlayOn && (Conf & GEN3_PIPECONF_ENABLE) && !(Conf & GEN3_PIPECONF_DOUBLE_WIDE) &&
+        (IntelRead32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPACNTR)) & GEN3_DISPPLANE_ENABLE))
+    {
+        ULONG Level = 0, Pointer = 0;
+        if (Dev->ChipInfo->IsPineview)
+        {
+            // Shorter lines need another division of the FIFO.
+            if (P->ScreenWidth * P->WireBytes >= 4096 && Gen3PineviewSleepLevels(P->WireKHz, P->WireBytes, &Level, &Pointer))
+            {
+                IntelWrite32(Dev, INTEL_REG_DSPFW1, (IntelRead32(Dev, INTEL_REG_DSPFW1) & ~GEN3_DSPFW1_SLEEP_MASK) | Level << GEN3_DSPFW1_SLEEP_SHIFT);
+                const ULONG Value = (IntelRead32(Dev, INTEL_REG_DSPFW3) & ~GEN3_DSPFW3_POINTER_MASK) | Pointer << GEN3_DSPFW3_POINTER_SHIFT;
+                IntelWrite32(Dev, INTEL_REG_DSPFW3, Value);
+                IntelWrite32(Dev, INTEL_REG_DSPFW3, Value | GEN3_DSPFW3_SELF_REFRESH);
+                IntelPostingRead32(Dev, INTEL_REG_DSPFW3);
+            }
+        }
+        else if ((Level = Gen3SleepLevel(P->ScreenWidth, P->WireBytes)) != 0)
+        {
+            IntelWrite32(Dev, INTEL_REG_FW_BLC_SELF, GEN3_FW_BLC_SELF_LEVEL | Level);
+            IntelWrite32(Dev, INTEL_REG_FW_BLC_SELF, GEN3_FW_BLC_SELF_ENABLE_MASK | GEN3_FW_BLC_SELF_ENABLE);
+            IntelPostingRead32(Dev, INTEL_REG_FW_BLC_SELF);
+        }
+        if (Level)
+        {
+            Dev->SelfRefresh = TRUE;
+            IGFX_LOG_INFO("Memory self-refresh on, levels %lu and %lu", Level, Pointer);
+        }
+    }
+    ExReleaseFastMutex(&Dev->OverlayMutex);
+}
+
+static ULONG Gen3SavingCan(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    const BOOLEAN Mobile945 = IntelIs945(Dev) && Dev->ChipInfo->IsMobile;
+    return (Dev->ChipInfo->IsPineview || Mobile945 ? IGFX_SAVE_SELF_REFRESH : 0) |
+           (Mobile945 && Gen3PanelHasBacklight(Dev) ? IGFX_SAVE_DIMMING : 0);
+}
+
+static ULONG Gen3SavePower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Battery)
+{
+    PAGED_CODE();
+
+    const ULONG Wanted = Dev->Powered ? Dev->Saving.Features & Gen3SavingCan(Dev) : Dev->Saving.Features;
+    if (!Dev->Powered) return Wanted ? 2000 : 0;
+    if (!(Wanted & IGFX_SAVE_SELF_REFRESH)) Gen3StopSelfRefresh(Dev);
+    else if (!Dev->SelfRefresh) Gen3StartSelfRefresh(Dev);
+    const BOOLEAN Dims = Gen3PanelDim(Dev, Battery && (Wanted & IGFX_SAVE_DIMMING));
+    return !Wanted ? 0 : Dims ? 250 : 2000;
+}
+
+// How early the display asks for memory. The BIOS set this up for its own mode, and too late
+// a request makes the picture flicker. Memory self-refresh was tuned for that mode as well.
+static VOID Gen3SetFifo(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    Gen3SelfRefreshOff(Dev); // Also if the BIOS turned it on. See Gen3StartSelfRefresh.
+    // Has a much larger FIFO, whose levels do not depend on the mode.
+    if (Dev->ChipInfo->IsPineview) return;
     const ULONG Split = IntelRead32(Dev, INTEL_REG_DSPARB), Before = IntelRead32(Dev, INTEL_REG_FW_BLC);
     const INTEL_PIPE* A = &Dev->Pipes[0];
     const INTEL_PIPE* B = &Dev->Pipes[1];
@@ -809,6 +909,7 @@ static VOID Gen3HaltPipe(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
 
     IGFX_LOG_INFO("Picture %lu stops, ports %lx", P->Index, P->Ports);
     P->ModeSet = P->Unused = FALSE;
+    Gen3StopSelfRefresh(Dev);
     Gen3CursorAllow(Dev, P, FALSE);
     Gen3OverlayAllow(Dev, P, FALSE);
     Gen3DarkPorts(Dev, P->Ports);
@@ -927,6 +1028,8 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                   WireKHz, BiosClock ? WireKHz : Pll.DotKHz,
                   Pll.N, Pll.M1, Pll.M2, Pll.P1, Pll.P2,
                   Timing->Pitch, Timing->FbOffset);
+
+    Gen3StopSelfRefresh(Dev); // Two pictures need memory at all times
 
     // A port shows one picture. The other pipe stops if it has nothing left to do.
     if (Other && Other->ModeSet)
@@ -2251,7 +2354,10 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3FindMonitors,
     Gen3PanelHasBacklight,
     Gen3PanelGetBrightness,
-    Gen3PanelSetBrightness
+    Gen3PanelSetBrightness,
+    Gen3PanelBacklightMark,
+    Gen3SavingCan,
+    Gen3SavePower
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

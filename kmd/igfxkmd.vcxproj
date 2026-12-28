@@ -96,7 +96,7 @@
     <Inf>
       <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in common\igfx_version.h. -->
       <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
-      <TimeStamp>8.14.1.47</TimeStamp>
+      <TimeStamp>8.14.1.48</TimeStamp>
     </Inf>
     <DriverSign>
       <!-- Windows 7 x64 only accepts sha256 after an update (KB3033929). The certificate uses sha1 as well. -->
@@ -112,6 +112,7 @@
     <ClCompile Include="core\memory.cxx" />
     <ClCompile Include="core\monitor.cxx" />
     <ClCompile Include="core\settings.cxx" />
+    <ClCompile Include="core\saving.cxx" />
     <ClCompile Include="core\wddm_render.cxx">
       <!-- Checks every command stream, which costs too much without this -->
       <Optimization Condition="'$(Configuration)'=='Debug'">MaxSpeed</Optimization>
@@ -146,6 +147,7 @@
     <ClInclude Include="hw\gen3_overlay.hxx" />
     <ClInclude Include="hw\gen3_overlay_hw.hxx" />
     <ClInclude Include="hw\gen3_gamma.hxx" />
+    <ClInclude Include="hw\gen3_dimming.hxx" />
     <ClInclude Include="hw\gen3_power.hxx" />
     <ClInclude Include="hw\gen3_panel.hxx" />
     <ClInclude Include="hw\gen3_timing.hxx" />

@@ -148,6 +148,7 @@ static VOID ShowOverlay(_Inout_ INTEL_HW_DEVICE* Dev)
         LoadPage(Dev, FALSE);
         const ULONG Packet[] = { GEN3_MI_OVERLAY_ON, Dev->OverlayHwAddress | GEN3_OVERLAY_LOAD_FILTER,
                                  GEN3_MI_WAIT_FOR_OVERLAY, GEN3_MI_NOOP };
+        Gen3StopSelfRefresh(Dev); // The FIFO is only for one plane then.
         Dev->OverlayOn = TRUE;
         Dev->OverlayPipe = P->Index;
         if (!Gen3SwitchOverlay(Dev, Packet, RTL_NUMBER_OF(Packet)))

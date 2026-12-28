@@ -8,6 +8,7 @@ static std::vector<DEVMODEW> g_DemoModes[3];
 static DEVMODEW g_DemoNow[3];
 static IGFX_MONITOR_SETTINGS g_DemoSettings[3];
 static IGFX_TV_SETTINGS g_DemoTv;
+static IGFX_SAVING_SETTINGS g_DemoSaving;
 
 static DEVMODEW DemoMode(unsigned w, unsigned h, unsigned Bits, unsigned Hz)
 {
@@ -54,6 +55,9 @@ std::vector<DISPLAY> ReadDisplays()
         IGFX_DISPLAY& n = g_Demo[i].Now;
         n.Settings = g_DemoSettings[i];
         n.Tv = g_DemoTv;
+        n.SavingCan = IGFX_SAVE_SELF_REFRESH | IGFX_SAVE_DIMMING;
+        n.SavingNow = g_DemoSaving.Features & IGFX_SAVE_DIMMING; // Three monitors are too many for the other one.
+        n.Saving = g_DemoSaving;
         const DEVMODEW& m = g_DemoNow[i];
         n.Timing = Calculate(METHOD_AUTO, m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency, true);
         for (UINT32 k = 0; k < n.Settings.Count; ++k)
@@ -81,6 +85,7 @@ NTSTATUS AskMonitor(const DISPLAY& d, IGFX_DISPLAY* Request)
     {
         g_DemoSettings[i] = Request->Settings;
         if (i == 1) g_DemoTv = Request->Tv;
+        g_DemoSaving = Request->Saving;
     }
     *Request = ReadDisplays()[i].Now;
     Request->Command = Command;

@@ -46,6 +46,9 @@ BASIC_DISPLAY_DRIVER::BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceOb
     KeInitializeEvent(&m_ReplugEvent, SynchronizationEvent, FALSE);
     m_Replug = 0;
     KeInitializeMutex(&m_DisplayMutex, 0);
+    m_SavingThread = NULL;
+    m_SavingStop = FALSE;
+    KeInitializeEvent(&m_SavingEvent, SynchronizationEvent, FALSE);
     ExInitializeFastMutex(&m_DesktopMutex);
     RtlZeroMemory(m_Desktops, sizeof(m_Desktops));
     RtlZeroMemory(m_DesktopLeft, sizeof(m_DesktopLeft));
@@ -102,6 +105,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
     }
 
     LoadTvSettings();
+    LoadSavingSettings();
 
     m_PanelAcpiUid = 0;
     m_AcpiBrightnessProbed = FALSE;
@@ -137,6 +141,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
 
     m_Flags.DriverStarted = TRUE;
     StartMonitorThread();
+    StartSavingThread();
     *pNumberOfViews = m_HwDevice.PipeCount;
     *pNumberOfChildren = ChildCount();
 
@@ -160,6 +165,7 @@ VOID BASIC_DISPLAY_DRIVER::CleanUp()
 {
     PAGED_CODE();
 
+    StopSavingThread();
     StopMonitorThread();
 
     for (UINT Source = 0; Source < MAX_VIEWS; ++Source)
@@ -362,6 +368,7 @@ VOID BASIC_DISPLAY_DRIVER::ProbeAcpiBrightness(VOID)
         return;
     }
 
+    m_HwDevice.BacklightUnsure = TRUE; // Until SetBrightness sees more
     m_AcpiLevel = m_AcpiBrightness.Ac;
     const BOOLEAN Known = EvalAcpiBqc(&m_AcpiLevel);
     IGFX_LOG_INFO("ACPI _BCL: %u levels, %u to %u (AC=%u, DC=%u, _BQC=%d)", m_AcpiBrightness.Count,
@@ -447,10 +454,20 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetBrightness(_In_ UCHAR Brightness)
     if (m_UseAcpiBrightness)
     {
         const ULONG Level = AcpiBrightnessFromPercent(&m_AcpiBrightness, Brightness);
+        LockDisplay();
+        const ULONG Before = IntelHwBacklightMark(&m_HwDevice);
+        UnlockDisplay();
         // No output buffer, as for _DOS
         const NTSTATUS AcpiStatus = EvalPanelAcpi(ACPI_METHOD_OUTPUT_BCM, &Level, NULL, 0);
         IGFX_LOG_INFO("ACPI _BCM(%u%% -> %lu) -> 0x%08X", Brightness, Level, AcpiStatus);
         if (NT_SUCCESS(AcpiStatus)) m_AcpiLevel = (UCHAR)Level;
+        if (m_HwDevice.BacklightUnsure)
+        {
+            // If that went through the chip, dimming can change it as well.
+            LockDisplay();
+            if (IntelHwBacklightMark(&m_HwDevice) != Before) m_HwDevice.BacklightUnsure = FALSE;
+            UnlockDisplay();
+        }
         return AcpiStatus;
     }
 

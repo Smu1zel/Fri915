@@ -202,9 +202,9 @@ typedef struct _IGFX_OVERLAY
 
 // Settings of a monitor, for fri915-panel.exe. Private data of D3DKMTEscape, both ways.
 #define IGFX_DISPLAY_MAGIC 0x44464658u
-#define IGFX_DISPLAY_VERSION 1u
+#define IGFX_DISPLAY_VERSION 2u
 #define IGFX_DISPLAY_GET 0u
-#define IGFX_DISPLAY_SET 1u  // Settings and Tv, until the driver starts again. Only for administrators.
+#define IGFX_DISPLAY_SET 1u  // Settings, Tv and Saving, until the driver starts again. Only for administrators.
 #define IGFX_DISPLAY_SAVE 2u // Keeps what is set now. Only for administrators.
 
 // A signal and the desktop in it. The active part of the signal includes the black borders, which
@@ -238,6 +238,15 @@ typedef struct _IGFX_TV_SETTINGS
     INT32  Brightness, Contrast, Saturation, Hue, Sharpness, Flicker;
 } IGFX_TV_SETTINGS;
 
+// Power saving while the display is on. For the whole adapter, off until the user turns it on.
+#define IGFX_SAVE_SELF_REFRESH 1u // Memory sleeps between the lines of the picture. Only with one monitor.
+#define IGFX_SAVE_DIMMING 2u      // On battery, dark pictures get less light and brighter colors
+typedef struct _IGFX_SAVING_SETTINGS
+{
+    UINT32 Features;
+    UINT32 Dimming;       // 0 to 2, how much the picture may change for it
+} IGFX_SAVING_SETTINGS;
+
 #define IGFX_PORT_VGA 1u
 #define IGFX_PORT_DVI 2u
 #define IGFX_PORT_PANEL 4u
@@ -262,7 +271,7 @@ typedef struct _IGFX_TV_SETTINGS
 typedef struct _IGFX_DISPLAY
 {
     UINT32 Magic, Version, Command;
-    UINT32 Monitor;     // VidPn target. The rest comes back, but Settings and Tv also go in.
+    UINT32 Monitor;     // VidPn target. The rest comes back, but Settings, Tv and Saving also go in.
     UINT32 Monitors;
     UINT32 Port, State;
     UINT32 Cable;       // Of the TV: 0 none, 1 composite video, 2 S-Video, 3 component video
@@ -272,6 +281,9 @@ typedef struct _IGFX_DISPLAY
     IGFX_TIMING Timing;
     IGFX_MONITOR_SETTINGS Settings;
     IGFX_TV_SETTINGS Tv;
+    UINT32 SavingCan;   // IGFX_SAVE_*: what this chip has, and what works right now
+    UINT32 SavingNow;
+    IGFX_SAVING_SETTINGS Saving;
     UINT8 Edid[128];
 } IGFX_DISPLAY;
 

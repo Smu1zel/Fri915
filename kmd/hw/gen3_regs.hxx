@@ -96,7 +96,13 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 #define GEN3_MASK_SHIFT                 16
 #define GEN3_FW_BLC_SELF_ENABLE_MASK    (1u << 31)  // 945: selects bit 15, the enable
 #define GEN3_FW_BLC2_CURSOR             0x00000102u // Level 2, bursts of 8
+#define GEN3_FW_BLC_SELF_ENABLE         (1u << 15)
+#define GEN3_FW_BLC_SELF_LEVEL          (1u << 16)  // Selects the level in the low half
 #define GEN3_DSPFW3_SELF_REFRESH        (1u << 30)  // Pineview
+#define GEN3_DSPFW3_POINTER_SHIFT       24
+#define GEN3_DSPFW3_POINTER_MASK        (0x3Fu << 24)
+#define GEN3_DSPFW1_SLEEP_SHIFT         23
+#define GEN3_DSPFW1_SLEEP_MASK          (0x1FFu << 23)
 
 // PIPEASTAT: enables in the high half, write-one-to-clear status in the low half
 #define GEN3_PIPESTAT_VBLANK_ENABLE     (1u << 17)
@@ -233,6 +239,18 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 #define GEN3_BLC_LEGACY_MODE            (1u << 16)
 #define GEN3_BLC_PNV_POLARITY           (1u << 0)   // Pineview: 1 = inverted (0 is brightest)
 #define GEN3_PCI_LBB                    0xF4u
+
+// 945GM: counts the bright pixels of pipe B, see gen3_dimming.hxx. Two counts of 16 bits in each
+// register, in units of 16 pixels. They are new after a count went past its limit by the margin.
+#define INTEL_REG_BRIGHT_CTL            0x61260
+#define INTEL_REG_BRIGHT_LIMIT          0x61278
+#define INTEL_REG_BRIGHT_COUNT          0x61298
+#define INTEL_REG_BRIGHT_MARGIN         0x612A8
+#define GEN3_BRIGHT_ENABLE              (1u << 31)
+#define GEN3_BRIGHT_BUCKETS             0x00000FF0u
+#define GEN3_BRIGHT_KEEP                0x3FFFF000u
+#define GEN3_BRIGHT_UNIT                16u
+#define GEN3_BRIGHT_MARGIN_MASK         0x003FFFFFu
 
 // VGACNTRL bits
 #define GEN3_VGA_DISP_DISABLE           (1u << 31)
