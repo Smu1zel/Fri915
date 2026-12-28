@@ -86,6 +86,7 @@ Environment:
 #define INTEL_REG_VBLANK_A          0x60010
 #define INTEL_REG_VSYNC_A           0x60014
 #define INTEL_REG_PIPEASRC          0x6001C
+#define INTEL_REG_BCLRPAT_A         0x60020 // Color of the borders
 
 // Common Pipe B Timing Registers
 #define INTEL_REG_HTOTAL_B          0x61000

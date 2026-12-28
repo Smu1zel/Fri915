@@ -43,6 +43,8 @@ BASIC_DISPLAY_DRIVER::BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceOb
     RtlZeroMemory(&m_AcpiBrightness, sizeof(m_AcpiBrightness));
     m_AcpiLevel = 0;
     KeInitializeEvent(&m_MonitorEvent, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&m_ReplugEvent, SynchronizationEvent, FALSE);
+    m_Replug = 0;
     KeInitializeMutex(&m_DisplayMutex, 0);
     ExInitializeFastMutex(&m_DesktopMutex);
     RtlZeroMemory(m_Desktops, sizeof(m_Desktops));
@@ -99,9 +101,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
         return Status;
     }
 
-    // See tools/tv-format.cmd
-    m_HwDevice.TvFormat = min(ReadSetting(L"TvFormat"), INTEL_TV_SECAM);
-    m_HwDevice.TvComponent = min(ReadSetting(L"TvComponent"), 3);
+    LoadTvSettings();
 
     m_PanelAcpiUid = 0;
     m_AcpiBrightnessProbed = FALSE;
@@ -992,20 +992,32 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryVidPnHWCapability(_Inout_ DXGKARG_QUERYVIDPN
     return STATUS_SUCCESS;
 }
 
+// Only if it has this type and size. FALSE and zeros otherwise.
+BOOLEAN BASIC_DISPLAY_DRIVER::ReadValue(_In_ PCWSTR Name, _In_ ULONG Type, _Out_writes_bytes_(Size) VOID* Data, _In_ ULONG Size)
+{
+    PAGED_CODE();
+
+    RtlZeroMemory(Data, Size);
+    HANDLE Key;
+    if (!NT_SUCCESS(IoOpenDeviceRegistryKey(m_pPhysicalDevice, PLUGPLAY_REGKEY_DRIVER, KEY_QUERY_VALUE, &Key))) return FALSE;
+    UNICODE_STRING ValueName;
+    RtlInitUnicodeString(&ValueName, Name);
+    DECLSPEC_ALIGN(8) UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(IGFX_MONITOR_SETTINGS)];
+    KEY_VALUE_PARTIAL_INFORMATION* Info = (KEY_VALUE_PARTIAL_INFORMATION*)Buffer;
+    ULONG Length = 0;
+    const BOOLEAN Found = NT_SUCCESS(ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length)) &&
+                          Info->Type == Type && Info->DataLength == Size;
+    if (Found) RtlCopyMemory(Data, Info->Data, Size);
+    ZwClose(Key);
+    return Found;
+}
+
 ULONG BASIC_DISPLAY_DRIVER::ReadSetting(_In_ PCWSTR Name)
 {
     PAGED_CODE();
 
-    HANDLE Key;
-    if (!NT_SUCCESS(IoOpenDeviceRegistryKey(m_pPhysicalDevice, PLUGPLAY_REGKEY_DRIVER, KEY_QUERY_VALUE, &Key))) return 0;
-    UNICODE_STRING ValueName;
-    RtlInitUnicodeString(&ValueName, Name);
-    UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)];
-    KEY_VALUE_PARTIAL_INFORMATION* Info = (KEY_VALUE_PARTIAL_INFORMATION*)Buffer;
-    ULONG Length = 0, Value = 0;
-    if (NT_SUCCESS(ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length)) &&
-        Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG)) RtlCopyMemory(&Value, Info->Data, sizeof(Value));
-    ZwClose(Key);
+    ULONG Value;
+    ReadValue(Name, REG_DWORD, &Value, sizeof(Value));
     return Value;
 }
 
@@ -1038,7 +1050,8 @@ VOID BASIC_DISPLAY_DRIVER::TakeMonitor(_In_ ULONG Child, _In_ const INTEL_MONITO
     m->HasEdid = IsEdidGood(Now);
     if (m->HasEdid) RtlCopyMemory(m->Edid, Now->Edid, sizeof(m->Edid));
     m->Cable = Now->Cable;
-    IntelHwSetupModes(&m_HwDevice, Child, m->HasEdid ? m->Edid : NULL, &m->Modes);
+    LoadSettings(Child);
+    MakeModes(Child);
 }
 
 VOID BASIC_DISPLAY_DRIVER::ReadMonitors(VOID)

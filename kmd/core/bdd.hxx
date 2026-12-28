@@ -189,6 +189,7 @@ typedef struct _IGFX_MONITOR
     ULONG       Cable;   // Of a TV, INTEL_TV_*
     UCHAR       Edid[EDID_V1_BLOCK_SIZE];
     INTEL_MODES Modes;
+    IGFX_MONITOR_SETTINGS Settings; // The user's modes, part of Modes
 } IGFX_MONITOR;
 
 typedef struct _IGFX_ALLOCATION
@@ -303,6 +304,8 @@ private:
     // Monitors that come later, see monitor.cxx
     PVOID           m_MonitorThread;
     KEVENT          m_MonitorEvent;
+    KEVENT          m_ReplugEvent; // See IndicateNewModes
+    volatile LONG   m_Replug;      // One bit for each monitor
     volatile BOOLEAN m_MonitorStop;
     KMUTEX          m_DisplayMutex;
 
@@ -495,6 +498,19 @@ private:
 
     // A number from the driver's registry key, zero if it is not there
     ULONG ReadSetting(_In_ PCWSTR Name);
+    BOOLEAN ReadValue(_In_ PCWSTR Name, _In_ ULONG Type, _Out_writes_bytes_(Size) VOID* Data, _In_ ULONG Size);
+
+    // Settings from fri915-panel.exe, see settings.cxx. All but the first with the display locked.
+    NTSTATUS DisplayEscape(_Inout_ IGFX_DISPLAY* Request);
+    VOID DescribeDisplay(_Inout_ IGFX_DISPLAY* d);
+    NTSTATUS ChangeDisplay(_Inout_ IGFX_DISPLAY* d);
+    NTSTATUS SaveDisplay(_In_ ULONG Child);
+    NTSTATUS ShowSettings(_In_ ULONG Child, _In_ BOOLEAN TvChanged);
+    VOID SettingsName(_In_ ULONG Child, _Out_writes_(40) PWSTR Name) const;
+    VOID LoadSettings(_In_ ULONG Child);
+    VOID LoadTvSettings(VOID);
+    VOID MakeModes(_In_ ULONG Child);
+    const INTEL_PIPE* PipeOf(_In_ ULONG Child) const; // NULL if this monitor has no picture
     VOID FixTiming(_In_reads_opt_(128) const UCHAR* Edid);
 
     static KSTART_ROUTINE MonitorThreadStart;
@@ -503,6 +519,9 @@ private:
     VOID MonitorThread(VOID);
     BOOLEAN FindMonitors(_In_ BOOLEAN Sure, _Out_ ULONG* Gone, _Out_ ULONG* Came);
     VOID IndicateMonitor(_In_ ULONG Child, _In_ BOOLEAN Connected);
+    BOOLEAN WaitForPicture(_In_ ULONG Child, _In_ BOOLEAN Shown, _In_ ULONG Milliseconds);
+    VOID ReplugMonitor(_In_ ULONG Child);
+    VOID IndicateNewModes(_In_ ULONG Children);
 
     ULONG ChildCount(VOID) const { return m_HwDevice.PipeCount; }
     // The monitors that show this picture, one bit each
@@ -558,6 +577,7 @@ private:
 
     // Set the given source mode on the given path
     NTSTATUS SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_MODE* pSourceMode,
+                                  _In_opt_ CONST D3DKMDT_VIDEO_SIGNAL_INFO* pSignal,
                                   CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath, ULONG Targets);
 
     // What these monitors can show at the same time from one picture

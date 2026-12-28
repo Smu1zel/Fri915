@@ -216,6 +216,51 @@ ULONG Gen3TvStandard(_In_ const INTEL_HW_DEVICE* Dev)
     return min(GEN3_TV_480P + 2 * (Dev->TvComponent - 1) + Hz50, RTL_NUMBER_OF(g_Gen3TvStandards) - 1);
 }
 
+BOOLEAN Gen3TvSetPicture(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const IGFX_TV_SETTINGS* Settings)
+{
+    PAGED_CODE();
+
+    const INT32 Values[] = { Settings->X, Settings->Y, Settings->Brightness, Settings->Contrast, Settings->Saturation, Settings->Hue,
+                             Settings->Sharpness, Settings->Flicker };
+    for (ULONG i = 0; i < RTL_NUMBER_OF(Values); ++i)
+        if (Values[i] < -100 || Values[i] > 100) return FALSE;
+    if (Settings->Format > INTEL_TV_SECAM || Settings->Component > 3 ||
+        (Settings->Width && (Settings->Width < 50 || Settings->Width > 100)) ||
+        (Settings->Height && (Settings->Height < 50 || Settings->Height > 100))) return FALSE;
+    const ULONG Format = Dev->TvFormat, Component = Dev->TvComponent;
+    Dev->TvFormat = Settings->Format;
+    Dev->TvComponent = Settings->Component;
+    if (Dev->Powered && Dev->Tv == INTEL_TV_SDVO && Dev->TvCable == INTEL_TV_COMPONENT && Dev->TvComponent && !Gen3SdvoKnowsTv(Dev))
+    {
+        Dev->TvFormat = Format;
+        Dev->TvComponent = Component;
+        return FALSE;
+    }
+    Dev->TvPicture = *Settings;
+    return TRUE;
+}
+
+ULONG Gen3TvControls(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (Dev->Tv == INTEL_TV_SDVO) return Gen3SdvoTvControls(Dev);
+    return Dev->Tv == INTEL_TV_CHIP ? IGFX_TV_SIZE | IGFX_TV_POSITION | IGFX_TV_BRIGHTNESS | IGFX_TV_CONTRAST | IGFX_TV_SATURATION : 0;
+}
+
+// A factor for the colors, 0 to 200 %. Two bits of exponent, then six behind the point.
+static ULONG Factor(_In_ ULONG Percent)
+{
+    if (Percent < 100) return Percent * 64 / 100;
+    return Percent < 200 ? 1u << 6 | Percent * 32 / 100 : 2u << 6 | Percent * 16 / 100;
+}
+
+// Contrast stops at half and at one and a half, where there is nothing left to see.
+static ULONG Colors(_In_ const IGFX_TV_SETTINGS& p)
+{
+    return (ULONG)(UCHAR)(CHAR)max(p.Brightness * 127 / 100, -78) << 24 | Factor(100 + p.Contrast / 2) << 16 | Factor(100 + p.Saturation) << 8;
+}
+
 ULONG Gen3TvClock(_In_ const INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -282,10 +327,13 @@ VOID Gen3TvProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ const 
     const GEN3_TV_COLORS& c = Component ? g_Gen3TvComponent[t.Wide ? 1 : 0]
                             : Dev->TvCable == INTEL_TV_COMPOSITE ? g_Gen3TvComposite[Format] : g_Gen3TvSVideo[Format];
 
-    // TVs hide the edge of the picture behind their frame, so it covers 87 % in both directions.
+    // TVs hide the edge of the picture behind their frame, so it covers 87 % in both directions
+    // unless the user wants something else.
+    const IGFX_TV_SETTINGS& p = Dev->TvPicture;
+    const ULONG PartX = p.Width ? p.Width : 87, PartY = p.Height ? p.Height : 87;
     const ULONG Fields = t.Progressive ? 1 : 2;
     const ULONG FullWidth = t.HBlankStart - t.HBlankEnd, FullHeight = Fields * (t.PictureLines + 1);
-    ULONG Width = ((FullWidth * 87 + 50) / 100 + 1) & ~1u, Height = ((FullHeight * 87 + 50) / 100 + 1) & ~1u;
+    ULONG Width = min(((FullWidth * PartX + 50) / 100 + 1) & ~1u, FullWidth), Height = min(((FullHeight * PartY + 50) / 100 + 1) & ~1u, FullHeight);
     ULONG Filter = GEN3_TV_FILTER_AUTO;
     if (Timing->HActive > 1024)
     {
@@ -295,6 +343,8 @@ VOID Gen3TvProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ const 
         Filter |= GEN3_TV_FILTER_NO_VERTICAL;
     }
     else if (t.Wide) Width = min(Width, Height * Timing->HActive / Timing->VActive & ~1u); // Keep the shape
+    // Between the edges of the signal. All the way over is 100.
+    const ULONG Left = (FullWidth - Width) * (100 + p.X) / 200, Top = (FullHeight - Height) * (100 + p.Y) / 200;
 
     ULONG Control = Dev->TvControl;
     ULONG Burst[4] = {}, BurstTime = 0, Carrier[3] = {};
@@ -336,10 +386,10 @@ VOID Gen3TvProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ const 
         { INTEL_REG_TV_CSC_U2, (ULONG)c.U[2] << 16 | c.U[3] },
         { INTEL_REG_TV_CSC_V,  (ULONG)c.V[0] << 16 | c.V[1] },
         { INTEL_REG_TV_CSC_V2, (ULONG)c.V[2] << 16 | c.V[3] },
-        { INTEL_REG_TV_CLR_KNOBS, GEN3_TV_CLR_KNOBS },
+        { INTEL_REG_TV_CLR_KNOBS, Colors(p) },
         { INTEL_REG_TV_CLR_LEVEL, c.Black << 16 | c.Blank },
         { INTEL_REG_TV_FILTER_CTL_1, Filter }, // Has to come before the size
-        { INTEL_REG_TV_WIN_POS, (FullWidth - Width) / 2 << 16 | (FullHeight - Height) / 2 },
+        { INTEL_REG_TV_WIN_POS, Left << 16 | Top },
         { INTEL_REG_TV_WIN_SIZE, Width << 16 | Height },
     };
     for (ULONG i = 0; i < RTL_NUMBER_OF(Values); ++i) IntelWrite32(Dev, Values[i].Reg, Values[i].Value);
@@ -356,6 +406,6 @@ VOID Gen3TvProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ const 
     TvWrite(Dev, INTEL_REG_TV_DAC, Dev->TvDac);
     TvWrite(Dev, INTEL_REG_TV_CTL, Control);
     Dev->TvLit = Dev->TvCable;
-    IGFX_LOG_INFO("TV: cable %lu, standard %lu, picture %lux%lu of %lux%lu, TV_CTL=%08X", Dev->TvCable, Gen3TvStandard(Dev),
-                  Width, Height, FullWidth, FullHeight, Control);
+    IGFX_LOG_INFO("TV: cable %lu, standard %lu, picture %lux%lu at %lu,%lu of %lux%lu, TV_CTL=%08X", Dev->TvCable, Gen3TvStandard(Dev),
+                  Width, Height, Left, Top, FullWidth, FullHeight, Control);
 }

@@ -16,6 +16,7 @@ Abstract:
     about each of them, but the last one stays. A different EDID is a new monitor:
     it is reported as unplugged and plugged in again, so that Windows asks for the
     EDID and the modes once more. For a TV, which has none, the cable takes its place.
+    The same is done when the user changes the list of modes.
 
 Environment:
 
@@ -31,6 +32,9 @@ Environment:
 #define MONITOR_SETTLE_MS    500 // The plug has several contacts
 #define MONITOR_RETRIES      10  // Some report themselves before their EDID can be read
 #define MONITOR_RETRY_MS     2000
+#define MONITOR_GONE_MS      1500 // Windows takes the picture away, or keeps the last one
+#define MONITOR_BACK_MS      3000
+#define MONITOR_REPLUGS      3
 
 static VOID MonitorSleep(_In_ ULONG Milliseconds)
 {
@@ -53,8 +57,9 @@ VOID BASIC_DISPLAY_DRIVER::StartMonitorThread(VOID)
 {
     PAGED_CODE();
 
-    if ((m_HwDevice.Panel && ChildCount() == 1) || m_MonitorThread != NULL) return;
+    if (m_MonitorThread != NULL) return;
     m_MonitorStop = FALSE;
+    m_Replug = 0;
     KeSetEvent(&m_MonitorEvent, IO_NO_INCREMENT, FALSE); // It turns the interrupt on first
     HANDLE Thread;
     OBJECT_ATTRIBUTES Attributes;
@@ -86,13 +91,27 @@ VOID BASIC_DISPLAY_DRIVER::MonitorThread(VOID)
 
     ULONG Seen = 0, Retries = 0;
     BOOLEAN Poll = FALSE;
+    const BOOLEAN Watch = !m_HwDevice.Panel || ChildCount() > 1; // Nobody unplugs a panel
+    PVOID Events[] = { &m_MonitorEvent, &m_ReplugEvent };
     for (;;)
     {
         LARGE_INTEGER Interval;
         Interval.QuadPart = Retries ? -10000LL * MONITOR_RETRY_MS : -10000000LL * MONITOR_POLL_SECONDS;
-        const BOOLEAN Told = KeWaitForSingleObject(&m_MonitorEvent, Executive, KernelMode, FALSE,
-                                                   Poll || Retries ? &Interval : NULL) == STATUS_SUCCESS;
+        const NTSTATUS Woken = KeWaitForMultipleObjects(RTL_NUMBER_OF(Events), Events, WaitAny, Executive, KernelMode, FALSE,
+                                                        Poll || Retries ? &Interval : NULL, NULL);
+        const BOOLEAN Told = Woken == STATUS_WAIT_0;
         if (m_MonitorStop) return;
+        if (Woken == STATUS_WAIT_1)
+        {
+            const ULONG Replug = InterlockedExchange(&m_Replug, 0);
+            for (ULONG i = 0; i < ChildCount(); ++i)
+            {
+                if (!(Replug & (1u << i)) || !m_Monitors[i].Connected) continue;
+                ReplugMonitor(i);
+            }
+            continue;
+        }
+        if (!Watch) continue;
         if (Told)
         {
             MonitorSleep(MONITOR_SETTLE_MS);
@@ -135,8 +154,8 @@ VOID BASIC_DISPLAY_DRIVER::MonitorThread(VOID)
         for (ULONG i = 0; i < ChildCount(); ++i)
         {
             if (!(Came & (1u << i))) continue;
-            if (Gone & (1u << i)) IndicateMonitor(i, FALSE);
-            IndicateMonitor(i, TRUE);
+            if (Gone & (1u << i)) ReplugMonitor(i);
+            else IndicateMonitor(i, TRUE);
         }
         for (ULONG i = 0; i < ChildCount(); ++i)
             if (Gone & ~Came & (1u << i)) IndicateMonitor(i, FALSE);
@@ -182,6 +201,50 @@ BOOLEAN BASIC_DISPLAY_DRIVER::FindMonitors(_In_ BOOLEAN Sure, _Out_ ULONG* Gone,
         m->Connected = TRUE;
     }
     return All;
+}
+
+// Windows reads the modes of a monitor only when it arrives.
+VOID BASIC_DISPLAY_DRIVER::IndicateNewModes(_In_ ULONG Children)
+{
+    PAGED_CODE();
+
+    InterlockedOr(&m_Replug, Children);
+    KeSetEvent(&m_ReplugEvent, IO_NO_INCREMENT, FALSE);
+}
+
+// FALSE if it takes too long
+BOOLEAN BASIC_DISPLAY_DRIVER::WaitForPicture(_In_ ULONG Child, _In_ BOOLEAN Shown, _In_ ULONG Milliseconds)
+{
+    PAGED_CODE();
+
+    for (ULONG Waited = 0; ; Waited += 50)
+    {
+        LockDisplay();
+        const BOOLEAN Done = !m_HwDevice.Powered || (PipeOf(Child) != NULL) == (Shown != FALSE);
+        UnlockDisplay();
+        if (Done || m_MonitorStop) return TRUE;
+        if (Waited >= Milliseconds) return FALSE;
+        MonitorSleep(50);
+    }
+}
+
+// Told both at once, Windows sometimes sees only that the monitor is gone and leaves it off.
+VOID BASIC_DISPLAY_DRIVER::ReplugMonitor(_In_ ULONG Child)
+{
+    PAGED_CODE();
+
+    LockDisplay();
+    const BOOLEAN Shown = PipeOf(Child) != NULL;
+    UnlockDisplay();
+    for (ULONG Try = 1; ; ++Try)
+    {
+        IndicateMonitor(Child, FALSE);
+        if (Shown) WaitForPicture(Child, FALSE, MONITOR_GONE_MS);
+        if (Try > 1) MonitorSleep(MONITOR_SETTLE_MS);
+        IndicateMonitor(Child, TRUE);
+        if (!Shown || WaitForPicture(Child, TRUE, MONITOR_BACK_MS) || Try == MONITOR_REPLUGS) return;
+        IGFX_LOG_WARN("Monitor %lu did not come back, try %lu", Child, Try);
+    }
 }
 
 VOID BASIC_DISPLAY_DRIVER::IndicateMonitor(_In_ ULONG Child, _In_ BOOLEAN Connected)

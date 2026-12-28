@@ -544,6 +544,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceVisibility(_In_ CONST DXGKARG_SETVI
 
 // MonitorConnectivityChecks and hPrimaryAllocation are ignored: a missing monitor does no harm, and the
 // address of the primary comes with SetVidPnSourceAddress.
+static BOOLEAN PinnedSignal(CONST DXGK_VIDPN_INTERFACE* VidPn, D3DKMDT_HVIDPN hVidPn, ULONG TargetId, _Out_ D3DKMDT_VIDEO_SIGNAL_INFO* Signal);
+
 NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST pCommitVidPn)
 {
     PAGED_CODE();
@@ -566,6 +568,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
     CONST DXGK_VIDPNSOURCEMODESET_INTERFACE* pVidPnSourceModeSetInterface = NULL;
     CONST D3DKMDT_VIDPN_PRESENT_PATH*        pVidPnPresentPath = NULL;
     CONST D3DKMDT_VIDPN_SOURCE_MODE*         pPinnedVidPnSourceModeInfo = NULL;
+    D3DKMDT_VIDEO_SIGNAL_INFO                Signal;
+    BOOLEAN                                  HasSignal = FALSE;
 
     // Check this CommitVidPn is for the mode change notification when monitor is in power off state.
     if (pCommitVidPn->Flags.PathPoweredOff)
@@ -664,7 +668,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
         Status = IsVidPnPathFieldsValid(pVidPnPresentPath);
         if (NT_SUCCESS(Status) && Targets >> (TargetId + 1) == 0) // The last one, all are fine
         {
-            Status = SetSourceModeAndPath(pPinnedVidPnSourceModeInfo, pVidPnPresentPath, Targets);
+            // Some sizes are there with more than one refresh rate.
+            HasSignal = PinnedSignal(pVidPnInterface, pCommitVidPn->hFunctionalVidPn, TargetId, &Signal);
+            Status = SetSourceModeAndPath(pPinnedVidPnSourceModeInfo, HasSignal ? &Signal : NULL, pVidPnPresentPath, Targets);
         }
         if (!NT_SUCCESS(Status))
         {
@@ -751,7 +757,27 @@ VOID BASIC_DISPLAY_DRIVER::SetGammaRamp(CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath)
     IntelHwSetGamma(&m_HwDevice, pPath->VidPnSourceId, Entries);
 }
 
+// The signal that Windows chose for this monitor
+static BOOLEAN PinnedSignal(CONST DXGK_VIDPN_INTERFACE* VidPn, D3DKMDT_HVIDPN hVidPn, ULONG TargetId, _Out_ D3DKMDT_VIDEO_SIGNAL_INFO* Signal)
+{
+    PAGED_CODE();
+
+    D3DKMDT_HVIDPNTARGETMODESET hModes;
+    CONST DXGK_VIDPNTARGETMODESET_INTERFACE* Modes;
+    CONST D3DKMDT_VIDPN_TARGET_MODE* Pinned = NULL;
+    if (!NT_SUCCESS(VidPn->pfnAcquireTargetModeSet(hVidPn, TargetId, &hModes, &Modes))) return FALSE;
+    const BOOLEAN Found = NT_SUCCESS(Modes->pfnAcquirePinnedModeInfo(hModes, &Pinned)) && Pinned != NULL;
+    if (Found)
+    {
+        *Signal = Pinned->VideoSignalInfo;
+        Modes->pfnReleaseModeInfo(hModes, Pinned);
+    }
+    VidPn->pfnReleaseTargetModeSet(hVidPn, hModes);
+    return Found;
+}
+
 NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_MODE* pSourceMode,
+                                                    _In_opt_ CONST D3DKMDT_VIDEO_SIGNAL_INFO* pSignal,
                                                     CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath, ULONG Targets)
 {
     PAGED_CODE();
@@ -763,7 +789,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
 
     INTEL_MODES Modes;
     ModesOf(Targets, &Modes);
-    const INTEL_DISPLAY_TIMING* Mode = IntelHwFindMode(&Modes, Width, Height);
+    const INTEL_DISPLAY_TIMING* Mode = pSignal ?
+        IntelHwFindSignal(&Modes, Width, Height, pSignal->TotalSize.cx, pSignal->TotalSize.cy, (ULONG)(pSignal->PixelRate / 1000)) :
+        IntelHwFindMode(&Modes, Width, Height);
     if (Mode == NULL)
     {
         IGFX_LOG_ERR("SetSourceModeAndPath: Unsupported mode %ux%u", Width, Height);
@@ -794,8 +822,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
 
     // Program the pipe, its clock, the ports and the primary plane.
     // VidMm allocates the primary surface in Segment 1 and updates DSPABASE via SetVidPnSourceAddress.
-    IGFX_LOG_INFO("CommitVidPn -> SetSourceModeAndPath: %ux%ux%u rotation %u (source %u, targets %lx)", Width, Height,
-                  Timing.BitsPerPixel, pPath->ContentTransformation.Rotation, pPath->VidPnSourceId, Targets);
+    IGFX_LOG_INFO("CommitVidPn -> SetSourceModeAndPath: %ux%ux%u, %lu kHz, rotation %u (source %u, targets %lx)", Width, Height,
+                  Timing.BitsPerPixel, Timing.PixelClockKHz, pPath->ContentTransformation.Rotation, pPath->VidPnSourceId, Targets);
     SetGammaRamp(pPath);
     IntelHwTurnPointer(&m_HwDevice, pPath->VidPnSourceId, TurnsOf(pCurrentBddMode->Rotation));
     NTSTATUS Status = IntelHwSetMode(&m_HwDevice, pPath->VidPnSourceId, Ports, &Timing);

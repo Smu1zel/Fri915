@@ -1,6 +1,7 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // Composite video, S-Video and component video against the simulated PC of sim.cpp: finding the
 // cable, the modes, and what the encoders are told. The expected numbers come from the TV standards.
+// Also what fri915-panel.exe can change: the picture on the TV, and the user's own modes.
 // Build it with tv-test.cmd. -v shows the messages of the driver.
 #include "sim.h"
 #include "gen3_tv.hxx"
@@ -465,8 +466,270 @@ static void Cards()
     }
 }
 
-int main(int Count, char**)
+// Size, position and colors, in the chip
+static void ChipPicture()
 {
+    for (ULONG Cable = 1; Cable < 4; ++Cable) for (ULONG Component = 0; Component < (Cable == INTEL_TV_COMPONENT ? 4u : 1u); ++Component)
+    {
+        Case = std::string("picture ") + Cables[Cable] + " " + std::to_string(Component);
+        SimReset(PCI_DEVICE_ID_INTEL_945GM);
+        Sim.TvPins = Pins[Cable];
+        SimStart(&Dev);
+        Sim.Regs[INTEL_REG_PIPEACONF / 4] = Sim.Regs[INTEL_REG_DPLL_A / 4] = 1u << 31;
+        IntelHwFindMonitors(&Dev, Now);
+        IGFX_TV_SETTINGS p = { INTEL_TV_PAL, Component };
+        Check(IntelHwSetTv(&Dev, &p), "usual settings");
+        Check(IntelHwTvControls(&Dev) == (IGFX_TV_SIZE | IGFX_TV_POSITION | IGFX_TV_BRIGHTNESS | IGFX_TV_CONTRAST | IGFX_TV_SATURATION), "controls");
+        INTEL_MODES Modes;
+        IntelHwSetupModes(&Dev, 0, NULL, &Modes);
+        const INTEL_DISPLAY_TIMING m = Modes.List[1]; // 800x600
+        Check(Set(0, INTEL_PORT_TV, m), "mode");
+        const ULONG Blank = Reg(0x68038), FullX = (Blank & 0xFFFF) - (Blank >> 16);
+        const ULONG FullY = (Reg(0x6803C) >> 16 & 0x7FF) * (Signals[Cable == INTEL_TV_COMPONENT ? Component : 0][1].Progressive ? 1 : 2);
+        const ULONG Size = Reg(0x68074), Pos = Reg(0x68070);
+        Check(Reg(0x68028) == 0x00606000, "colors stay", Reg(0x68028));
+
+        // The room around the picture is used up to both ends, and never more of it.
+        for (int x = -100; x <= 100; x += 25) for (int y = -100; y <= 100; y += 25)
+        {
+            p.X = x; p.Y = y;
+            Check(IntelHwSetTv(&Dev, &p) && NT_SUCCESS(IntelHwRetime(&Dev, 0, &m)), "position");
+            const ULONG At = Reg(0x68070), w = Size >> 16, h = Size & 0xFFFF;
+            Check(Reg(0x68074) == Size, "size stays");
+            Check((At >> 16) + w <= FullX && (At & 0xFFFF) + h <= FullY + 2, "inside", At >> 16, At & 0xFFFF);
+            if (x == -100) Check(!(At >> 16), "left");
+            if (x == 100) Check((At >> 16) + w == FullX, "right", (At >> 16) + w, FullX);
+            if (y == -100) Check(!(At & 0xFFFF), "top");
+            if (!x && !y) Check(At == Pos, "middle", At, Pos);
+            Check(Reg(0x68000) >> 31 == 1, "encoder on");
+        }
+        p.X = p.Y = 0;
+        ULONG LastW = 0, LastH = 0;
+        for (int Part = 50; Part <= 100; ++Part)
+        {
+            p.Width = p.Height = Part;
+            Check(IntelHwSetTv(&Dev, &p) && NT_SUCCESS(IntelHwRetime(&Dev, 0, &m)), "size");
+            const ULONG w = Reg(0x68074) >> 16, h = Reg(0x68074) & 0xFFFF, At = Reg(0x68070);
+            Check(w >= LastW && h >= LastH && (At >> 16) + w <= FullX && (At & 0xFFFF) + h <= FullY + 2, "grows inside of the signal", w, h);
+            if (Part == 87) Check(Reg(0x68074) == Size && At == Pos, "87 % is the usual size");
+            LastW = w; LastH = h;
+        }
+        Check(LastH + 3 >= FullY, "100 % is all", LastH, FullY);
+        p.Width = p.Height = 0;
+
+        // Exponent and mantissa back to a number
+        auto Number = [](ULONG v) { v &= 0xFF; const double M = v & 63; return v >> 6 == 0 ? M / 64 : v >> 6 == 1 ? M / 32 : M / 16; };
+        double LastC = -1, LastS = -1;
+        int LastB = -129;
+        for (int v = -100; v <= 100; ++v)
+        {
+            p.Brightness = p.Contrast = p.Saturation = v;
+            Check(IntelHwSetTv(&Dev, &p) && NT_SUCCESS(IntelHwRetime(&Dev, 0, &m)), "colors");
+            const ULONG k = Reg(0x68028);
+            const double c = Number(k >> 16), sat = Number(k >> 8);
+            const int b = (signed char)(k >> 24);
+            Check(Near(c, 1 + v / 200.0, 0.035) && c >= LastC, "contrast", c, 1 + v / 200.0);
+            Check(fabs(sat - (1 + v / 100.0)) < 0.065 && sat >= LastS, "saturation", sat, 1 + v / 100.0);
+            Check(b >= LastB && abs(b - max(v * 127 / 100, -78)) <= 1, "brightness", b);
+            LastC = c; LastS = sat; LastB = b;
+        }
+        const IGFX_TV_SETTINGS Good = p;
+        p.X = 101; Check(!IntelHwSetTv(&Dev, &p), "too far"); p = Good;
+        p.Width = 49; Check(!IntelHwSetTv(&Dev, &p), "too small"); p = Good;
+        p.Format = 4; Check(!IntelHwSetTv(&Dev, &p), "no such format"); p = Good;
+        p.Hue = -101; Check(!IntelHwSetTv(&Dev, &p), "hue");
+        Check(!memcmp(&Dev.TvPicture, &Good, sizeof(Good)), "old settings stay");
+        NoFaults();
+    }
+}
+
+static void CardPicture()
+{
+    static const struct { const char* Name; USHORT Bits; } Kinds[] = { { "all", 0xFFF }, { "2D filter", 0xFFE }, { "position only", 0x600 }, { "none", 0 } };
+    for (const auto& k : Kinds)
+    {
+        Case = std::string("card, picture: ") + k.Name;
+        SimReset(PCI_DEVICE_ID_INTEL_Q35_D);
+        SIM_SDVO& e = Sim.Sdvo[0];
+        e.There = true;
+        e.Outputs = 0x1C;
+        e.Attached = 8;
+        e.Formats = 0xF;
+        e.Controls = k.Bits;
+        auto Forget = [&] { for (int& v : e.Values) v = -1; };
+        auto Is = [&](int Bit, int Value) { Check(e.Values[Bit] == (k.Bits >> Bit & 1 ? Value : -1), "value of a control", Bit, e.Values[Bit]); };
+        Forget();
+        SimStart(&Dev);
+        IntelHwFindMonitors(&Dev, Now);
+        const ULONG Controls = IntelHwTvControls(&Dev);
+        Check(Controls == (k.Bits == 0x600 ? (ULONG)IGFX_TV_POSITION : k.Bits ? 255u : 0u), "controls", Controls);
+        INTEL_MODES Modes;
+        IntelHwSetupModes(&Dev, 0, NULL, &Modes);
+        const INTEL_DISPLAY_TIMING m = Modes.List[1];
+        Check(Set(0, INTEL_PORT_TV, m), "mode");
+        for (int v : e.Values) Check(v == -1, "an encoder without settings is left alone");
+        IGFX_TV_SETTINGS p = {};
+        p.Width = 100; p.Height = 50; p.X = -100; p.Y = 100; p.Brightness = 50; p.Contrast = -50; p.Hue = 100; p.Sharpness = -100; p.Flicker = 10;
+        Check(IntelHwSetTv(&Dev, &p) && NT_SUCCESS(IntelHwRetime(&Dev, 0, &m)), "settings");
+        Is(7, 200); Is(8, 60 - 60 * 42 / 100); Is(9, 0); Is(10, 200); Is(5, 130); Is(6, 30); Is(3, 60); Is(4, 200); Is(11, 0);
+        if (k.Bits & 1) { Is(0, 74); Check(e.Values[2] == -1, "one flicker filter"); }
+        else Is(2, 74);
+        Check(e.Values[1] == -1 && e.Values[12] == -1, "others are left alone");
+        // Back to the usual ones, which the encoder must hear about
+        p = {};
+        Check(IntelHwSetTv(&Dev, &p) && NT_SUCCESS(IntelHwRetime(&Dev, 0, &m)), "usual settings");
+        Is(7, 60); Is(9, 60); Is(5, 60); Is(11, 60);
+        Forget();
+        Check(NT_SUCCESS(IntelHwRetime(&Dev, 0, &m)), "once more");
+        for (int v : e.Values) Check(v == -1, "nothing left to say");
+        // A component signal that it does not know
+        e.Attached = 0;
+        IntelHwFindMonitors(&Dev, Now);
+        IntelHwSetOutput(&Dev, INTEL_PORT_TV, FALSE);
+        p.Component = 2;
+        Check(IntelHwSetTv(&Dev, &p), "no cable, so nobody knows yet");
+        e.Attached = 16;
+        IntelHwFindMonitors(&Dev, Now);
+        Check(Now[0].Cable == INTEL_TV_COMPONENT && !Dev.TvComponent && !Dev.TvPicture.Component, "back to 480i");
+        Check(!IntelHwSetTv(&Dev, &p) && !Dev.TvComponent, "720p refused");
+        NoFaults();
+    }
+}
+
+// 1920x1080 with reduced blanking
+static const IGFX_TIMING FullHd = { 138500, IGFX_TIMING_HSYNC_POSITIVE, 1920, 1968, 2000, 2080, 1080, 1083, 1088, 1111 };
+
+static void CustomModes()
+{
+    Case = "check of a timing";
+    const ULONG Max = 200000;
+    Check(IntelHwCheckTiming(&FullHd, Max), "good");
+    IGFX_TIMING t;
+#define BAD(Change) t = FullHd; Change; Check(!IntelHwCheckTiming(&t, Max), #Change)
+    BAD(t.ClockKHz = 24999); BAD(t.ClockKHz = Max + 1); BAD(t.HActive = 1921); BAD(t.HActive = 2050; t.HTotal = 3000);
+    BAD(t.HSyncStart = 1918); BAD(t.HSyncEnd = 1968); BAD(t.HSyncEnd = 2081); BAD(t.HTotal = 1925; t.HSyncStart = 1921; t.HSyncEnd = 1923);
+    BAD(t.VSyncStart = 1079); BAD(t.VSyncEnd = 1083); BAD(t.VSyncEnd = 1112); BAD(t.VTotal = 1081); BAD(t.VSyncEnd = 1147; t.VTotal = 1200);
+    BAD(t.Left = 3); BAD(t.Left = 1000; t.Right = 400); BAD(t.Top = 400; t.Bottom = 201); BAD(t.Left = t.Right = 0xFFFE); BAD(t.Top = t.Bottom = 0xFFFF);
+    BAD(t.Flags = 4); BAD(t.HTotal = 65535); BAD(t.VTotal = 65535); BAD(t.VTotal = 4000);
+    BAD(t.HTotal = t.VTotal = 0); BAD(memset(&t, 0, sizeof(t))); BAD(t.HSyncStart = 3000; t.HSyncEnd = 3010; t.HTotal = 3100);
+#undef BAD
+
+    for (int Dvi = 0; Dvi < 2; ++Dvi)
+    {
+        Case = Dvi ? "own modes, DVI" : "own modes, VGA";
+        SimReset(PCI_DEVICE_ID_INTEL_Q35_D);
+        SIM_SDVO& e = Sim.Sdvo[0];
+        e.There = true;
+        e.Outputs = e.Attached = 1;
+        e.Edid = Digital;
+        Sim.Vga = Analog;
+        Check(NT_SUCCESS(SimStart(&Dev)), "start");
+        IntelHwFindMonitors(&Dev, Now);
+        const ULONG Child = Dvi ? 0 : 1, Port = Dev.MonitorPorts[Child];
+        Check(Port == (Dvi ? INTEL_PORT_DVI : INTEL_PORT_VGA), "port", Port);
+        INTEL_MODES Usual, Modes;
+        IntelHwSetupModes(&Dev, Child, Now[Child].Edid, &Usual);
+
+        // An overscan mode, another refresh rate for a size that is there, and one in place of the monitor's own
+        IGFX_MONITOR_SETTINGS Own = { 4, { FullHd, FullHd, { 60000, 0, 1024, 1048, 1184, 1344, 768, 771, 777, 806 },
+                                           { 108000, 3, 1280, 1320, 1432, 1688, 1024, 1026, 1029, 1066 } } };
+        IGFX_TIMING& o = Own.Modes[0];
+        o.Left = 40; o.Right = 60; o.Top = 21; o.Bottom = 32;
+        Own.Modes[1].ClockKHz = 24000; // Not possible
+        Modes = Usual;
+        IntelHwAddCustomModes(&Dev, Child, &Own, &Modes);
+        Check(Modes.Count == Usual.Count + 2, "two more", Modes.Count, Usual.Count);
+        ULONG Preferred = 0;
+        for (ULONG i = 0; i < Modes.Count; ++i) Preferred += Modes.List[i].Preferred;
+        const INTEL_DISPLAY_TIMING* p = IntelHwPreferredMode(&Modes);
+        Check(Preferred == 1 && p->Custom && p->HActive == 1280 && p->HSyncStart == 1320, "own mode is the preferred one now", Preferred);
+        Check(!IntelHwFindMode(&Modes, 1024, 768)->Custom && IntelHwFindSignal(&Modes, 1024, 768, 1344, 806, 60000)->Custom, "refresh rates of one size");
+        Check(IntelHwFindSignal(&Modes, 1024, 768, 1, 1, 1) == IntelHwFindMode(&Modes, 1024, 768), "unknown signal");
+
+        const INTEL_DISPLAY_TIMING* m = IntelHwFindMode(&Modes, 1820, 1027);
+        Check(m != NULL, "overscan mode");
+        if (!m) continue;
+        Check(Set(Child, Port, *m), "mode");
+        const bool b = Dev.Pipes[Child].PipeB != 0;
+        auto P = [&](ULONG r) { return Reg(b ? r + 0x1000 : r); };
+        auto Whole = [&](const char* What)
+        {
+            // The first active pixel is behind the left border, so everything else counts from there.
+            Check((P(0x60000) & 0xFFFF) + 1 == 1820 && (P(0x60000) >> 16) + 1 == 2080, What, P(0x60000));
+            Check((P(0x6000C) & 0xFFFF) + 1 == 1027 && (P(0x6000C) >> 16) + 1 == 1111, What, P(0x6000C));
+            const ULONG HBlank = (P(0x60004) >> 16) - (P(0x60004) & 0xFFFF), VBlank = (P(0x60010) >> 16) - (P(0x60010) & 0xFFFF);
+            Check(HBlank == 2080 - 1920 && VBlank == 1111 - 1080, "blanking as without borders", HBlank, VBlank);
+            Check((P(0x60008) >> 16) - (P(0x60008) & 0xFFFF) == 32 && (P(0x60014) >> 16) - (P(0x60014) & 0xFFFF) == 5, "sync");
+            Check(P(0x6001C) == (1819u << 16 | 1026), "picture", P(0x6001C));
+            Check(P(0x60020) == 0, "black border");
+        };
+        Whole("size with borders");
+        Check((P(0x60004) & 0xFFFF) + 1 == 1820 + 60 && (P(0x60010) & 0xFFFF) + 1 == 1027 + 32, "right and bottom border");
+        if (Dvi)
+        {
+            const ULONG w = e.Input[2] | (e.Input[4] & 0xF0) << 4, h = e.Input[5] | (e.Input[7] & 0xF0) << 4;
+            Check(w == 1920 && h == 1080, "the encoder sees the borders as picture", w, h);
+            const ULONG Front = e.Input[8] | (e.Input[11] & 0xC0) << 2;
+            Check(Front == 48, "front porch for the encoder", Front);
+        }
+
+        // The user moves the picture, and Windows does not hear about it.
+        INTEL_DISPLAY_TIMING Moved = *m;
+        Moved.Left = 0; Moved.Right = 100; Moved.Top = 53; Moved.Bottom = 0;
+        Moved.HSyncStart += 40; Moved.HSyncEnd += 40; Moved.VSyncStart -= 32; Moved.VSyncEnd -= 32;
+        Check(IntelHwSameMode(&Moved, m), "same mode for Windows");
+        Check(NT_SUCCESS(IntelHwRetime(&Dev, Child, &Moved)), "retime");
+        Whole("size after the move");
+        Check((P(0x60004) & 0xFFFF) + 1 == 1920 && (P(0x60010) & 0xFFFF) + 1 == 1027, "borders after the move");
+        INTEL_DISPLAY_TIMING Wrong = Moved;
+        Wrong.HActive -= 2;
+        Check(!NT_SUCCESS(IntelHwRetime(&Dev, Child, &Wrong)), "another size needs Windows");
+        Check(!NT_SUCCESS(IntelHwRetime(&Dev, 1 - Child, &Moved)), "nothing to retime");
+        // An impossible clock leaves the picture as it was.
+        Wrong = Moved;
+        Wrong.PixelClockKHz = 2000000;
+        const ULONG Clock = Reg(b ? INTEL_REG_DPLL_B : INTEL_REG_DPLL_A);
+        Check(!NT_SUCCESS(IntelHwRetime(&Dev, Child, &Wrong)), "impossible clock");
+        Whole("size after the failure");
+        Check(Reg(b ? INTEL_REG_DPLL_B : INTEL_REG_DPLL_A) == Clock && P(0x70008) >> 31 == 1, "picture is back");
+
+        // Clones: the second monitor only gets a signal of its own list.
+        INTEL_MODES Other, Shared;
+        IntelHwSetupModes(&Dev, 1 - Child, Now[1 - Child].Edid, &Other);
+        IntelHwSharedModes(&Modes, &Other, &Shared);
+        Check(!IntelHwFindSignal(&Shared, 1024, 768, 1344, 806, 60000)->Custom && IntelHwFindMode(&Shared, 1024, 768), "not for the other monitor");
+        IntelHwAddCustomModes(&Dev, 1 - Child, &Own, &Other);
+        IntelHwSharedModes(&Modes, &Other, &Shared);
+        Check(IntelHwFindSignal(&Shared, 1024, 768, 1344, 806, 60000)->Custom && IntelHwFindMode(&Shared, 1820, 1027), "both have it");
+
+        // No room for more than the user can make
+        Own.Count = 1000;
+        for (int i = 0; i < 8; ++i) { Own.Modes[i] = FullHd; Own.Modes[i].Right = (UINT16)(2 * i + 2); }
+        Modes = Usual;
+        IntelHwAddCustomModes(&Dev, Child, &Own, &Modes);
+        Check(Modes.Count == Usual.Count + 8 && Modes.Count <= INTEL_MAX_MODES, "full list", Modes.Count);
+        NoFaults();
+    }
+
+    Case = "own modes, one fixed signal";
+    SimReset(PCI_DEVICE_ID_INTEL_945G);
+    Sim.Vga = Analog;
+    SimStart(&Dev);
+    IntelHwFindMonitors(&Dev, Now);
+    Dev.FixedTiming = *IntelHwFindStandardTiming(1280, 1024);
+    Dev.Fixed = TRUE;
+    INTEL_MODES Modes;
+    IntelHwSetupModes(&Dev, 0, Now[0].Edid, &Modes);
+    const ULONG Count = Modes.Count;
+    IGFX_MONITOR_SETTINGS Own = { 2, { FullHd, FullHd } };
+    Own.Modes[1].Right = 820; Own.Modes[1].Bottom = 180; // 1100x900
+    IntelHwAddCustomModes(&Dev, 0, &Own, &Modes);
+    const INTEL_DISPLAY_TIMING* m = IntelHwFindMode(&Modes, 1100, 900);
+    Check(Modes.Count == Count + 1 && m && m->HTotal == Dev.FixedTiming.HTotal && m->PixelClockKHz == Dev.FixedTiming.PixelClockKHz, "only the size counts", Modes.Count, Count);
+    NoFaults();
+}
+
+int main(int Count, char**){
     Sim.Verbose = Count > 1;
     SimMakeEdid(Analog, false);
     SimMakeEdid(Digital, true);
@@ -475,6 +738,9 @@ int main(int Count, char**)
     Boards();
     Laptop();
     Cards();
+    ChipPicture();
+    CardPicture();
+    CustomModes();
     printf("%d checks, %d failures\n", Checks, Failures);
     return Failures != 0;
 }

@@ -116,8 +116,32 @@ static void Command(SIM_SDVO& e, UCHAR Opcode)
             break;
         }
         case 0x7A: e.Forward = true; break;
+        case 0x84:
+            if (!(e.TargetOutput & 0x1C1C)) { e.Regs[9] = 2; break; }
+            Reply[0] = (UCHAR)e.Controls;
+            Reply[1] = (UCHAR)(e.Controls >> 8);
+            break;
         case 0x9F: e.Regs[9] = 2; break; // Simple encoders do not know it
-        default: e.Regs[9] = 2; Fault("unknown SDVO command");
+        default:
+        {
+            // Of the picture: question for the limits, for the value, and the command that sets it
+            static const struct { UCHAR Limits, Set, Bit; } Controls[] =
+            {
+                { 0x4D, 0x4F, 0 }, { 0x7B, 0x51, 1 }, { 0x52, 0x54, 2 }, { 0x55, 0x57, 3 }, { 0x58, 0x5A, 4 }, { 0x5B, 0x5D, 5 }, { 0x5E, 0x60, 6 },
+                { 0x61, 0x63, 7 }, { 0x64, 0x66, 8 }, { 0x67, 0x69, 9 }, { 0x6A, 0x6C, 10 }, { 0x6D, 0x6F, 11 }, { 0x70, 0x72, 12 },
+            };
+            for (const auto& c : Controls)
+            {
+                if (Opcode != c.Limits && Opcode != c.Set) continue;
+                if (!(e.Controls >> c.Bit & 1)) { e.Regs[9] = 2; Fault("picture control that the encoder does not have"); return; }
+                if (Opcode == c.Limits) { Reply[0] = 200; Reply[2] = 60; return; }
+                e.Values[c.Bit] = Arg(0) | Arg(1) << 8;
+                if (e.Values[c.Bit] > 200) { e.Regs[9] = 3; Fault("picture control out of range"); }
+                return;
+            }
+            e.Regs[9] = 2;
+            Fault("unknown SDVO command");
+        }
     }
 }
 

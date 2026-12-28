@@ -20,6 +20,10 @@ ULONG Gen3TvLook(_Inout_ INTEL_HW_DEVICE* Dev);
 // What this TV can show with Dev->TvCable, TvFormat and TvComponent
 VOID Gen3TvModes(_In_ const INTEL_HW_DEVICE* Dev, _Out_ INTEL_MODES* Modes);
 
+// Format, size, position and colors, for the next Program. FALSE if they cannot be used.
+BOOLEAN Gen3TvSetPicture(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const IGFX_TV_SETTINGS* Settings);
+ULONG Gen3TvControls(_Inout_ INTEL_HW_DEVICE* Dev); // IGFX_TV_*
+
 // Index into g_Gen3TvStandards
 ULONG Gen3TvStandard(_In_ const INTEL_HW_DEVICE* Dev);
 

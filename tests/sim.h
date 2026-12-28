@@ -20,6 +20,8 @@ struct SIM_SDVO // An encoder behind SDVOB (0x70) or SDVOC (0x72)
     UCHAR  Format[6];
     UCHAR  Input[16], Output[16], Preferred[16], Rate;
     bool   HasInput, HasOutput, Forward;
+    USHORT Controls;        // Bits of command 0x84. Each has 0 to 200, and 60 as the usual value.
+    int    Values[13];      // By bit, -1 if the driver never set it
     LONGLONG Asked;         // Time of the last look at the outputs
     std::vector<UCHAR> Commands;
 };

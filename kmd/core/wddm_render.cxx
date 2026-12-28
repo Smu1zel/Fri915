@@ -1161,6 +1161,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderKm(_Inout_ DXGKARG_RENDER* p)
 NTSTATUS BASIC_DISPLAY_DRIVER::Escape(_In_ CONST DXGKARG_ESCAPE* pEscape)
 {
     PAGED_CODE();
+
+    if (pEscape->pPrivateDriverData != NULL && pEscape->PrivateDriverDataSize == sizeof(IGFX_DISPLAY) && m_Flags.DriverStarted &&
+        ((IGFX_DISPLAY*)pEscape->pPrivateDriverData)->Magic == IGFX_DISPLAY_MAGIC)
+        return DisplayEscape((IGFX_DISPLAY*)pEscape->pPrivateDriverData);
 #if DBG
     if (!pEscape || !pEscape->Flags.HardwareAccess || !pEscape->pPrivateDriverData ||
         pEscape->PrivateDriverDataSize != sizeof(IGFX_SMOKE) ||
@@ -1175,7 +1179,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Escape(_In_ CONST DXGKARG_ESCAPE* pEscape)
     request->Completed = 0;
     return m_HwDevice.Ops->Smoke(&m_HwDevice, op, request->Pixels, &request->Completed);
 #else
-    UNREFERENCED_PARAMETER(pEscape);
     return STATUS_NOT_SUPPORTED;
 #endif
 }

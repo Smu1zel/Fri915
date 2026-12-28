@@ -301,7 +301,6 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 #define GEN3_TV_DAC_OVERRIDE            (1u << 7)
 #define GEN3_TV_DAC_700_MV              0x2Au
 
-#define GEN3_TV_CLR_KNOBS               0x00606000u // Contrast and saturation as they are
 #define GEN3_TV_BURST_ENABLE            (1u << 31)
 #define GEN3_TV_EQUAL_ENABLE            (1u << 31)
 #define GEN3_TV_STEP1_ENABLE            (1u << 31)

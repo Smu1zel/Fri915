@@ -1,0 +1,310 @@
+// Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
+// What fri915-panel.exe asks of the driver and of Windows, without its windows. tests/custom-check.cpp
+// uses it too. A change is tried first: the driver forgets it at its next start and Windows when
+// the program ends, unless the user confirms it.
+#pragma once
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winternl.h>
+#include <d3dkmthk.h>
+#include <string>
+#include <vector>
+#include "timings.h"
+
+struct DISPLAY
+{
+    std::wstring Device;   // \\.\DISPLAY1, empty if Windows does not use this monitor now
+    std::wstring Name;
+    std::wstring Any;      // A device of the same adapter, to reach the driver
+    LUID         Adapter;
+    IGFX_DISPLAY Now;      // Now.Monitor is its number in the driver
+};
+
+struct CHANGE
+{
+    IGFX_MONITOR_SETTINGS Settings;
+    IGFX_TV_SETTINGS Tv;
+    unsigned Width, Height, Bits; // The mode afterwards. No width: whatever Windows makes of it.
+    double   Hz;                  // Zero: any
+};
+
+enum RESULT { RESULT_KEPT, RESULT_REVERTED, RESULT_NOT_ADMIN, RESULT_REFUSED, RESULT_NO_MODE, RESULT_WINDOWS, RESULT_GONE };
+
+#ifndef FRI915_PANEL_DEMO
+
+inline NTSTATUS AskDriver(const std::wstring& Device, IGFX_DISPLAY* d, LUID* Adapter = NULL)
+{
+    const HDC Dc = CreateDCW(NULL, Device.c_str(), NULL, NULL);
+    if (!Dc) return STATUS_INVALID_PARAMETER;
+    D3DKMT_OPENADAPTERFROMHDC Open = {};
+    Open.hDc = Dc;
+    NTSTATUS Status = D3DKMTOpenAdapterFromHdc(&Open);
+    DeleteDC(Dc);
+    if (Status < 0) return Status;
+    if (Adapter) *Adapter = Open.AdapterLuid;
+    d->Magic = IGFX_DISPLAY_MAGIC;
+    d->Version = IGFX_DISPLAY_VERSION;
+    D3DKMT_ESCAPE Escape = {};
+    Escape.hAdapter = Open.hAdapter;
+    Escape.Type = D3DKMT_ESCAPE_DRIVERPRIVATE;
+    Escape.Flags.HardwareAccess = d->Command != IGFX_DISPLAY_GET;
+    Escape.pPrivateDriverData = d;
+    Escape.PrivateDriverDataSize = sizeof(*d);
+    Status = D3DKMTEscape(&Escape);
+    D3DKMT_CLOSEADAPTER Close = { Open.hAdapter };
+    D3DKMTCloseAdapter(&Close);
+    return Status;
+}
+
+// The GDI name of the picture that this monitor shows
+inline std::wstring DeviceOf(LUID Adapter, UINT32 Target)
+{
+    UINT32 Paths = 0, Modes = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &Paths, &Modes)) return L"";
+    std::vector<DISPLAYCONFIG_PATH_INFO> Path(Paths + 4);
+    std::vector<DISPLAYCONFIG_MODE_INFO> Mode(Modes + 8);
+    Paths += 4;
+    Modes += 8;
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &Paths, Path.data(), &Modes, Mode.data(), NULL)) return L"";
+    for (UINT32 i = 0; i < Paths; ++i)
+    {
+        const auto& t = Path[i].targetInfo;
+        if (t.id != Target || t.adapterId.LowPart != Adapter.LowPart || t.adapterId.HighPart != Adapter.HighPart) continue;
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME Name = {};
+        Name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        Name.header.size = sizeof(Name);
+        Name.header.adapterId = Path[i].sourceInfo.adapterId;
+        Name.header.id = Path[i].sourceInfo.id;
+        if (!DisplayConfigGetDeviceInfo(&Name.header)) return Name.viewGdiDeviceName;
+    }
+    return L"";
+}
+
+#endif
+
+inline std::wstring NameOf(const IGFX_DISPLAY& d)
+{
+    static const wchar_t* const Cables[] = { L"TV", L"TV (composite video)", L"TV (S-Video)", L"TV (component video)" };
+    if (d.Port == IGFX_PORT_TV) return Cables[d.Cable & 3];
+    if (d.Port == IGFX_PORT_PANEL) return L"Laptop screen";
+    std::wstring Name;
+    for (int i = 54; (d.State & IGFX_DISPLAY_EDID) && i < 126; i += 18) // Descriptors with text
+    {
+        const UINT8* e = d.Edid + i;
+        if (e[0] || e[1] || e[2] || e[3] != 0xFC) continue;
+        for (int k = 5; k < 18 && e[k] != 10; ++k) Name += e[k] >= 32 && e[k] < 127 ? (wchar_t)e[k] : L' ';
+        while (!Name.empty() && Name.back() == L' ') Name.pop_back();
+    }
+    if (Name.empty()) Name = L"Monitor";
+    return Name + (d.Port == IGFX_PORT_DVI ? L" (DVI)" : L" (VGA)");
+}
+
+#ifndef FRI915_PANEL_DEMO
+
+// All monitors of this driver, also those that Windows does not use
+inline std::vector<DISPLAY> ReadDisplays()
+{
+    std::vector<DISPLAY> List;
+    DISPLAY_DEVICEW Device = { sizeof(Device) };
+    for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &Device, 0); ++i)
+    {
+        if (!(Device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
+        for (UINT32 k = 0, Count = 1; k < Count; ++k)
+        {
+            DISPLAY d = {};
+            d.Now.Monitor = k;
+            d.Any = Device.DeviceName;
+            if (AskDriver(d.Any, &d.Now, &d.Adapter) < 0) break; // Somebody else's adapter
+            Count = d.Now.Monitors;
+            bool Known = false;
+            for (const DISPLAY& o : List)
+                Known |= o.Now.Monitor == k && o.Adapter.LowPart == d.Adapter.LowPart && o.Adapter.HighPart == d.Adapter.HighPart;
+            if (Known) continue;
+            d.Name = NameOf(d.Now);
+            d.Device = DeviceOf(d.Adapter, k);
+            List.push_back(d);
+        }
+    }
+    return List;
+}
+
+// Finds it again after Windows arranged its monitors anew.
+inline bool ReadAgain(DISPLAY* d)
+{
+    for (const DISPLAY& o : ReadDisplays())
+        if (o.Now.Monitor == d->Now.Monitor && o.Adapter.LowPart == d->Adapter.LowPart && o.Adapter.HighPart == d->Adapter.HighPart) { *d = o; return true; }
+    return false;
+}
+
+inline std::vector<DEVMODEW> ModesOf(const DISPLAY& d)
+{
+    std::vector<DEVMODEW> List;
+    DEVMODEW m = {};
+    m.dmSize = sizeof(m);
+    for (DWORD i = 0; !d.Device.empty() && EnumDisplaySettingsExW(d.Device.c_str(), i, &m, 0); ++i) List.push_back(m);
+    return List;
+}
+
+inline bool CurrentMode(const DISPLAY& d, DEVMODEW* m)
+{
+    memset(m, 0, sizeof(*m));
+    m->dmSize = sizeof(*m);
+    return !d.Device.empty() && EnumDisplaySettingsExW(d.Device.c_str(), ENUM_CURRENT_SETTINGS, m, 0);
+}
+
+inline NTSTATUS AskMonitor(const DISPLAY& d, IGFX_DISPLAY* Request) { return AskDriver(d.Any, Request); }
+inline LONG SetWindowsMode(const DISPLAY& d, DEVMODEW* m, DWORD Flags) { return ChangeDisplaySettingsExW(d.Device.c_str(), m, NULL, Flags, NULL); }
+
+#else // The build PC has no such chip: demo.h plays the driver.
+std::vector<DISPLAY> ReadDisplays();
+bool ReadAgain(DISPLAY* d);
+std::vector<DEVMODEW> ModesOf(const DISPLAY& d);
+bool CurrentMode(const DISPLAY& d, DEVMODEW* m);
+NTSTATUS AskMonitor(const DISPLAY& d, IGFX_DISPLAY* Request);
+LONG SetWindowsMode(const DISPLAY& d, DEVMODEW* m, DWORD Flags);
+#endif
+
+// Windows names refresh rates in whole numbers, and not always the nearest one.
+inline bool FindWindowsMode(const DISPLAY& d, unsigned Width, unsigned Height, unsigned Bits, double Hz, DEVMODEW* Found)
+{
+    double Best = Hz ? 1.01 : 1000;
+    bool Any = false;
+    for (const DEVMODEW& m : ModesOf(d))
+    {
+        if (m.dmPelsWidth != Width || m.dmPelsHeight != Height || (Bits && m.dmBitsPerPel != Bits)) continue;
+        const double Off = fabs(m.dmDisplayFrequency - (Hz ? Hz : 60));
+        if (Off >= Best) continue;
+        Best = Off;
+        *Found = m;
+        Found->dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+        Any = true;
+    }
+    return Any;
+}
+
+// The windows of this program have to answer while Windows changes the picture.
+inline void Pause(DWORD Milliseconds)
+{
+    const ULONGLONG End = GetTickCount64() + Milliseconds;
+    for (;;)
+    {
+        const ULONGLONG Now = GetTickCount64();
+        if (Now >= End) return;
+        MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)(End - Now), QS_ALLINPUT);
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE))
+        {
+            if (m.message == WM_QUIT) { PostQuitMessage((int)m.wParam); return; }
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+}
+
+// Windows takes a moment to read the list of a monitor that came back. Until it has this mode, or
+// without one until nothing changes any more. d is up to date afterwards.
+inline bool WaitForModes(DISPLAY* d, const CHANGE* c, DEVMODEW* Found)
+{
+    Pause(1500);
+    size_t Before = 0;
+    int Same = 0;
+    for (int i = 0; i < 50; ++i) // The driver may have to try again.
+    {
+        const bool There = ReadAgain(d) && !d->Device.empty();
+        const size_t Count = There ? ModesOf(*d).size() : 0;
+        Same = Count && Count == Before ? Same + 1 : 0;
+        Before = Count;
+        if (Same >= 2 && (!c || !c->Width || FindWindowsMode(*d, c->Width, c->Height, c->Bits, c->Hz, Found))) return true;
+        Pause(250);
+    }
+    return false;
+}
+
+inline bool SameMode(const DEVMODEW& a, const DEVMODEW& b)
+{
+    return a.dmPelsWidth == b.dmPelsWidth && a.dmPelsHeight == b.dmPelsHeight && a.dmBitsPerPel == b.dmBitsPerPel && a.dmDisplayFrequency == b.dmDisplayFrequency;
+}
+
+// Shows the change and calls Confirm. Without its yes everything goes back. d is up to date afterwards.
+inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Context, const DISPLAY& d), void* Context)
+{
+    IGFX_DISPLAY Request = {};
+    Request.Monitor = d->Now.Monitor;
+    if (AskMonitor(*d, &Request) < 0) return RESULT_GONE;
+    const IGFX_MONITOR_SETTINGS OldSettings = Request.Settings;
+    const IGFX_TV_SETTINGS OldTv = Request.Tv;
+    const bool Driver = memcmp(&OldSettings, &c.Settings, sizeof(OldSettings)) || (d->Now.Port == IGFX_PORT_TV && memcmp(&OldTv, &c.Tv, sizeof(OldTv)));
+    DEVMODEW Old, Mode = {};
+    const bool HadMode = CurrentMode(*d, &Old);
+    bool Replugged = false, ModeChanged = false;
+    RESULT Result = RESULT_REVERTED;
+
+    if (Driver)
+    {
+        Request.Command = IGFX_DISPLAY_SET;
+        Request.Settings = c.Settings;
+        Request.Tv = c.Tv;
+        const NTSTATUS Status = AskMonitor(*d, &Request);
+        if (Status < 0) return Status == (NTSTATUS)0xC0000022 ? RESULT_NOT_ADMIN : RESULT_REFUSED;
+        Replugged = Request.Replugged != 0;
+    }
+    bool Ready = Replugged ? WaitForModes(d, &c, &Mode) : !c.Width || FindWindowsMode(*d, c.Width, c.Height, c.Bits, c.Hz, &Mode);
+    if (!Ready) Result = RESULT_NO_MODE;
+    DEVMODEW Current;
+    if (Ready && c.Width && !(CurrentMode(*d, &Current) && SameMode(Current, Mode)))
+    {
+        // Windows goes back by itself if this program ends too early.
+        ModeChanged = SetWindowsMode(*d, &Mode, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL;
+        if (!ModeChanged) { Ready = false; Result = RESULT_WINDOWS; }
+        Pause(300);
+    }
+    ReadAgain(d);
+
+    if (Ready && Confirm(Context, *d))
+    {
+        if (Driver)
+        {
+            Request.Command = IGFX_DISPLAY_SAVE;
+            if (AskMonitor(*d, &Request) < 0) { Ready = false; Result = RESULT_REFUSED; }
+        }
+        if (Ready)
+        {
+            if ((ModeChanged || Replugged) && CurrentMode(*d, &Current))
+            {
+                Current.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+                SetWindowsMode(*d, &Current, CDS_UPDATEREGISTRY);
+            }
+            ReadAgain(d);
+            return RESULT_KEPT;
+        }
+    }
+
+    // The old mode first, while the driver still knows both
+    if (ModeChanged && !Replugged && HadMode) SetWindowsMode(*d, &Old, 0);
+    if (Driver)
+    {
+        Request.Command = IGFX_DISPLAY_SET;
+        Request.Settings = OldSettings;
+        Request.Tv = OldTv;
+        if (AskMonitor(*d, &Request) >= 0 && Request.Replugged) WaitForModes(d, NULL, NULL);
+    }
+    if (HadMode && CurrentMode(*d, &Current) && !SameMode(Current, Old))
+    {
+        Old.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+        SetWindowsMode(*d, &Old, 0);
+        Pause(300);
+    }
+    ReadAgain(d);
+    return Result;
+}
+
+// For a mode that the driver has already
+inline CHANGE NoChange(const DISPLAY& d)
+{
+    CHANGE c = {};
+    c.Settings = d.Now.Settings;
+    c.Tv = d.Now.Tv;
+    return c;
+}

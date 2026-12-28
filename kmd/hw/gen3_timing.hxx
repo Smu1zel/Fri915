@@ -136,8 +136,21 @@ struct GEN3_PANEL_FIT
 
 inline GEN3_PIPE_TIMING Gen3PipeTiming(const INTEL_DISPLAY_TIMING& t)
 {
-    return { t.HActive, t.HActive, t.HTotal, t.HSyncStart, t.HSyncEnd, t.HTotal,
-             t.VActive, t.VActive, t.VTotal, t.VSyncStart, t.VSyncEnd, t.VTotal };
+    return { t.HActive, t.HActive + t.Right, t.HTotal - t.Left, t.HSyncStart, t.HSyncEnd, t.HTotal,
+             t.VActive, t.VActive + t.Bottom, t.VTotal - t.Top, t.VSyncStart, t.VSyncEnd, t.VTotal };
+}
+
+// As the monitor sees it. The borders are part of its picture.
+inline INTEL_DISPLAY_TIMING Gen3WholeTiming(INTEL_DISPLAY_TIMING t)
+{
+    t.HActive += t.Left + t.Right;
+    t.HSyncStart += t.Left;
+    t.HSyncEnd += t.Left;
+    t.VActive += t.Top + t.Bottom;
+    t.VSyncStart += t.Top;
+    t.VSyncEnd += t.Top;
+    t.Left = t.Right = t.Top = t.Bottom = 0;
+    return t;
 }
 
 inline void Gen3Center(ULONG Size, BOOLEAN Even, ULONG* Active, ULONG* BlankStart, ULONG* BlankEnd,

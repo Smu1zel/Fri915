@@ -96,7 +96,7 @@
     <Inf>
       <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in common\igfx_version.h. -->
       <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
-      <TimeStamp>8.14.1.46</TimeStamp>
+      <TimeStamp>8.14.1.47</TimeStamp>
     </Inf>
     <DriverSign>
       <!-- Windows 7 x64 only accepts sha256 after an update (KB3033929). The certificate uses sha1 as well. -->
@@ -111,6 +111,7 @@
     <ClCompile Include="core\bltfuncs.cxx" />
     <ClCompile Include="core\memory.cxx" />
     <ClCompile Include="core\monitor.cxx" />
+    <ClCompile Include="core\settings.cxx" />
     <ClCompile Include="core\wddm_render.cxx">
       <!-- Checks every command stream, which costs too much without this -->
       <Optimization Condition="'$(Configuration)'=='Debug'">MaxSpeed</Optimization>
@@ -158,6 +159,7 @@
     <Inf Include="igfxkmd.inf" />
     <Inf Include="igfxfn1.inf" />
     <FilesToPackage Include="$(TargetPath)" Condition="'$(ConfigurationType)'=='Driver' or '$(ConfigurationType)'=='DynamicLibrary'" />
+    <FilesToPackage Include="$(ProjectDir)..\panel\out\$(Platform)\fri915-panel.exe" />
     <!-- Direct3D and OpenGL drivers from mesa_winsys\mesa.vcxproj, which the solution builds first. -->
     <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\igfxumd32.dll" />
     <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\igfxicd32.dll" />

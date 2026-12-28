@@ -75,6 +75,9 @@ typedef struct _INTEL_DISPLAY_TIMING
     ULONG   Pitch;
     ULONG   BitsPerPixel;
     ULONG   FbOffset;
+    // Black, between the picture and blanking. The sync positions count from the picture as always.
+    USHORT  Left, Right, Top, Bottom;
+    BOOLEAN Custom; // Made by the user
 } INTEL_DISPLAY_TIMING;
 
 // Largest hardware mouse pointer, in both directions
@@ -122,7 +125,7 @@ struct INTEL_MONITOR
 };
 
 // What a monitor can show. The preferred mode is marked.
-#define INTEL_MAX_MODES 17u
+#define INTEL_MAX_MODES (17u + IGFX_CUSTOM_MODES)
 
 struct INTEL_MODES
 {
@@ -174,6 +177,7 @@ typedef struct _INTEL_HW_OPS
     VOID     (*ReleaseShadow)(_Inout_ INTEL_HW_DEVICE* Dev);
     NTSTATUS (*SetOverlay)(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay);
     NTSTATUS (*FixTiming)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing);
+    NTSTATUS (*Retime)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const INTEL_DISPLAY_TIMING* Timing);
     BOOLEAN  (*WatchMonitors)(_Inout_ INTEL_HW_DEVICE* Dev);
     ULONG    (*SeenMonitors)(_Inout_ INTEL_HW_DEVICE* Dev);
     BOOLEAN  (*FindMonitors)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL_MAX_MONITORS) INTEL_MONITOR* Monitors);
@@ -315,6 +319,8 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  TvCable;         // The one that was there last, INTEL_TV_*
     ULONG                  TvSeen;          // The one that is there now
     ULONG                  TvLit;           // The one that the encoder is set up for
+    IGFX_TV_SETTINGS       TvPicture;       // Size, position and colors. Format and Component are the ones above.
+    BOOLEAN                TvPictureSet;    // The SDVO encoder may not have its own values any more
     ULONG                  TvControl;       // What to keep of its registers
     ULONG                  TvDac;
     BOOLEAN                MonitorIrq;      // The chip reports monitors that come and go
@@ -425,6 +431,10 @@ NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
                                   _In_    ULONG            Pitch,
                                   _In_    BOOLEAN          Immediate);
 
+// The picture stays, but its signal gets other details: sync, borders, or what the TV encoder does.
+// Windows does not notice. If that fails, the old signal comes back.
+NTSTATUS IntelHwRetime(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const INTEL_DISPLAY_TIMING* Timing);
+
 // Private surfaces for programs that flip faster than the screen. Reserve them when
 // Flip.ShadowWanted of the pipe is set and release them when the program ends, both at PASSIVE_LEVEL.
 VOID IntelHwReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
@@ -513,6 +523,19 @@ BOOLEAN IntelHwFindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL_MAX
 // A laptop panel or a fixed output has one timing. Smaller modes are scaled up to it.
 // Monitor is an index into Dev->MonitorPorts.
 VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_reads_opt_(128) const UCHAR* Edid, _Out_ INTEL_MODES* Modes);
+
+// The user's own modes, added to the list. Those that do not work here are left out.
+VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_ const IGFX_MONITOR_SETTINGS* Settings, _Inout_ INTEL_MODES* Modes);
+BOOLEAN IntelHwCheckTiming(_In_ const IGFX_TIMING* Timing, _In_ ULONG MaxClockKHz);
+ULONG IntelHwMaxClock(_In_ const INTEL_HW_DEVICE* Dev);
+// The mode of this size with this signal, or if there is none any of this size
+const INTEL_DISPLAY_TIMING* IntelHwFindSignal(_In_ const INTEL_MODES* Modes, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG HTotal, _In_ ULONG VTotal, _In_ ULONG ClockKHz);
+// Do both look the same to Windows?
+BOOLEAN IntelHwSameMode(_In_ const INTEL_DISPLAY_TIMING* a, _In_ const INTEL_DISPLAY_TIMING* b);
+// FALSE if they make no sense or the encoder does not know this signal. Then nothing changes.
+BOOLEAN IntelHwSetTv(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const IGFX_TV_SETTINGS* Settings);
+ULONG IntelHwTvControls(_Inout_ INTEL_HW_DEVICE* Dev); // IGFX_TV_*
+
 BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_TIMING* Timing);
 
 // What two monitors can show together, with the timing of the first

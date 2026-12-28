@@ -736,6 +736,7 @@ static BOOLEAN Gen3HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIP
            m->HActive == t->HActive && m->HSyncStart == t->HSyncStart && m->HSyncEnd == t->HSyncEnd && m->HTotal == t->HTotal &&
            m->VActive == t->VActive && m->VSyncStart == t->VSyncStart && m->VSyncEnd == t->VSyncEnd && m->VTotal == t->VTotal &&
            m->HSyncPositive == t->HSyncPositive && m->VSyncPositive == t->VSyncPositive &&
+           m->Left == t->Left && m->Right == t->Right && m->Top == t->Top && m->Bottom == t->Bottom &&
            m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && Gen3PipeRuns(Dev, P) &&
            (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_DPLL_A)) & GEN3_DPLL_VCO_ENABLE) &&
            IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC)) ==
@@ -1011,9 +1012,11 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VBLANK_A), ((Wire.VBlankEnd - 1) << 16) | (Wire.VBlankStart - 1));
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VSYNC_A),  ((Wire.VSyncEnd - 1) << 16) | (Wire.VSyncStart - 1));
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC), ((ScreenWidth - 1) << 16) | (ScreenHeight - 1));
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_BCLRPAT_A), 0); // Black
 
     // The encoder needs its timings before the link starts.
-    if (Sdvo) Gen3SdvoProgram(Dev, P->PipeB, SdvoTv ? Timing : Link, Multiplier);
+    const INTEL_DISPLAY_TIMING Whole = Gen3WholeTiming(*Link);
+    if (Sdvo) Gen3SdvoProgram(Dev, P->PipeB, SdvoTv ? Timing : &Whole, Multiplier);
     if (ChipTv) Gen3TvProgram(Dev, P->PipeB, Timing);
     if (Panel) Gen3PanelFit(Dev, &Fit);
     P->WireKHz = WireKHz;
@@ -1126,6 +1129,42 @@ static NTSTATUS Gen3Restart(_Inout_ INTEL_HW_DEVICE* Dev)
 
 static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Offset, _In_ ULONG Pitch, _In_ BOOLEAN Immediate);
 
+// Sets the mode anew while Windows goes on with its picture
+static NTSTATUS Gen3SetAgain(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Ports, _In_ const INTEL_DISPLAY_TIMING* Timing)
+{
+    PAGED_CODE();
+
+    INTEL_PIPE* P = &Dev->Pipes[Pipe];
+    const INTEL_DISPLAY_TIMING Next = *Timing; // It may be P->Mode
+    const BOOLEAN Visible = (IntelRead32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPACNTR)) & GEN3_DISPPLANE_ENABLE) != 0;
+    const ULONG Offset = P->Flip.Front.Surface, Pitch = P->Flip.Front.Pitch;
+    P->ModeSet = FALSE;
+    const NTSTATUS Status = Gen3SetMode(Dev, Pipe, Ports, &Next);
+    if (NT_SUCCESS(Status) && Visible) Gen3SetPrimarySurface(Dev, Pipe, Offset, Pitch, FALSE);
+    return Status;
+}
+
+static NTSTATUS Gen3Retime(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const INTEL_DISPLAY_TIMING* Timing)
+{
+    PAGED_CODE();
+
+    INTEL_PIPE* P = &Dev->Pipes[Pipe];
+    if (!P->ModeSet || !Dev->Powered) return STATUS_DEVICE_NOT_READY;
+    const INTEL_DISPLAY_TIMING Before = P->Mode;
+    const ULONG Ports = P->Ports, Dark = Ports & ~Dev->PortsOn;
+    const BOOLEAN Unused = P->Unused;
+    if (Timing->HActive != Before.HActive || Timing->VActive != Before.VActive) return STATUS_INVALID_PARAMETER;
+    INTEL_DISPLAY_TIMING Next = *Timing;
+    Next.Pitch = Before.Pitch;
+    Next.BitsPerPixel = Before.BitsPerPixel;
+    Next.FbOffset = Before.FbOffset;
+    const NTSTATUS Status = Gen3SetAgain(Dev, Pipe, Ports, &Next);
+    if (!NT_SUCCESS(Status) && !NT_SUCCESS(Gen3SetAgain(Dev, Pipe, Ports, &Before))) return Status;
+    P->Unused = Unused;
+    if (Dark) Gen3SetOutput(Dev, Dark, FALSE);
+    return Status;
+}
+
 static INTEL_MONITOR Gen3FindTv(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -1169,14 +1208,8 @@ static BOOLEAN Gen3FindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL
     Monitors[0] = IsDvi ? Vga : Dvi;
     Gen3SetOutput(Dev, Dev->MonitorPorts[0], FALSE);
     Dev->MonitorPorts[0] = Port;
-    if (P->ModeSet)
-    {
-        const INTEL_DISPLAY_TIMING Timing = P->Mode;
-        const BOOLEAN Visible = (IntelRead32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPACNTR)) & GEN3_DISPPLANE_ENABLE) != 0;
-        const ULONG Offset = P->Flip.Front.Surface, Pitch = P->Flip.Front.Pitch;
-        P->ModeSet = FALSE;
-        if (NT_SUCCESS(Gen3SetMode(Dev, 0, Port, &Timing)) && Visible) Gen3SetPrimarySurface(Dev, 0, Offset, Pitch, FALSE);
-    }
+    if (P->ModeSet) Gen3SetAgain(Dev, 0, Port, &P->Mode);
+
     return TRUE;
 }
 
@@ -2212,6 +2245,7 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3ReleaseShadow,
     Gen3SetOverlay,
     Gen3FixTiming,
+    Gen3Retime,
     Gen3WatchMonitors,
     Gen3SeenMonitors,
     Gen3FindMonitors,

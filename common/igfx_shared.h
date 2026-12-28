@@ -200,4 +200,79 @@ typedef struct _IGFX_OVERLAY
     UINT32 Luma, Chroma;        // Contrast << 18 | brightness, and sine << 16 | cosine of the hue
 } IGFX_OVERLAY;
 
+// Settings of a monitor, for fri915-panel.exe. Private data of D3DKMTEscape, both ways.
+#define IGFX_DISPLAY_MAGIC 0x44464658u
+#define IGFX_DISPLAY_VERSION 1u
+#define IGFX_DISPLAY_GET 0u
+#define IGFX_DISPLAY_SET 1u  // Settings and Tv, until the driver starts again. Only for administrators.
+#define IGFX_DISPLAY_SAVE 2u // Keeps what is set now. Only for administrators.
+
+// A signal and the desktop in it. The active part of the signal includes the black borders, which
+// lie between it and the desktop. All horizontal numbers except HTotal, HSyncStart and HSyncEnd are even.
+#define IGFX_TIMING_HSYNC_POSITIVE 1u
+#define IGFX_TIMING_VSYNC_POSITIVE 2u
+typedef struct _IGFX_TIMING
+{
+    UINT32 ClockKHz, Flags;
+    UINT16 HActive, HSyncStart, HSyncEnd, HTotal;
+    UINT16 VActive, VSyncStart, VSyncEnd, VTotal;
+    UINT16 Left, Right, Top, Bottom;
+} IGFX_TIMING;
+
+// These modes come on top of those that the driver finds by itself. One with the same size and the
+// same refresh rate in whole Hz takes the place of the other one.
+#define IGFX_CUSTOM_MODES 8u
+typedef struct _IGFX_MONITOR_SETTINGS
+{
+    UINT32 Count;
+    IGFX_TIMING Modes[IGFX_CUSTOM_MODES];
+} IGFX_MONITOR_SETTINGS;
+
+// All from -100 to 100, zero is how the driver or the encoder would do it, except:
+typedef struct _IGFX_TV_SETTINGS
+{
+    UINT32 Format;        // 0 NTSC, 1 NTSC-J, 2 PAL, 3 SECAM
+    UINT32 Component;     // Component video: 0 is 480i or 576i, 1 is 480p or 576p, 2 is 720p, 3 is 1080i
+    INT32  Width, Height; // Part of the signal that the picture fills, 50 to 100 %. Zero is 87.
+    INT32  X, Y;          // In the room that is left around the picture
+    INT32  Brightness, Contrast, Saturation, Hue, Sharpness, Flicker;
+} IGFX_TV_SETTINGS;
+
+#define IGFX_PORT_VGA 1u
+#define IGFX_PORT_DVI 2u
+#define IGFX_PORT_PANEL 4u
+#define IGFX_PORT_TV 8u
+
+#define IGFX_DISPLAY_CONNECTED 1u
+#define IGFX_DISPLAY_SHOWN 2u // It has a picture, and Timing is its signal
+#define IGFX_DISPLAY_EDID 4u
+#define IGFX_DISPLAY_FIXED 8u // The signal never changes. Custom modes only have a size, and are scaled.
+#define IGFX_DISPLAY_CLONE 16u // Shares its picture with the other monitor
+
+// What the encoder of the TV can change
+#define IGFX_TV_SIZE 1u
+#define IGFX_TV_POSITION 2u
+#define IGFX_TV_BRIGHTNESS 4u
+#define IGFX_TV_CONTRAST 8u
+#define IGFX_TV_SATURATION 16u
+#define IGFX_TV_HUE 32u
+#define IGFX_TV_SHARPNESS 64u
+#define IGFX_TV_FLICKER 128u
+
+typedef struct _IGFX_DISPLAY
+{
+    UINT32 Magic, Version, Command;
+    UINT32 Monitor;     // VidPn target. The rest comes back, but Settings and Tv also go in.
+    UINT32 Monitors;
+    UINT32 Port, State;
+    UINT32 Cable;       // Of the TV: 0 none, 1 composite video, 2 S-Video, 3 component video
+    UINT32 TvControls;
+    UINT32 MaxClockKHz;
+    UINT32 Replugged;   // Set changed the list of modes. Windows sees the monitor leave and come back for it.
+    IGFX_TIMING Timing;
+    IGFX_MONITOR_SETTINGS Settings;
+    IGFX_TV_SETTINGS Tv;
+    UINT8 Edid[128];
+} IGFX_DISPLAY;
+
 #endif // _IGFX_SHARED_H_

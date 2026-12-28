@@ -23,6 +23,8 @@ ULONG Gen3SdvoMultiplier(_In_ ULONG PixelClockKHz);
 
 // The same for a card with TV outputs, see gen3_tv.hxx. Cable: what is connected now, INTEL_TV_*.
 ULONG Gen3SdvoTvCable(_Inout_ INTEL_HW_DEVICE* Dev);
+BOOLEAN Gen3SdvoKnowsTv(_Inout_ INTEL_HW_DEVICE* Dev); // The signal of Dev->TvFormat and TvComponent
+ULONG Gen3SdvoTvControls(_Inout_ INTEL_HW_DEVICE* Dev); // IGFX_TV_*
 // The encoder names the timing that it wants for this mode. FALSE if there is none.
 BOOLEAN Gen3SdvoTvTiming(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing, _Out_ INTEL_DISPLAY_TIMING* Link);
 // No signal, but the link goes on. The pipe runs with a clock that comes from the encoder.

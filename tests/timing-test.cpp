@@ -7,6 +7,7 @@
 struct INTEL_DISPLAY_TIMING
 {
     ULONG PixelClockKHz, HActive, HSyncStart, HSyncEnd, HTotal, VActive, VSyncStart, VSyncEnd, VTotal;
+    USHORT Left, Right, Top, Bottom;
 };
 #include "../kmd/hw/gen3_timing.hxx"
 

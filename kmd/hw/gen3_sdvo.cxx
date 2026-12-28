@@ -54,6 +54,7 @@ Environment:
 #define SDVO_GET_TV_FORMATS         0x27
 #define SDVO_SET_TV_FORMAT          0x29
 #define SDVO_SET_CONTROL_BUS_SWITCH 0x7A
+#define SDVO_GET_PICTURE_CONTROLS   0x84    // Limits and values of these depend on the signal
 #define SDVO_SET_ENCODE             0x9F
 
 #define SDVO_OUTPUT_TMDS0           0x0001
@@ -656,6 +657,79 @@ static BOOLEAN SdvoSetTvFormat(_In_ INTEL_HW_DEVICE* Dev)
     return SdvoCommand(Dev, SDVO_SET_TV_FORMAT, Bits, sizeof(Bits), NULL, 0);
 }
 
+BOOLEAN Gen3SdvoKnowsTv(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    BOOLEAN Known;
+    SdvoTvFormat(Dev, &Known);
+    return Known;
+}
+
+// Bit: in the answer to SDVO_GET_PICTURE_CONTROLS. Limits: command for the largest value and the
+// usual one, two bytes each.
+static const struct { UCHAR Bit, Limits, Set; ULONG Control; INT32 IGFX_TV_SETTINGS::*Value; } g_SdvoControls[] =
+{
+    { 7,  0x61, 0x63, IGFX_TV_SIZE,       &IGFX_TV_SETTINGS::Width },
+    { 8,  0x64, 0x66, IGFX_TV_SIZE,       &IGFX_TV_SETTINGS::Height },
+    { 9,  0x67, 0x69, IGFX_TV_POSITION,   &IGFX_TV_SETTINGS::X },
+    { 10, 0x6A, 0x6C, IGFX_TV_POSITION,   &IGFX_TV_SETTINGS::Y },
+    { 5,  0x5B, 0x5D, IGFX_TV_BRIGHTNESS, &IGFX_TV_SETTINGS::Brightness },
+    { 6,  0x5E, 0x60, IGFX_TV_CONTRAST,   &IGFX_TV_SETTINGS::Contrast },
+    { 3,  0x55, 0x57, IGFX_TV_SATURATION, &IGFX_TV_SETTINGS::Saturation },
+    { 4,  0x58, 0x5A, IGFX_TV_HUE,        &IGFX_TV_SETTINGS::Hue },
+    { 11, 0x6D, 0x6F, IGFX_TV_SHARPNESS,  &IGFX_TV_SETTINGS::Sharpness },
+    { 0,  0x4D, 0x4F, IGFX_TV_FLICKER,    &IGFX_TV_SETTINGS::Flicker },
+    { 2,  0x52, 0x54, IGFX_TV_FLICKER,    &IGFX_TV_SETTINGS::Flicker }, // Some have only this one
+};
+
+static ULONG SdvoControlBits(_In_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    UCHAR Reply[2] = {};
+    if (!SdvoSet16(Dev, SDVO_SET_TARGET_OUTPUT, Dev->SdvoOutput) ||
+        !SdvoCommand(Dev, SDVO_GET_PICTURE_CONTROLS, NULL, 0, Reply, sizeof(Reply))) return 0;
+    const ULONG Bits = Reply[0] | Reply[1] << 8;
+    return Bits & 1 ? Bits & ~4u : Bits; // One flicker filter is enough
+}
+
+ULONG Gen3SdvoTvControls(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (!Dev->Powered) return 0;
+    const ULONG Bits = SdvoControlBits(Dev);
+    ULONG Controls = 0;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_SdvoControls); ++i)
+        if (Bits >> g_SdvoControls[i].Bit & 1) Controls |= g_SdvoControls[i].Control;
+    return Controls;
+}
+
+// What the user changed, after the signal is chosen. An encoder that nobody touched keeps its own values.
+static VOID SdvoSetPicture(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    ULONG Bits = 0;
+    BOOLEAN Any = FALSE;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_SdvoControls); ++i) Any = Any || Dev->TvPicture.*g_SdvoControls[i].Value;
+    if (Any || Dev->TvPictureSet) Bits = SdvoControlBits(Dev);
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_SdvoControls); ++i)
+    {
+        const auto& c = g_SdvoControls[i];
+        UCHAR Reply[4];
+        if (!(Bits >> c.Bit & 1) || !SdvoCommand(Dev, c.Limits, NULL, 0, Reply, sizeof(Reply))) continue;
+        const LONG Max = Reply[0] | Reply[1] << 8, Usual = min((LONG)(Reply[2] | Reply[3] << 8), Max);
+        LONG Part = Dev->TvPicture.*c.Value;
+        // Size: 50 to 100 %, and 87 stands for the usual one.
+        if (c.Control == IGFX_TV_SIZE && Part) Part = Part > 87 ? (Part - 87) * 100 / 13 : (Part - 87) * 100 / 87;
+        const LONG Value = Usual + (Part > 0 ? Max - Usual : Usual) * Part / 100;
+        if (!SdvoSet16(Dev, c.Set, (USHORT)Value)) IGFX_LOG_WARN("The TV encoder did not take %ld for control %u", Value, c.Bit);
+    }
+    Dev->TvPictureSet = Any;
+}
+
 ULONG Gen3SdvoTvCable(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -681,7 +755,7 @@ ULONG Gen3SdvoTvCable(_Inout_ INTEL_HW_DEVICE* Dev)
         if (!Known)
         {
             IGFX_LOG_WARN("The TV encoder does not know component format %lu", Dev->TvComponent);
-            Dev->TvComponent = 0;
+            Dev->TvComponent = Dev->TvPicture.Component = 0;
         }
         return Dev->TvCable;
     }
@@ -753,6 +827,7 @@ NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ 
     {
         if (Dev->SdvoInput[13] & SDVO_INPUT_NEEDS_STALL) Port |= GEN3_SDVO_STALL;
         Dev->TvLit = Dev->TvCable;
+        SdvoSetPicture(Dev);
     }
     if (!Dev->ChipInfo->HasDpllMultiplier) Port |= (Multiplier - 1) << GEN3_SDVO_PORT_MULTIPLY_SHIFT;
     SdvoWritePort(Dev, Dev->SdvoPort, Port);

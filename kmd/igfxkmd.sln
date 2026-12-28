@@ -6,9 +6,12 @@ MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "igfxkmd", "igfxkmd.vcxproj", "{A7E4C921-5B12-4F8A-9C3D-12E84B7A9015}"
 	ProjectSection(ProjectDependencies) = postProject
 		{5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332} = {5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332}
+		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861} = {C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}
 	EndProjectSection
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "mesa (Direct3D and OpenGL)", "..\mesa_winsys\mesa.vcxproj", "{5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "panel (control panel)", "..\panel\panel.vcxproj", "{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -38,6 +41,14 @@ Global
 		{5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332}.Debug|x64.Build.0 = Debug|x64
 		{5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332}.Release|x64.ActiveCfg = Release|x64
 		{5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332}.Release|x64.Build.0 = Release|x64
+		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Debug|Win32.ActiveCfg = Debug|Win32
+		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Debug|Win32.Build.0 = Debug|Win32
+		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Release|Win32.ActiveCfg = Release|Win32
+		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Release|Win32.Build.0 = Release|Win32
+		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Debug|x64.ActiveCfg = Debug|x64
+		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Debug|x64.Build.0 = Debug|x64
+		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Release|x64.ActiveCfg = Release|x64
+		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

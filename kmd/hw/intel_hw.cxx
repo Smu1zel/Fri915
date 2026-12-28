@@ -99,6 +99,35 @@ const INTEL_DISPLAY_TIMING* IntelHwPreferredMode(_In_ const INTEL_MODES* Modes)
     return &Modes->List[0];
 }
 
+const INTEL_DISPLAY_TIMING* IntelHwFindSignal(_In_ const INTEL_MODES* Modes, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG HTotal, _In_ ULONG VTotal, _In_ ULONG ClockKHz)
+{
+    PAGED_CODE();
+
+    for (ULONG i = 0; i < Modes->Count; ++i)
+    {
+        const INTEL_DISPLAY_TIMING* m = &Modes->List[i];
+        if (m->HActive == Width && m->VActive == Height && m->HTotal == HTotal && m->VTotal == VTotal &&
+            m->PixelClockKHz == ClockKHz) return m;
+    }
+    return IntelHwFindMode(Modes, Width, Height);
+}
+
+BOOLEAN IntelHwSameMode(_In_ const INTEL_DISPLAY_TIMING* a, _In_ const INTEL_DISPLAY_TIMING* b)
+{
+    PAGED_CODE();
+    return a->HActive == b->HActive && a->VActive == b->VActive && a->HTotal == b->HTotal && a->VTotal == b->VTotal &&
+           a->PixelClockKHz == b->PixelClockKHz;
+}
+
+static BOOLEAN HasSameMode(_In_ const INTEL_MODES* Modes, _In_ const INTEL_DISPLAY_TIMING* Mode)
+{
+    PAGED_CODE();
+
+    for (ULONG i = 0; i < Modes->Count; ++i)
+        if (IntelHwSameMode(&Modes->List[i], Mode)) return TRUE;
+    return FALSE;
+}
+
 VOID IntelHwSharedModes(_In_ const INTEL_MODES* First, _In_ const INTEL_MODES* Second, _Out_ INTEL_MODES* Modes)
 {
     PAGED_CODE();
@@ -110,6 +139,12 @@ VOID IntelHwSharedModes(_In_ const INTEL_MODES* First, _In_ const INTEL_MODES* S
         const INTEL_DISPLAY_TIMING* a = &First->List[i];
         const INTEL_DISPLAY_TIMING* b = IntelHwFindMode(Second, a->HActive, a->VActive);
         if (!b) continue;
+        // The second monitor may not take a signal that was made for the first. The size stays on
+        // offer if there is another one for it.
+        BOOLEAN Other = FALSE;
+        for (ULONG k = 0; k < First->Count; ++k)
+            Other = Other || (k != i && !First->List[k].Custom && First->List[k].HActive == a->HActive && First->List[k].VActive == a->VActive);
+        if (a->Custom && Other && !HasSameMode(Second, a)) continue;
         INTEL_DISPLAY_TIMING* m = &Modes->List[Modes->Count];
         *m = *a;
         m->Preferred = FALSE;
@@ -277,6 +312,102 @@ VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_
     IGFX_LOG_INFO("%lu display modes, %s EDID", Modes->Count, Edid ? "with" : "without");
 }
 
+ULONG IntelHwMaxClock(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    // Pipe B cannot send pixels in pairs. See Gen3SetMode.
+    return min(210000, Dev->CoreClockKHz * 9 / 10 * (Dev->PipeCount > 1 ? 1 : 2));
+}
+
+BOOLEAN IntelHwCheckTiming(_In_ const IGFX_TIMING* t, _In_ ULONG MaxClockKHz)
+{
+    PAGED_CODE();
+
+    // The registers have room for more, but not the messages to an SDVO encoder.
+    if (t->ClockKHz < 25000 || t->ClockKHz > MaxClockKHz || t->HActive > 2048 || t->VActive > 1536 || t->HTotal > 4096 || t->VTotal > 4096 ||
+        t->HSyncStart < t->HActive || t->HSyncEnd <= t->HSyncStart || t->HSyncEnd > t->HTotal || t->HTotal < t->HActive + 16 ||
+        t->VSyncStart < t->VActive || t->VSyncEnd <= t->VSyncStart || t->VSyncEnd > t->VTotal || t->VTotal < t->VActive + 2 ||
+        t->HSyncStart - t->HActive > 1023 || t->HSyncEnd - t->HSyncStart > 1023 ||
+        t->VSyncStart - t->VActive > 255 || t->VSyncEnd - t->VSyncStart > 63 ||
+        ((t->HActive | t->Left | t->Right) & 1) || (t->Flags & ~(IGFX_TIMING_HSYNC_POSITIVE | IGFX_TIMING_VSYNC_POSITIVE)) ||
+        t->Left + t->Right + 640 > t->HActive || t->Top + t->Bottom + 480 > t->VActive) return FALSE;
+    const ULONG MilliHz = (ULONG)((ULONGLONG)t->ClockKHz * 1000000 / ((ULONG)t->HTotal * t->VTotal));
+    return MilliHz >= 23000 && MilliHz <= 240000;
+}
+
+static ULONG WholeHz(_In_ const INTEL_DISPLAY_TIMING* t)
+{
+    PAGED_CODE();
+    const ULONG Total = t->HTotal * t->VTotal;
+    return (t->PixelClockKHz * 1000 + Total / 2) / Total;
+}
+
+VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_ const IGFX_MONITOR_SETTINGS* Settings, _Inout_ INTEL_MODES* Modes)
+{
+    PAGED_CODE();
+
+    if (Dev->MonitorPorts[Monitor] == INTEL_PORT_TV) return;
+    const INTEL_DISPLAY_TIMING* Only = Dev->MonitorPorts[Monitor] == INTEL_PORT_PANEL ? &Dev->PanelTiming : Dev->Fixed ? &Dev->FixedTiming : NULL;
+    const ULONG MaxClock = IntelHwMaxClock(Dev);
+    for (ULONG i = 0; i < min(Settings->Count, IGFX_CUSTOM_MODES); ++i)
+    {
+        const IGFX_TIMING& t = Settings->Modes[i];
+        if (!IntelHwCheckTiming(&t, MaxClock)) continue;
+        INTEL_DISPLAY_TIMING m;
+        RtlZeroMemory(&m, sizeof(m));
+        m.HActive = t.HActive - t.Left - t.Right;
+        m.VActive = t.VActive - t.Top - t.Bottom;
+        if (Only)
+        {
+            const ULONG Width = m.HActive, Height = m.VActive;
+            if (Width > Only->HActive || Height > Only->VActive || IntelHwFindMode(Modes, Width, Height)) continue;
+            m = *Only;
+            m.HActive = Width;
+            m.VActive = Height;
+            m.Preferred = FALSE;
+        }
+        else
+        {
+            m.PixelClockKHz = t.ClockKHz;
+            m.HSyncStart = t.HSyncStart - t.Left;
+            m.HSyncEnd = t.HSyncEnd - t.Left;
+            m.HTotal = t.HTotal;
+            m.VSyncStart = t.VSyncStart - t.Top;
+            m.VSyncEnd = t.VSyncEnd - t.Top;
+            m.VTotal = t.VTotal;
+            m.HSyncPositive = (t.Flags & IGFX_TIMING_HSYNC_POSITIVE) != 0;
+            m.VSyncPositive = (t.Flags & IGFX_TIMING_VSYNC_POSITIVE) != 0;
+            m.Left = t.Left;
+            m.Right = t.Right;
+            m.Top = t.Top;
+            m.Bottom = t.Bottom;
+        }
+        m.Pitch = IgfxPitch(m.HActive * 4);
+        m.BitsPerPixel = 32;
+        m.Custom = TRUE;
+        ULONG Slot = 0;
+        while (Slot < Modes->Count && (Modes->List[Slot].HActive != m.HActive || Modes->List[Slot].VActive != m.VActive ||
+                                       WholeHz(&Modes->List[Slot]) != WholeHz(&m))) ++Slot;
+        if (Slot == INTEL_MAX_MODES) break;
+        if (Slot == Modes->Count) ++Modes->Count;
+        else m.Preferred = Modes->List[Slot].Preferred;
+        Modes->List[Slot] = m;
+        IGFX_LOG_INFO("Custom mode %lux%lu @ %lu Hz, %lu kHz", m.HActive, m.VActive, WholeHz(&m), m.PixelClockKHz);
+    }
+}
+
+BOOLEAN IntelHwSetTv(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const IGFX_TV_SETTINGS* Settings)
+{
+    PAGED_CODE();
+    return Gen3TvSetPicture(Dev, Settings);
+}
+
+ULONG IntelHwTvControls(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    return Dev->Initialized ? Gen3TvControls(Dev) : 0;
+}
+
 const INTEL_CHIP_INFO* IntelHwLookupChip(_In_ USHORT DeviceId)
 {
     PAGED_CODE();
@@ -433,6 +564,17 @@ NTSTATUS IntelHwSetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     }
 
     return Dev->Ops->SetMode(Dev, Pipe, Ports, Timing);
+}
+
+NTSTATUS IntelHwRetime(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const INTEL_DISPLAY_TIMING* Timing)
+{
+    PAGED_CODE();
+
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->Retime == NULL) || (Pipe >= Dev->PipeCount))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+    return Dev->Ops->Retime(Dev, Pipe, Timing);
 }
 
 VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay)
