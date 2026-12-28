@@ -20,30 +20,31 @@ Environment:
 #include "bdd.hxx"
 #include "intel_hw.hxx"
 #include "gen3_hw.hxx"
+#include "gen3_tv.hxx"
 
 #pragma code_seg("PAGE")
 
 static const INTEL_CHIP_INFO g_IntelChipTable[] =
 {
-    // Columns: device, generation, mobile, Pineview, GTT BAR, graphics-address HWS, DPLL multiplier, panel, name.
+    // Columns: device, generation, mobile, Pineview, GTT BAR, graphics-address HWS, DPLL multiplier, panel, TV encoder, name.
     // Every Gen 3 part exposes the GTT through its own PCI BAR (BAR 3).
 
     // Gen 3 (GMA 900 / 915 family)
-    { PCI_DEVICE_ID_INTEL_915G,   INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, "Intel GMA 900 (915G/GV)" },
-    { PCI_DEVICE_ID_INTEL_E7221,  INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, "Intel GMA 900 (E7221)" },
-    { PCI_DEVICE_ID_INTEL_915GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, FALSE, TRUE,  "Intel GMA 900 (915GM)" },
+    { PCI_DEVICE_ID_INTEL_915G,   INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, "Intel GMA 900 (915G/GV)" },
+    { PCI_DEVICE_ID_INTEL_E7221,  INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, "Intel GMA 900 (E7221)" },
+    { PCI_DEVICE_ID_INTEL_915GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, FALSE, TRUE,  TRUE,  "Intel GMA 900 (915GM)" },
 
     // Gen 3 (GMA 950 / 945 family)
-    { PCI_DEVICE_ID_INTEL_945G,   INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, TRUE,  FALSE, "Intel GMA 950 (945G)" },
-    { PCI_DEVICE_ID_INTEL_945GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, TRUE,  TRUE,  "Intel GMA 950 (945GM)" },
-    { PCI_DEVICE_ID_INTEL_945GME, INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, TRUE,  TRUE,  "Intel GMA 950 (945GME)" },
+    { PCI_DEVICE_ID_INTEL_945G,   INTEL_GEN_3, FALSE, FALSE, TRUE, FALSE, TRUE,  FALSE, FALSE, "Intel GMA 950 (945G)" },
+    { PCI_DEVICE_ID_INTEL_945GM,  INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, TRUE,  TRUE,  TRUE,  "Intel GMA 950 (945GM)" },
+    { PCI_DEVICE_ID_INTEL_945GME, INTEL_GEN_3, TRUE,  FALSE, TRUE, FALSE, TRUE,  TRUE,  TRUE,  "Intel GMA 950 (945GME)" },
 
     // Gen 3.5 (G33 family / Pineview). HWS_PGA takes a GTT offset, not a physical address.
-    { PCI_DEVICE_ID_INTEL_G33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  FALSE, "Intel GMA 3100 (G33)" },
-    { PCI_DEVICE_ID_INTEL_Q35_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  FALSE, "Intel GMA 3100 (Q35)" },
-    { PCI_DEVICE_ID_INTEL_Q33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  FALSE, "Intel GMA 3100 (Q33)" },
-    { PCI_DEVICE_ID_INTEL_PNV_D,  INTEL_GEN_3, FALSE, TRUE,  TRUE, TRUE,  TRUE,  TRUE,  "Intel GMA 3150 (Pineview Desktop)" },
-    { PCI_DEVICE_ID_INTEL_PNV_M,  INTEL_GEN_3, TRUE,  TRUE,  TRUE, TRUE,  TRUE,  TRUE,  "Intel GMA 3150 (Pineview Mobile)" },
+    { PCI_DEVICE_ID_INTEL_G33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  FALSE, FALSE, "Intel GMA 3100 (G33)" },
+    { PCI_DEVICE_ID_INTEL_Q35_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  FALSE, FALSE, "Intel GMA 3100 (Q35)" },
+    { PCI_DEVICE_ID_INTEL_Q33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  FALSE, FALSE, "Intel GMA 3100 (Q33)" },
+    { PCI_DEVICE_ID_INTEL_PNV_D,  INTEL_GEN_3, FALSE, TRUE,  TRUE, TRUE,  TRUE,  TRUE,  FALSE, "Intel GMA 3150 (Pineview Desktop)" },
+    { PCI_DEVICE_ID_INTEL_PNV_M,  INTEL_GEN_3, TRUE,  TRUE,  TRUE, TRUE,  TRUE,  TRUE,  FALSE, "Intel GMA 3150 (Pineview Mobile)" },
 };
 
 // Standard VESA DMT / CEA modes at 60 Hz. A display without an EDID is offered all of them,
@@ -249,13 +250,19 @@ static VOID SetupFixedModes(_In_ const INTEL_DISPLAY_TIMING* Fixed, _Out_ INTEL_
     IGFX_LOG_INFO("%lu display modes on a fixed %lux%lu", Modes->Count, Fixed->HActive, Fixed->VActive);
 }
 
-VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_opt_(128) const UCHAR* Edid, _Out_ INTEL_MODES* Modes)
+VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_reads_opt_(128) const UCHAR* Edid, _Out_ INTEL_MODES* Modes)
 {
     PAGED_CODE();
 
-    if (Dev->Panel || Dev->Fixed)
+    const BOOLEAN Panel = Dev->MonitorPorts[Monitor] == INTEL_PORT_PANEL;
+    if (Dev->MonitorPorts[Monitor] == INTEL_PORT_TV)
     {
-        SetupFixedModes(Dev->Panel ? &Dev->PanelTiming : &Dev->FixedTiming, Modes);
+        Gen3TvModes(Dev, Modes);
+        return;
+    }
+    if (Panel || Dev->Fixed)
+    {
+        SetupFixedModes(Panel ? &Dev->PanelTiming : &Dev->FixedTiming, Modes);
         return;
     }
 

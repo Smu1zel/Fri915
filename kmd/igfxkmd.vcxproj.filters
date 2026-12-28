@@ -25,6 +25,7 @@
     <ClCompile Include="hw\intel_hw.cxx"><Filter>Hardware</Filter></ClCompile>
     <ClCompile Include="hw\gen3_hw.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
     <ClCompile Include="hw\gen3_sdvo.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
+    <ClCompile Include="hw\gen3_tv.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
     <ClCompile Include="hw\gen3_cursor.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
     <ClCompile Include="hw\gen3_power.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
     <ClCompile Include="hw\gen3_panel.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
@@ -44,6 +45,8 @@
     <ClInclude Include="hw\gen3_hw.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_regs.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_sdvo.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
+    <ClInclude Include="hw\gen3_tv.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
+    <ClInclude Include="hw\gen3_tv_tables.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_cursor.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_gamma.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3_power.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>

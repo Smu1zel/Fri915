@@ -1,12 +1,12 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 //
-// Display output selection for Gen 3: internal panel, analog VGA, or DVI through an SDVO encoder.
+// Display output selection for Gen 3: internal panel, analog VGA, or DVI or a TV through an SDVO encoder.
 #ifndef _GEN3_SDVO_HXX_
 #define _GEN3_SDVO_HXX_
 
 #include "intel_hw.hxx"
 
-// Find the panel or the DVI encoder. Call once after MMIO is mapped.
+// Find the panel or the encoder on the SDVO link. Call once after MMIO is mapped.
 VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev);
 
 // Which monitors are at the two ports now? Not with a panel.
@@ -21,7 +21,15 @@ ULONG Gen3SeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev);
 // SDVO needs a 100-200 MHz link clock, so slow modes repeat each pixel 2 or 4 times.
 ULONG Gen3SdvoMultiplier(_In_ ULONG PixelClockKHz);
 
-// Mode set order: Disable, (PLL and timings), Program, (pipe on), Enable.
+// The same for a card with TV outputs, see gen3_tv.hxx. Cable: what is connected now, INTEL_TV_*.
+ULONG Gen3SdvoTvCable(_Inout_ INTEL_HW_DEVICE* Dev);
+// The encoder names the timing that it wants for this mode. FALSE if there is none.
+BOOLEAN Gen3SdvoTvTiming(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing, _Out_ INTEL_DISPLAY_TIMING* Link);
+// No signal, but the link goes on. The pipe runs with a clock that comes from the encoder.
+VOID Gen3SdvoTvOff(_Inout_ INTEL_HW_DEVICE* Dev);
+
+// Mode set order: Disable, (for a TV its timing), (PLL and timings), Program, (pipe on), Enable.
+// Timing is that of the monitor.
 VOID Gen3SdvoDisable(_Inout_ INTEL_HW_DEVICE* Dev);
 NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ const INTEL_DISPLAY_TIMING* Timing, _In_ ULONG Multiplier);
 VOID Gen3SdvoEnable(_Inout_ INTEL_HW_DEVICE* Dev);

@@ -186,6 +186,7 @@ typedef struct _IGFX_MONITOR
 {
     BOOLEAN     Connected;
     BOOLEAN     HasEdid; // A valid one
+    ULONG       Cable;   // Of a TV, INTEL_TV_*
     UCHAR       Edid[EDID_V1_BLOCK_SIZE];
     INTEL_MODES Modes;
 } IGFX_MONITOR;
@@ -490,6 +491,7 @@ private:
     // At the start, before Windows asks for anything
     VOID ReadMonitors(VOID);
     VOID TakeMonitor(_In_ ULONG Child, _In_ const INTEL_MONITOR* Now);
+    D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY TvTechnology(VOID) const;
 
     // A number from the driver's registry key, zero if it is not there
     ULONG ReadSetting(_In_ PCWSTR Name);

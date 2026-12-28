@@ -99,6 +99,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
         return Status;
     }
 
+    // See tools/tv-format.cmd
+    m_HwDevice.TvFormat = min(ReadSetting(L"TvFormat"), INTEL_TV_SECAM);
+    m_HwDevice.TvComponent = min(ReadSetting(L"TvComponent"), 3);
+
     m_PanelAcpiUid = 0;
     m_AcpiBrightnessProbed = FALSE;
     m_UseAcpiBrightness = FALSE;
@@ -498,6 +502,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetPowerState(_In_  ULONG              HardwareUi
     }
 }
 
+// Windows asks for this once. It is the cable that was there when the driver started.
+D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY BASIC_DISPLAY_DRIVER::TvTechnology(VOID) const
+{
+    PAGED_CODE();
+    return m_HwDevice.TvCable == INTEL_TV_COMPOSITE ? D3DKMDT_VOT_COMPOSITE_VIDEO
+         : m_HwDevice.TvCable == INTEL_TV_COMPONENT ? D3DKMDT_VOT_COMPONENT_VIDEO : D3DKMDT_VOT_SVIDEO;
+}
+
 NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildRelations(_Out_writes_bytes_(ChildRelationsSize) DXGK_CHILD_DESCRIPTOR* pChildRelations,
                                                    _In_                             ULONG                  ChildRelationsSize)
 {
@@ -514,14 +526,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildRelations(_Out_writes_bytes_(ChildRelat
         const ULONG Port = m_HwDevice.MonitorPorts[ChildIndex];
         pChildRelations[ChildIndex].ChildDeviceType = TypeVideoOutput;
         pChildRelations[ChildIndex].ChildCapabilities.HpdAwareness =
-            m_HwDevice.Panel ? HpdAwarenessAlwaysConnected : HpdAwarenessInterruptible;
+            Port == INTEL_PORT_PANEL ? HpdAwarenessAlwaysConnected : HpdAwarenessInterruptible;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.InterfaceTechnology =
-            Port == INTEL_PORT_PANEL ? D3DKMDT_VOT_INTERNAL : Port == INTEL_PORT_DVI ? D3DKMDT_VOT_DVI : D3DKMDT_VOT_HD15;
+            Port == INTEL_PORT_PANEL ? D3DKMDT_VOT_INTERNAL : Port == INTEL_PORT_DVI ? D3DKMDT_VOT_DVI : Port == INTEL_PORT_TV ? TvTechnology() : D3DKMDT_VOT_HD15;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
-        pChildRelations[ChildIndex].AcpiUid = m_HwDevice.Panel ? m_PanelAcpiUid : 0;
+        pChildRelations[ChildIndex].AcpiUid = Port == INTEL_PORT_PANEL ? m_PanelAcpiUid : 0;
         pChildRelations[ChildIndex].ChildUid = ChildIndex;
-        IGFX_LOG_INFO("Child %u: %s", ChildIndex, Port == INTEL_PORT_PANEL ? "internal panel" : Port == INTEL_PORT_DVI ? "DVI" : "VGA");
+        IGFX_LOG_INFO("Child %u: %s", ChildIndex, Port == INTEL_PORT_PANEL ? "internal panel" : Port == INTEL_PORT_DVI ? "DVI" : Port == INTEL_PORT_TV ? "TV" : "VGA");
     }
     return STATUS_SUCCESS;
 }
@@ -1025,7 +1037,8 @@ VOID BASIC_DISPLAY_DRIVER::TakeMonitor(_In_ ULONG Child, _In_ const INTEL_MONITO
     IGFX_MONITOR* m = &m_Monitors[Child];
     m->HasEdid = IsEdidGood(Now);
     if (m->HasEdid) RtlCopyMemory(m->Edid, Now->Edid, sizeof(m->Edid));
-    IntelHwSetupModes(&m_HwDevice, m->HasEdid ? m->Edid : NULL, &m->Modes);
+    m->Cable = Now->Cable;
+    IntelHwSetupModes(&m_HwDevice, Child, m->HasEdid ? m->Edid : NULL, &m->Modes);
 }
 
 VOID BASIC_DISPLAY_DRIVER::ReadMonitors(VOID)

@@ -54,6 +54,7 @@ typedef struct _INTEL_CHIP_INFO
     BOOLEAN          NeedsGfxHws;       // HWS_PGA holds a GTT offset (G33 family / Pineview)
     BOOLEAN          HasDpllMultiplier; // SDVO pixel multiplier lives in the DPLL (945 and later)
     BOOLEAN          HasPanelPort;      // LVDS for a laptop panel (mobile chips and all Pineview)
+    BOOLEAN          HasTvEncoder;      // Composite video, S-Video and component video
     const CHAR*      Name;
 } INTEL_CHIP_INFO;
 
@@ -88,6 +89,24 @@ typedef struct _INTEL_HW_DEVICE INTEL_HW_DEVICE;
 #define INTEL_PORT_VGA   1u
 #define INTEL_PORT_DVI   2u // Behind an SDVO encoder
 #define INTEL_PORT_PANEL 4u
+#define INTEL_PORT_TV    8u // Never together with another port on one pipe
+
+// Where the signal for the TV comes from. There is one socket at most.
+#define INTEL_TV_NOWHERE 0u
+#define INTEL_TV_CHIP    1u
+#define INTEL_TV_SDVO    2u // The card has it instead of DVI
+
+// The cable in it
+#define INTEL_TV_NONE      0u
+#define INTEL_TV_COMPOSITE 1u
+#define INTEL_TV_SVIDEO    2u
+#define INTEL_TV_COMPONENT 3u
+
+// Dev->TvFormat, what the TV understands. Set by the user.
+#define INTEL_TV_NTSC_M 0u
+#define INTEL_TV_NTSC_J 1u // Japan
+#define INTEL_TV_PAL    2u
+#define INTEL_TV_SECAM  3u // Only from a card that knows it, else like PAL. The chip has no such color.
 
 // Pictures that can be shown at the same time, and the monitors that can show them
 #define INTEL_MAX_PIPES    2u
@@ -98,6 +117,7 @@ struct INTEL_MONITOR
 {
     BOOLEAN Connected;
     BOOLEAN HasEdid;
+    ULONG   Cable; // Of a TV, INTEL_TV_*. Another one is like another monitor.
     UCHAR   Edid[128];
 };
 
@@ -283,10 +303,20 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  PipeCount;       // With one, a second port can only take over from the first
     ULONG                  MonitorPorts[INTEL_MAX_MONITORS]; // One for each pipe, INTEL_PORT_*
     volatile ULONG         PortsOn;         // Signal to the monitor
-    ULONG                  SdvoPort;        // SDVOB or SDVOC register of a DVI encoder, 0 without one
+    ULONG                  SdvoPort;        // SDVOB or SDVOC register of an encoder for DVI or a TV, 0 without one
     USHORT                 SdvoOutput;
     UCHAR                  SdvoSlave;
     UCHAR                  SdvoDdcBus;
+    USHORT                 SdvoTvOutputs;   // All that are for a TV
+    UCHAR                  SdvoInput[16];   // Timing that the TV encoder wants, as it gave it
+    ULONG                  Tv;              // INTEL_TV_CHIP or INTEL_TV_SDVO if there is a socket
+    ULONG                  TvFormat;
+    ULONG                  TvComponent;     // Component video: 0 is 480i or 576i, 1 is 480p or 576p, 2 is 720p, 3 is 1080i
+    ULONG                  TvCable;         // The one that was there last, INTEL_TV_*
+    ULONG                  TvSeen;          // The one that is there now
+    ULONG                  TvLit;           // The one that the encoder is set up for
+    ULONG                  TvControl;       // What to keep of its registers
+    ULONG                  TvDac;
     BOOLEAN                MonitorIrq;      // The chip reports monitors that come and go
     volatile LONG          MonitorEvents;   // That the DPC has not seen yet
     BOOLEAN                Panel;           // Drives the internal panel
@@ -481,7 +511,8 @@ BOOLEAN IntelHwFindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL_MAX
 
 // Fill the mode list. The first detailed timing of a validated EDID becomes the preferred mode.
 // A laptop panel or a fixed output has one timing. Smaller modes are scaled up to it.
-VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_opt_(128) const UCHAR* Edid, _Out_ INTEL_MODES* Modes);
+// Monitor is an index into Dev->MonitorPorts.
+VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_reads_opt_(128) const UCHAR* Edid, _Out_ INTEL_MODES* Modes);
 BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_TIMING* Timing);
 
 // What two monitors can show together, with the timing of the first
@@ -491,10 +522,22 @@ ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev);
 const INTEL_DISPLAY_TIMING* IntelHwFindMode(_In_ const INTEL_MODES* Modes, _In_ ULONG Width, _In_ ULONG Height);
 const INTEL_DISPLAY_TIMING* IntelHwPreferredMode(_In_ const INTEL_MODES* Modes);
 
-// One pipe can feed two ports if the chip repeats the pixels for the encoder by itself
+// One pipe can feed two ports if the chip repeats the pixels for the encoder by itself. TVs and
+// panels have timings of their own.
 static __inline bool IntelCanClone(_In_ const INTEL_HW_DEVICE* Dev)
 {
-    return Dev->PipeCount > 1 && Dev->ChipInfo->HasDpllMultiplier;
+    return Dev->PipeCount > 1 && Dev->ChipInfo->HasDpllMultiplier &&
+           !((Dev->MonitorPorts[0] | Dev->MonitorPorts[1]) & (INTEL_PORT_PANEL | INTEL_PORT_TV));
+}
+
+static __inline bool IntelHasDvi(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->SdvoPort != 0 && Dev->Tv != INTEL_TV_SDVO;
+}
+
+static __inline bool IntelHasTvEncoder(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->ChipInfo->HasTvEncoder != FALSE;
 }
 
 static __inline bool IntelIsPanelOn(_In_ const INTEL_HW_DEVICE* Dev)

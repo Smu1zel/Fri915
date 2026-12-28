@@ -10,7 +10,8 @@ Abstract:
 
     Output selection, bit-banged I2C, and the SDVO encoder protocol. Desktop
     Gen 3 chipsets have no native DVI port. DVI comes from an external encoder
-    on the SDVO link, which is configured over its own I2C bus.
+    on the SDVO link, which is configured over its own I2C bus. Some of these cards
+    have composite video, S-Video or component video instead.
 
 Environment:
 
@@ -23,6 +24,7 @@ Environment:
 #include "gen3_regs.hxx"
 #include "gen3_panel.hxx"
 #include "gen3_power.hxx"
+#include "gen3_tv.hxx"
 
 #pragma code_seg("PAGE")
 
@@ -46,13 +48,23 @@ Environment:
 #define SDVO_SET_TARGET_OUTPUT      0x11
 #define SDVO_SET_INPUT_TIMINGS      0x14    // Second half is the next opcode
 #define SDVO_SET_OUTPUT_TIMINGS     0x16    // Second half is the next opcode
+#define SDVO_CREATE_INPUT_TIMINGS   0x1A    // For the output timing, by the encoder
+#define SDVO_GET_NEW_INPUT_TIMINGS  0x1B    // Second half is the next opcode
 #define SDVO_SET_CLOCK_RATE_MULT    0x21
+#define SDVO_GET_TV_FORMATS         0x27
+#define SDVO_SET_TV_FORMAT          0x29
 #define SDVO_SET_CONTROL_BUS_SWITCH 0x7A
 #define SDVO_SET_ENCODE             0x9F
 
 #define SDVO_OUTPUT_TMDS0           0x0001
 #define SDVO_OUTPUT_TMDS1           0x0100
 #define SDVO_OUTPUT_RGB_MASK        0x0202
+#define SDVO_OUTPUT_COMPOSITE_MASK  0x0404
+#define SDVO_OUTPUT_SVIDEO_MASK     0x0808
+#define SDVO_OUTPUT_COMPONENT_MASK  0x1010
+#define SDVO_OUTPUT_TV_MASK         (SDVO_OUTPUT_COMPOSITE_MASK | SDVO_OUTPUT_SVIDEO_MASK | SDVO_OUTPUT_COMPONENT_MASK)
+
+#define SDVO_INPUT_NEEDS_STALL      0x80    // In byte 5 of the second half of a timing
 
 //
 // I2C. Both lines are open drain: a line is either driven low or released and
@@ -171,12 +183,21 @@ static BOOLEAN SdvoSend(_In_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Opcode, _In_reads_
     return SdvoWriteReg(Dev, SDVO_OPCODE, Opcode);
 }
 
+static VOID SdvoDelay(_In_ ULONG Milliseconds)
+{
+    LARGE_INTEGER Interval;
+    Interval.QuadPart = -10000LL * Milliseconds;
+    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+}
+
 static BOOLEAN SdvoCommand(_In_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Opcode,
                            _In_reads_(ArgCount) const UCHAR* Args, _In_ ULONG ArgCount,
                            _Out_writes_(ReplyCount) UCHAR* Reply, _In_ ULONG ReplyCount)
 {
     UCHAR Status = 0;
     if (!SdvoSend(Dev, Opcode, Args, ArgCount)) return FALSE;
+    // The load of a TV takes longer to measure.
+    if (Opcode == SDVO_GET_ATTACHED_DISPLAYS && Dev->SdvoTvOutputs) SdvoDelay(30);
     for (ULONG i = 0; i < 20; ++i)
     {
         if (!SdvoReadReg(Dev, SDVO_STATUS, &Status)) return FALSE;
@@ -215,18 +236,18 @@ static VOID SdvoWritePort(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ ULONG
     }
 }
 
-static VOID SdvoDelay(_In_ ULONG Milliseconds)
-{
-    LARGE_INTEGER Interval;
-    Interval.QuadPart = -10000LL * Milliseconds;
-    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
-}
-
 static ULONG CountBits(_In_ ULONG Value)
 {
     ULONG n = 0;
     for (; Value; Value &= Value - 1) ++n;
     return n;
+}
+
+static VOID ForgetSdvo(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    Dev->SdvoPort = Dev->SdvoDdcBus = 0;
+    Dev->SdvoTvOutputs = 0;
+    Dev->Tv = INTEL_TV_NOWHERE;
 }
 
 static BOOLEAN SdvoProbe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ UCHAR Slave, _Out_ BOOLEAN* Attached)
@@ -245,18 +266,31 @@ static BOOLEAN SdvoProbe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ UCH
     IGFX_LOG_INFO("SDVO%c encoder %02X:%02X rev %02X outputs %04X",
                   Port == INTEL_REG_SDVOB ? 'B' : 'C', Caps[0], Caps[1], Caps[2], Outputs);
 
-    USHORT Output;
+    USHORT Output = 0;
     if (Outputs & SDVO_OUTPUT_TMDS0) Output = SDVO_OUTPUT_TMDS0;
     else if (Outputs & SDVO_OUTPUT_TMDS1) Output = SDVO_OUTPUT_TMDS1;
-    else return FALSE;
+    // No Pineview board has an encoder for a TV, and its PLL would need other divisors.
+    Dev->SdvoTvOutputs = Dev->ChipInfo->IsPineview ? 0 : Outputs & SDVO_OUTPUT_TV_MASK;
+    if (!Output && !Dev->SdvoTvOutputs) return FALSE;
 
     UCHAR Reply[2] = { 0, 0 };
-    if (SdvoCommand(Dev, SDVO_GET_ATTACHED_DISPLAYS, NULL, 0, Reply, sizeof(Reply)))
-    {
-        *Attached = ((Reply[0] | (Reply[1] << 8)) & Output) != 0;
-    }
-
+    USHORT Displays = 0;
+    if (SdvoCommand(Dev, SDVO_GET_ATTACHED_DISPLAYS, NULL, 0, Reply, sizeof(Reply))) Displays = (USHORT)(Reply[0] | Reply[1] << 8);
     Dev->SdvoPort = Port;
+
+    // One of both, DVI if there is nothing yet
+    if (!Output || (!(Displays & Output) && (Displays & Dev->SdvoTvOutputs)))
+    {
+        *Attached = (Displays & Dev->SdvoTvOutputs) != 0;
+        Dev->SdvoOutput = Dev->SdvoTvOutputs & (0 - Dev->SdvoTvOutputs); // Any, until a cable is found
+        Dev->SdvoDdcBus = 0;
+        Dev->Tv = INTEL_TV_SDVO;
+        IGFX_LOG_INFO("SDVO TV outputs %04X attached=%u", Dev->SdvoTvOutputs, *Attached);
+        return TRUE;
+    }
+    *Attached = (Displays & Output) != 0;
+    Dev->Tv = INTEL_TV_NOWHERE;
+    Dev->SdvoTvOutputs = 0;
     Dev->SdvoOutput = Output;
     // Encoder DDC buses are numbered from 1: RGB outputs first, then TMDS.
     ULONG Earlier = Outputs & (SDVO_OUTPUT_RGB_MASK | SDVO_OUTPUT_TMDS0);
@@ -365,7 +399,7 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
     UCHAR Analog[128], Link[128];
     BOOLEAN OnAnalog = ReadEdidOver(Dev, INTEL_REG_GPIOA, Analog);
     BOOLEAN OnLink = FALSE, Attached = FALSE;
-    if (Dev->SdvoPort)
+    if (IntelHasDvi(Dev))
     {
         Attached = SdvoAttached(Dev);
         // A failed read costs a DVI monitor its picture, so give one that is sensed more time.
@@ -388,7 +422,7 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
     if (OnAnalog)
     {
         // A digital EDID on the analog pins is a DVI monitor, or a converter behind VGA.
-        const BOOLEAN IsDvi = EdidIsDigital(Analog) && Dev->SdvoPort && !Dvi->HasEdid && (Attached || !Sensed);
+        const BOOLEAN IsDvi = EdidIsDigital(Analog) && IntelHasDvi(Dev) && !Dvi->HasEdid && (Attached || !Sensed);
         INTEL_MONITOR* Owner = IsDvi ? Dvi : Vga;
         Owner->HasEdid = TRUE;
         RtlCopyMemory(Owner->Edid, Analog, 128);
@@ -396,10 +430,10 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
     Dvi->Connected = Dvi->HasEdid;
     Vga->Connected = Vga->HasEdid || Sensed;
     LogEdid("VGA", Vga);
-    if (Dev->SdvoPort) LogEdid("DVI", Dvi);
+    if (IntelHasDvi(Dev)) LogEdid("DVI", Dvi);
 }
 
-// Is there a panel, and which encoder drives DVI? The port registers may hold what this driver
+// Is there a panel, and which encoder drives DVI or a TV? The port registers may hold what this driver
 // wrote before a restart, so they say nothing.
 VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
 {
@@ -422,13 +456,19 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
     if (Dev->ChipInfo->HasPanelPort && Gen3PanelLit(Dev)) return;
     const BOOLEAN DacOn = (IntelRead32(Dev, INTEL_REG_ADPA) & GEN3_ADPA_DAC_ENABLE) != 0;
 
-    // Of two encoders the one with a monitor
+    // Of two encoders the one with a monitor, or else the one with a TV
     ULONG First = RTL_NUMBER_OF(Candidates);
-    BOOLEAN Attached;
+    BOOLEAN Attached, TvFound = FALSE;
     for (ULONG i = 0; i < RTL_NUMBER_OF(Candidates); ++i)
     {
         if (!SdvoProbe(Dev, Candidates[i].Port, Candidates[i].Slave, &Attached)) continue;
         if (First == RTL_NUMBER_OF(Candidates)) First = i;
+        if (Dev->Tv == INTEL_TV_SDVO)
+        {
+            if (Attached && !TvFound) First = i;
+            TvFound = TvFound || Attached;
+            continue;
+        }
         for (ULONG Try = 0; Try < (Attached ? 3u : 1u); ++Try)
         {
             UCHAR Edid[128];
@@ -447,21 +487,20 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
         if ((NT_SUCCESS(Gen3ReadPanelEdid(Dev, Edid)) && Gen3PanelFromEdid(Dev, Edid)) ||
             (Gen3PanelWakeEdid(Dev, Edid) && Gen3PanelFromEdid(Dev, Edid)))
         {
-            Dev->SdvoPort = Dev->SdvoDdcBus = 0;
+            ForgetSdvo(Dev);
             return;
         }
     }
     if (First < RTL_NUMBER_OF(Candidates) && SdvoProbe(Dev, Candidates[First].Port, Candidates[First].Slave, &Attached))
-        IGFX_LOG_INFO("DVI on SDVO%c, no monitor there yet", Candidates[First].Port == INTEL_REG_SDVOB ? 'B' : 'C');
-    else
-        Dev->SdvoPort = Dev->SdvoDdcBus = 0; // Only VGA
+        IGFX_LOG_INFO("%s on SDVO%c", Dev->Tv == INTEL_TV_SDVO ? "TV" : "No monitor yet, DVI", Candidates[First].Port == INTEL_REG_SDVOB ? 'B' : 'C');
+    else ForgetSdvo(Dev); // Only VGA
 }
 
 BOOLEAN Gen3WatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    if (!Dev->ChipInfo->HasDpllMultiplier || Dev->Panel || !Dev->Powered) return FALSE;
+    if (!Dev->ChipInfo->HasDpllMultiplier || Dev->Panel || Dev->Tv != INTEL_TV_NOWHERE || !Dev->Powered) return FALSE;
     ULONG Enable = GEN3_HOTPLUG_VGA | GEN3_HOTPLUG_VGA_SETTINGS;
     if (Dev->SdvoDdcBus)
     {
@@ -481,13 +520,16 @@ BOOLEAN Gen3WatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
     return TRUE;
 }
 
-// Only whether something answers on the pins, which takes a millisecond
+// Only whether something answers on the pins, which takes a millisecond. A TV takes a few frames.
 ULONG Gen3SeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
     static const ULONG Pins[] = { INTEL_REG_GPIOA, INTEL_REG_GPIOE };
     ULONG Seen = 0;
+    const ULONG Cable = Gen3TvLook(Dev);
+    if (Cable != INTEL_TV_NONE) Seen |= 2u << Cable;
+    if (Dev->Panel) return Seen;
     for (ULONG i = 0; i < RTL_NUMBER_OF(Pins); ++i)
     {
         if (i == 1 && Dev->SdvoDdcBus == 0) break;
@@ -523,7 +565,8 @@ VOID Gen3SdvoDisable(_Inout_ INTEL_HW_DEVICE* Dev)
     }
 }
 
-NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ const INTEL_DISPLAY_TIMING* Timing, _In_ ULONG Multiplier)
+// Both halves of a timing, with the same layout as in an EDID
+static VOID SdvoPack(_In_ const INTEL_DISPLAY_TIMING* Timing, _Out_writes_(16) UCHAR* Raw)
 {
     PAGED_CODE();
 
@@ -534,18 +577,14 @@ NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ 
     const ULONG VOff = Timing->VSyncStart - Timing->VActive;
     const ULONG HSync = Timing->HSyncEnd - Timing->HSyncStart;
     const ULONG VSync = Timing->VSyncEnd - Timing->VSyncStart;
-
-    // Same layout as an EDID detailed timing, split across two commands.
-    const UCHAR Part1[8] =
+    const UCHAR Packed[16] =
     {
         (UCHAR)Clock, (UCHAR)(Clock >> 8),
         (UCHAR)Timing->HActive, (UCHAR)HBlank,
         (UCHAR)(((Timing->HActive >> 8) << 4) | ((HBlank >> 8) & 0xF)),
         (UCHAR)Timing->VActive, (UCHAR)VBlank,
         (UCHAR)(((Timing->VActive >> 8) << 4) | ((VBlank >> 8) & 0xF)),
-    };
-    const UCHAR Part2[8] =
-    {
+
         (UCHAR)HOff, (UCHAR)HSync,
         (UCHAR)(((VOff & 0xF) << 4) | (VSync & 0xF)),
         (UCHAR)(((HOff & 0x300) >> 2) | ((HSync & 0x300) >> 4) | ((VOff & 0x30) >> 2) | ((VSync & 0x30) >> 4)),
@@ -554,6 +593,141 @@ NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ 
         (UCHAR)(VOff & 0xC0),
         0,
     };
+    RtlCopyMemory(Raw, Packed, sizeof(Packed));
+}
+
+static VOID SdvoUnpack(_In_reads_(16) const UCHAR* r, _Out_ INTEL_DISPLAY_TIMING* Timing)
+{
+    PAGED_CODE();
+
+    RtlZeroMemory(Timing, sizeof(*Timing));
+    Timing->PixelClockKHz = (r[0] | r[1] << 8) * 10u;
+    Timing->HActive = r[2] | (r[4] & 0xF0u) << 4;
+    Timing->HTotal = Timing->HActive + (r[3] | (r[4] & 0x0Fu) << 8);
+    Timing->VActive = r[5] | (r[7] & 0xF0u) << 4;
+    Timing->VTotal = Timing->VActive + (r[6] | (r[7] & 0x0Fu) << 8);
+    Timing->HSyncStart = Timing->HActive + (r[8] | (r[11] & 0xC0u) << 2);
+    Timing->HSyncEnd = Timing->HSyncStart + (r[9] | (r[11] & 0x30u) << 4);
+    Timing->VSyncStart = Timing->VActive + (r[10] >> 4 | (r[11] & 0x0Cu) << 2 | (r[14] & 0xC0u));
+    Timing->VSyncEnd = Timing->VSyncStart + ((r[10] & 0x0Fu) | (r[11] & 0x03u) << 4);
+    Timing->HSyncPositive = (r[12] & 2) != 0;
+    Timing->VSyncPositive = (r[12] & 4) != 0;
+}
+
+static BOOLEAN SdvoTiming(_In_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Opcode, _In_reads_(16) const UCHAR* Raw)
+{
+    PAGED_CODE();
+    return SdvoCommand(Dev, Opcode, Raw, 8, NULL, 0) && SdvoCommand(Dev, (UCHAR)(Opcode + 1), Raw + 8, 8, NULL, 0);
+}
+
+// The number of the signal in the encoder's list, for Dev->TvCable. Component video has more than
+// one name for each, and older encoders know only the ones of the color system.
+static ULONG SdvoTvFormat(_In_ INTEL_HW_DEVICE* Dev, _Out_ BOOLEAN* Known)
+{
+    PAGED_CODE();
+
+    static const UCHAR Colors[] = { 0, 1, 3, 3 };
+    static const UCHAR Component[] = { 40, 41, 39, 42, 37, 38, 25, 23 }; // Like g_Gen3TvStandards
+    const ULONG Color = Colors[min(Dev->TvFormat, RTL_NUMBER_OF(Colors) - 1)];
+    UCHAR Formats[6] = {};
+    SdvoSet16(Dev, SDVO_SET_TARGET_OUTPUT, Dev->SdvoOutput);
+    const BOOLEAN Answer = SdvoCommand(Dev, SDVO_GET_TV_FORMATS, NULL, 0, Formats, sizeof(Formats));
+    ULONG Wanted = Dev->TvCable == INTEL_TV_COMPONENT ? Component[Gen3TvStandard(Dev)] : Color;
+    if (Dev->TvFormat == INTEL_TV_SECAM && Dev->TvCable != INTEL_TV_COMPONENT)
+    {
+        // B, D, G, K, K1 and L differ only on the air.
+        for (ULONG Secam = 12; Secam <= 17 && Wanted == Color; ++Secam)
+            if (Formats[Secam / 8] >> (Secam % 8) & 1) Wanted = Secam;
+        if (Wanted == Color) IGFX_LOG_WARN("The TV encoder does not know SECAM, so this is PAL");
+    }
+    *Known = Answer && (Formats[Wanted / 8] >> (Wanted % 8) & 1);
+    return *Known ? Wanted : Color;
+}
+
+static BOOLEAN SdvoSetTvFormat(_In_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    BOOLEAN Known;
+    const ULONG Format = SdvoTvFormat(Dev, &Known);
+    UCHAR Bits[6] = {};
+    Bits[Format / 8] = (UCHAR)(1u << (Format % 8));
+    IGFX_LOG_INFO("SDVO TV format %lu%s", Format, Known ? "" : ", not in the list of the encoder");
+    return SdvoCommand(Dev, SDVO_SET_TV_FORMAT, Bits, sizeof(Bits), NULL, 0);
+}
+
+ULONG Gen3SdvoTvCable(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    static const struct { USHORT Outputs; ULONG Cable; } Kinds[] =
+    {
+        { SDVO_OUTPUT_COMPONENT_MASK, INTEL_TV_COMPONENT },
+        { SDVO_OUTPUT_SVIDEO_MASK,    INTEL_TV_SVIDEO },
+        { SDVO_OUTPUT_COMPOSITE_MASK, INTEL_TV_COMPOSITE },
+    };
+    UCHAR Reply[2] = { 0, 0 };
+    if (!SdvoCommand(Dev, SDVO_GET_ATTACHED_DISPLAYS, NULL, 0, Reply, sizeof(Reply))) return Dev->TvSeen;
+    const USHORT Found = (USHORT)(Reply[0] | Reply[1] << 8) & Dev->SdvoTvOutputs;
+    if (Dev->PortsOn & INTEL_PORT_TV) return Found & Dev->SdvoOutput ? Dev->TvLit : INTEL_TV_NONE;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(Kinds); ++i)
+    {
+        const USHORT Output = Found & Kinds[i].Outputs;
+        if (!Output) continue;
+        Dev->SdvoOutput = Output & (0 - Output);
+        Dev->TvCable = Kinds[i].Cable;
+        BOOLEAN Known = TRUE;
+        if (Dev->TvCable == INTEL_TV_COMPONENT && Dev->TvComponent) SdvoTvFormat(Dev, &Known);
+        if (!Known)
+        {
+            IGFX_LOG_WARN("The TV encoder does not know component format %lu", Dev->TvComponent);
+            Dev->TvComponent = 0;
+        }
+        return Dev->TvCable;
+    }
+    return INTEL_TV_NONE;
+}
+
+BOOLEAN Gen3SdvoTvTiming(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing, _Out_ INTEL_DISPLAY_TIMING* Link)
+{
+    PAGED_CODE();
+
+    UCHAR Raw[16];
+    const ULONG Clock = Timing->PixelClockKHz / 10;
+    const UCHAR Wanted[7] = { (UCHAR)Clock, (UCHAR)(Clock >> 8), (UCHAR)Timing->HActive, (UCHAR)(Timing->HActive >> 8),
+                              (UCHAR)Timing->VActive, (UCHAR)(Timing->VActive >> 8), 0 };
+    const UCHAR Input = 0;
+    SdvoPack(Timing, Raw);
+    SdvoSetTvFormat(Dev);
+    SdvoSet16(Dev, SDVO_SET_TARGET_OUTPUT, Dev->SdvoOutput);
+    SdvoTiming(Dev, SDVO_SET_OUTPUT_TIMINGS, Raw);
+    const BOOLEAN Ok = SdvoCommand(Dev, SDVO_SET_TARGET_INPUT, &Input, 1, NULL, 0) &&
+                       SdvoCommand(Dev, SDVO_CREATE_INPUT_TIMINGS, Wanted, sizeof(Wanted), NULL, 0) &&
+                       SdvoCommand(Dev, SDVO_GET_NEW_INPUT_TIMINGS, NULL, 0, Dev->SdvoInput, 8) &&
+                       SdvoCommand(Dev, SDVO_GET_NEW_INPUT_TIMINGS + 1, NULL, 0, Dev->SdvoInput + 8, 8);
+    if (Ok) SdvoUnpack(Dev->SdvoInput, Link);
+    else RtlZeroMemory(Link, sizeof(*Link));
+    const INTEL_DISPLAY_TIMING& t = *Link;
+    IGFX_LOG_INFO("TV encoder wants %lux%lu of %lux%lu at %lu kHz, flags %02X", t.HActive, t.VActive, t.HTotal, t.VTotal,
+                  t.PixelClockKHz, Dev->SdvoInput[13]);
+    return Ok && t.HActive == Timing->HActive && t.VActive == Timing->VActive && t.PixelClockKHz >= 20000 && t.PixelClockKHz <= 200000 &&
+           t.HSyncStart < t.HSyncEnd && t.HSyncEnd <= t.HTotal && t.VSyncStart < t.VSyncEnd && t.VSyncEnd <= t.VTotal;
+}
+
+VOID Gen3SdvoTvOff(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    SdvoSet16(Dev, SDVO_SET_ACTIVE_OUTPUTS, 0);
+}
+
+NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ const INTEL_DISPLAY_TIMING* Timing, _In_ ULONG Multiplier)
+{
+    PAGED_CODE();
+
+    const BOOLEAN Tv = Dev->Tv == INTEL_TV_SDVO;
+    UCHAR Output[16];
+    SdvoPack(Timing, Output);
+    const UCHAR* InputTiming = Tv ? Dev->SdvoInput : Output;
     const UCHAR Map[4] = { (UCHAR)Dev->SdvoOutput, (UCHAR)(Dev->SdvoOutput >> 8), 0, 0 };
     const UCHAR Input = 0;
     const UCHAR Dvi = 0;
@@ -564,21 +738,22 @@ NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ 
     // commands, which is fine. The input side is what they must accept.
     SdvoCommand(Dev, SDVO_SET_IN_OUT_MAP, Map, sizeof(Map), NULL, 0);
     SdvoSet16(Dev, SDVO_SET_TARGET_OUTPUT, Dev->SdvoOutput);
-    if (SdvoCommand(Dev, SDVO_SET_OUTPUT_TIMINGS, Part1, sizeof(Part1), NULL, 0))
-    {
-        SdvoCommand(Dev, SDVO_SET_OUTPUT_TIMINGS + 1, Part2, sizeof(Part2), NULL, 0);
-    }
+    SdvoTiming(Dev, SDVO_SET_OUTPUT_TIMINGS, Output);
     const BOOLEAN Target = SdvoCommand(Dev, SDVO_SET_TARGET_INPUT, &Input, 1, NULL, 0);
     SdvoCommand(Dev, SDVO_SET_ENCODE, &Dvi, 1, NULL, 0);
-    const BOOLEAN Ok = Target &&
-                       SdvoCommand(Dev, SDVO_SET_INPUT_TIMINGS, Part1, sizeof(Part1), NULL, 0) &&
-                       SdvoCommand(Dev, SDVO_SET_INPUT_TIMINGS + 1, Part2, sizeof(Part2), NULL, 0) &&
+    const BOOLEAN Ok = (!Tv || SdvoSetTvFormat(Dev)) && Target &&
+                       SdvoTiming(Dev, SDVO_SET_INPUT_TIMINGS, InputTiming) &&
                        SdvoCommand(Dev, SDVO_SET_CLOCK_RATE_MULT, &Rate, 1, NULL, 0);
     if (!Ok) IGFX_LOG_ERR("SDVO encoder rejected %lux%lu", Timing->HActive, Timing->VActive);
 
     ULONG Port = IntelRead32(Dev, Dev->SdvoPort);
     Port &= (Dev->SdvoPort == INTEL_REG_SDVOB) ? GEN3_SDVOB_PRESERVE : GEN3_SDVOC_PRESERVE;
     Port |= GEN3_SDVO_PHASE_SELECT | GEN3_SDVO_BORDER_ENABLE | (PipeB ? GEN3_SDVO_PIPE_B : 0);
+    if (Tv)
+    {
+        if (Dev->SdvoInput[13] & SDVO_INPUT_NEEDS_STALL) Port |= GEN3_SDVO_STALL;
+        Dev->TvLit = Dev->TvCable;
+    }
     if (!Dev->ChipInfo->HasDpllMultiplier) Port |= (Multiplier - 1) << GEN3_SDVO_PORT_MULTIPLY_SHIFT;
     SdvoWritePort(Dev, Dev->SdvoPort, Port);
     return Ok ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;

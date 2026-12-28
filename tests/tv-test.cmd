@@ -1,0 +1,16 @@
+@echo off
+rem MS-PL. Builds tv-test with the kernel driver's own sources and runs it. Needs VS 2019 and WDK 2004.
+setlocal
+set root=%~dp0..
+set out=%TEMP%\fri915-tv-test
+set kit=%ProgramFiles(x86)%\Windows Kits\10\Include\10.0.19041.0
+if not exist "%out%" md "%out%"
+call "%ProgramFiles(x86)%\Microsoft Visual Studio\2019\Community\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul
+set INCLUDE=%INCLUDE%;%kit%\km;%kit%\shared
+set hw=%root%\kmd\hw
+cl /nologo /MP4 /W3 /wd4005 /Od /EHsc /DAMD64 /D_AMD64_ /D_WIN64 /DNDEBUG /DWINVER=0x0601 /D_WIN32_WINNT=0x0601 ^
+ /DNTDDI_VERSION=0x06010000 /DDXGKDDI_INTERFACE_VERSION=DXGKDDI_INTERFACE_VERSION_WIN7 /FI"%root%\tests\sim.hxx" ^
+ /I"%root%\tests" /I"%root%\kmd\core" /I"%hw%" /I"%root%\common" /Fo"%out%\\" /Fe"%out%\tv-test.exe" ^
+ "%root%\tests\tv-test.cpp" "%root%\tests\sim.cpp" /Tp"%hw%\gen3_cursor.cxx" /Tp"%hw%\gen3_hw.cxx" /Tp"%hw%\gen3_overlay.cxx" ^
+ /Tp"%hw%\gen3_panel.cxx" /Tp"%hw%\gen3_power.cxx" /Tp"%hw%\gen3_sdvo.cxx" /Tp"%hw%\gen3_tv.cxx" /Tp"%hw%\intel_hw.cxx" || exit /b 1
+"%out%\tv-test.exe" %*

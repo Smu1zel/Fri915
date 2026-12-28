@@ -86,6 +86,14 @@ inline BOOLEAN Gen3FindPll(const GEN3_PLL_LIMITS& l, ULONG TargetKHz, GEN3_PLL* 
     return BestError != 0xFFFFFFFFu;
 }
 
+// A TV encoder on the SDVO link sends its own clock, and the PLL has to repeat it as it is.
+inline GEN3_PLL Gen3TvInputPll(ULONG ClockKHz)
+{
+    const ULONG Fast = ClockKHz >= 140500; // To stay in the range of the VCO
+    const GEN3_PLL p = { Fast ? 6u : 3u, Fast ? 12u : 16u, 8, Fast ? 1u : 2u, 10, ClockKHz * (Fast ? 10 : 20), ClockKHz };
+    return p;
+}
+
 inline ULONG Gen3PllDivisors(BOOLEAN Pineview, const GEN3_PLL& p)
 {
     return (Pineview ? 1u << p.N : p.N) << 16 | p.M1 << 8 | p.M2;

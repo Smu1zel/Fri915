@@ -15,7 +15,7 @@ Abstract:
     have no EDID and nothing else tells whether they are there. With two it learns
     about each of them, but the last one stays. A different EDID is a new monitor:
     it is reported as unplugged and plugged in again, so that Windows asks for the
-    EDID and the modes once more.
+    EDID and the modes once more. For a TV, which has none, the cable takes its place.
 
 Environment:
 
@@ -53,7 +53,7 @@ VOID BASIC_DISPLAY_DRIVER::StartMonitorThread(VOID)
 {
     PAGED_CODE();
 
-    if (m_HwDevice.Panel || m_MonitorThread != NULL) return;
+    if ((m_HwDevice.Panel && ChildCount() == 1) || m_MonitorThread != NULL) return;
     m_MonitorStop = FALSE;
     KeSetEvent(&m_MonitorEvent, IO_NO_INCREMENT, FALSE); // It turns the interrupt on first
     HANDLE Thread;
@@ -162,6 +162,7 @@ BOOLEAN BASIC_DISPLAY_DRIVER::FindMonitors(_In_ BOOLEAN Sure, _Out_ ULONG* Gone,
     {
         IGFX_MONITOR* m = &m_Monitors[i];
         const ULONG Bit = 1u << i;
+        if (m_HwDevice.MonitorPorts[i] == INTEL_PORT_PANEL && m->Connected) continue; // Nobody takes it away
         if (!Now[i].Connected && ChildCount() > 1)
         {
             if (!m->Connected) continue;
@@ -171,9 +172,10 @@ BOOLEAN BASIC_DISPLAY_DRIVER::FindMonitors(_In_ BOOLEAN Sure, _Out_ ULONG* Gone,
             continue;
         }
         const BOOLEAN Good = Now[i].HasEdid && IsEdidHeaderValid(Now[i].Edid) && IsEdidChecksumValid(Now[i].Edid);
-        if (!Good) All = FALSE;
+        if (!Good && !Now[i].Cable) All = FALSE;
+        if (m->Connected && Now[i].Cable && Now[i].Cable == m->Cable) continue;
         // A monitor whose EDID cannot be read now is most likely the one that was there before.
-        if (m->Connected && (!Good || (m->HasEdid && RtlCompareMemory(Now[i].Edid, m->Edid, sizeof(m->Edid)) == sizeof(m->Edid)))) continue;
+        if (m->Connected && !Now[i].Cable && (!Good || (m->HasEdid && RtlCompareMemory(Now[i].Edid, m->Edid, sizeof(m->Edid)) == sizeof(m->Edid)))) continue;
         TakeMonitor(i, &Now[i]);
         if (m->Connected) *Gone |= Bit;
         *Came |= Bit;

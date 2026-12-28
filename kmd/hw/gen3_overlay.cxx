@@ -125,7 +125,7 @@ static VOID ShowOverlay(_Inout_ INTEL_HW_DEVICE* Dev)
     const BOOLEAN Possible = Dev->OverlayWanted && P->OverlayAllowed && (Pipe & GEN3_PIPECONF_ENABLE) &&
                              !(Pipe & GEN3_PIPECONF_DOUBLE_WIDE);
     GEN3_OVERLAY_SCREEN Screen = { P->ScreenWidth, P->ScreenHeight, 0, P->PipeB, P->ScanBits == 16 && !P->Scaled };
-    if (Possible && Dev->Panel && P->HActive > 1024 && (IntelRead32(Dev, INTEL_REG_PFIT_CONTROL) & (1u << 31)))
+    if (Possible && (P->Ports & INTEL_PORT_PANEL) && P->HActive > 1024 && (IntelRead32(Dev, INTEL_REG_PFIT_CONTROL) & (1u << 31)))
         Screen.Ratio = IntelRead32(Dev, INTEL_REG_PFIT_RATIOS) >> 20;
     const INTEL_OVERLAY& o = Dev->Overlay;
     RECT Dst = o.Dst;

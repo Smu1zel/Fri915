@@ -24,6 +24,7 @@ Environment:
 #include "gen3_hw.hxx"
 #include "gen3_regs.hxx"
 #include "gen3_sdvo.hxx"
+#include "gen3_tv.hxx"
 #include "gen3_panel.hxx"
 #include "gen3_cursor.hxx"
 #include "gen3_overlay_hw.hxx"
@@ -169,7 +170,7 @@ static VOID DisplayOff(_Inout_ INTEL_HW_DEVICE* Dev)
             Gen3ReleaseRing(Dev);
             PowerSleepMs(20);
         }
-        if (Dev->Panel) Gen3PanelDark(Dev);
+        if (Dev->Panel && P->PipeB) Gen3PanelDark(Dev);
         IntelWrite32(Dev, Dpll, IntelRead32(Dev, Dpll) & ~GEN3_DPLL_VCO_ENABLE);
         IntelPostingRead32(Dev, Dpll);
     }
@@ -373,14 +374,20 @@ VOID Gen3SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN 
     PAGED_CODE();
 
     if (!Dev->Powered) return;
-    for (ULONG Port = INTEL_PORT_VGA; Port <= INTEL_PORT_PANEL; Port <<= 1)
+    for (ULONG Port = INTEL_PORT_VGA; Port <= INTEL_PORT_TV; Port <<= 1)
     {
         if (!(Ports & Port) || !(Dev->PortsOn & Port) == !On) continue;
         // Without a running pipe there is nothing to send. Setting a mode turns the output on.
         if (On && !PortPipe(Dev, Port)) continue;
-        if (Port == INTEL_PORT_DVI)
+        if (Port == INTEL_PORT_TV && Dev->Tv == INTEL_TV_CHIP)
+        {
+            if (On) Gen3TvEnable(Dev);
+            else Gen3TvDisable(Dev);
+        }
+        else if (Port == INTEL_PORT_DVI || Port == INTEL_PORT_TV)
         {
             if (On) Gen3SdvoEnable(Dev);
+            else if (Port == INTEL_PORT_TV) Gen3SdvoTvOff(Dev);
             else Gen3SdvoDisable(Dev);
         }
         else if (Port == INTEL_PORT_PANEL) Gen3PanelPower(Dev, On);
@@ -393,6 +400,6 @@ VOID Gen3SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN 
             IntelPostingRead32(Dev, INTEL_REG_ADPA);
         }
         Dev->PortsOn = On ? Dev->PortsOn | Port : Dev->PortsOn & ~Port;
-        IGFX_LOG_INFO("%s monitor %s", Port == INTEL_PORT_DVI ? "DVI" : Port == INTEL_PORT_VGA ? "VGA" : "Panel", On ? "on" : "off");
+        IGFX_LOG_INFO("%s monitor %s", Port == INTEL_PORT_DVI ? "DVI" : Port == INTEL_PORT_VGA ? "VGA" : Port == INTEL_PORT_TV ? "TV" : "Panel", On ? "on" : "off");
     }
 }

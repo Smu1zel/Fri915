@@ -1,0 +1,50 @@
+// Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
+// What the simulated PC of sim.cpp has, and what the driver did with it.
+#pragma once
+#include "gen3_hw.hxx"
+#include <string>
+#include <vector>
+
+struct SIM_SDVO // An encoder behind SDVOB (0x70) or SDVOC (0x72)
+{
+    bool   There;
+    USHORT Outputs, Attached;
+    ULONG  Formats;         // The first 32 that it knows
+    UCHAR  Formats2;        // 32 to 39
+    UCHAR  Formats3;        // 40 to 47
+    bool   Stall, OddSize;  // In the timing it wants
+    const UCHAR* Edid;      // Of the DVI monitor behind it
+    // What the driver set
+    UCHAR  Regs[256];
+    USHORT TargetOutput, ActiveOutputs, Map;
+    UCHAR  Format[6];
+    UCHAR  Input[16], Output[16], Preferred[16], Rate;
+    bool   HasInput, HasOutput, Forward;
+    LONGLONG Asked;         // Time of the last look at the outputs
+    std::vector<UCHAR> Commands;
+};
+
+struct SIM
+{
+    USHORT   Device;
+    SIM_SDVO Sdvo[2];
+    const UCHAR* Vga;       // EDID of the monitor there
+    bool     VgaLoad;       // One without an EDID
+    const UCHAR* PanelEdid;
+    bool     HasTv, TvFused; // The encoder in the chip
+    ULONG    TvPins;        // With a load: bit 0 is A, bit 1 is B, bit 2 is C
+    ULONG    TvBounce;      // Loads that the next measurement sees instead, 8 if none
+    UCHAR*   Rom;
+    LONGLONG Time;          // Microseconds
+    std::string Trace;      // Writes to the registers from now on
+    bool     Tracing, Verbose;
+    ULONG    Regs[0x80000 / 4];
+    std::vector<std::string> Faults; // Things that no driver should do
+    ULONG    PllAtPipe, TvAtPipe;    // When a pipe was turned on
+};
+extern SIM Sim;
+
+void SimReset(USHORT Device);
+NTSTATUS SimStart(INTEL_HW_DEVICE* Dev); // Sets up the driver
+inline ULONG Reg(ULONG Offset) { return Sim.Regs[Offset / 4]; }
+void SimMakeEdid(UCHAR* Edid, bool Digital);

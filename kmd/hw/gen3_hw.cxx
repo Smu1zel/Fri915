@@ -23,6 +23,7 @@ Environment:
 #include "gen3_regs.hxx"
 #include "gen3_blt.hxx"
 #include "gen3_sdvo.hxx"
+#include "gen3_tv.hxx"
 #include "gen3_panel.hxx"
 #include "gen3_timing.hxx"
 #include "gen3_cursor.hxx"
@@ -382,23 +383,28 @@ static VOID Gen3InitCoreClock(_Inout_ INTEL_HW_DEVICE* Dev)
     IGFX_LOG_INFO("Display core clock %lu MHz", Dev->CoreClockKHz / 1000);
 }
 
-// Two pictures at once need two ports. A panel needs pipe B, and other outputs are not used with it.
+// Two pictures at once need two ports. A panel needs pipe B, and only a TV is used with it. A socket
+// for a TV is not used where there is DVI and VGA.
 static VOID Gen3InitPipes(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    Dev->PipeCount = !Dev->Panel && Dev->SdvoPort ? 2 : 1;
-    Dev->MonitorPorts[0] = Dev->Panel ? INTEL_PORT_PANEL : Dev->SdvoPort ? INTEL_PORT_DVI : INTEL_PORT_VGA;
-    Dev->MonitorPorts[1] = Dev->PipeCount > 1 ? INTEL_PORT_VGA : 0;
+    const BOOLEAN Dvi = IntelHasDvi(Dev);
+    if (!Dvi && Dev->Tv == INTEL_TV_NOWHERE && Gen3TvFind(Dev)) Dev->Tv = INTEL_TV_CHIP;
+    const ULONG Tv = Dev->Tv != INTEL_TV_NOWHERE ? INTEL_PORT_TV : 0;
+    Dev->TvCable = INTEL_TV_SVIDEO; // Until one is found
+    Dev->MonitorPorts[0] = Dev->Panel ? INTEL_PORT_PANEL : Dvi ? INTEL_PORT_DVI : Tv ? Tv : INTEL_PORT_VGA;
+    Dev->MonitorPorts[1] = Dev->Panel ? Tv : Dvi || Tv ? INTEL_PORT_VGA : 0;
+    Dev->PipeCount = Dev->MonitorPorts[1] ? 2 : 1;
     for (ULONG i = 0; i < INTEL_MAX_PIPES; ++i)
     {
         INTEL_PIPE* P = &Dev->Pipes[i];
         P->Index = i;
-        P->PipeB = i || Dev->Panel;
+        P->PipeB = !i == !!Dev->Panel;
         P->PlaneBase = i * GEN3_PLANE_B;
         Gen3GammaLinear(P->Gamma);
     }
-    IGFX_LOG_INFO("%lu pipes, first port %lx", Dev->PipeCount, Dev->MonitorPorts[0]);
+    IGFX_LOG_INFO("%lu pipes, ports %lx and %lx", Dev->PipeCount, Dev->MonitorPorts[0], Dev->MonitorPorts[1]);
 }
 
 static NTSTATUS Gen3Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo)
@@ -649,6 +655,8 @@ static VOID Gen3DumpState(_In_ INTEL_HW_DEVICE* Dev)
     IGFX_LOG_INFO("  ADPA       = 0x%08X   SDVOB = 0x%08X   SDVOC = 0x%08X   LVDS = 0x%08X",
                   IntelRead32(Dev, INTEL_REG_ADPA), IntelRead32(Dev, INTEL_REG_SDVOB),
                   IntelRead32(Dev, INTEL_REG_SDVOC), IntelRead32(Dev, INTEL_REG_LVDS));
+    if (IntelHasTvEncoder(Dev))
+        IGFX_LOG_INFO("  TV_CTL     = 0x%08X   TV_DAC = 0x%08X", IntelRead32(Dev, INTEL_REG_TV_CTL), IntelRead32(Dev, INTEL_REG_TV_DAC));
     for (ULONG i = 0; i < Dev->PipeCount; ++i)
     {
         const INTEL_PIPE* P = &Dev->Pipes[i];
@@ -734,12 +742,15 @@ static BOOLEAN Gen3HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIP
                (((P->ScreenWidth - 1) << 16) | (P->ScreenHeight - 1));
 }
 
+#define GEN3_ALL_PORTS (INTEL_PORT_VGA | INTEL_PORT_DVI | INTEL_PORT_PANEL | INTEL_PORT_TV)
+
 // No signal at these ports
 static VOID Gen3DarkPorts(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports)
 {
     PAGED_CODE();
 
-    if (Ports & INTEL_PORT_DVI) Gen3SdvoDisable(Dev);
+    if (Ports & (Dev->Tv == INTEL_TV_SDVO ? INTEL_PORT_TV : INTEL_PORT_DVI)) Gen3SdvoDisable(Dev);
+    if ((Ports & INTEL_PORT_TV) && Dev->Tv != INTEL_TV_SDVO) Gen3TvDisable(Dev);
     if (Ports & INTEL_PORT_PANEL) Gen3PanelDark(Dev);
     if (Ports & INTEL_PORT_VGA)
     {
@@ -840,9 +851,11 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     }
     INTEL_PIPE* P = &Dev->Pipes[Pipe];
     INTEL_PIPE* Other = Dev->PipeCount > 1 ? &Dev->Pipes[1 - Pipe] : NULL;
-    if ((Ports & ~(INTEL_PORT_VGA | INTEL_PORT_DVI | INTEL_PORT_PANEL)) || !Ports ||
-        !(Ports & INTEL_PORT_PANEL) != !Dev->Panel || ((Ports & INTEL_PORT_DVI) && !Dev->SdvoPort) ||
-        ((Ports & (Ports - 1)) && !IntelCanClone(Dev)))
+    const BOOLEAN Panel = (Ports & INTEL_PORT_PANEL) != 0;
+    const BOOLEAN Tv = (Ports & INTEL_PORT_TV) != 0;
+    if ((Ports & ~GEN3_ALL_PORTS) || !Ports || (Panel && !(Dev->Panel && P->PipeB)) ||
+        (Dev->Panel && (Ports & (INTEL_PORT_VGA | INTEL_PORT_DVI))) || ((Ports & INTEL_PORT_DVI) && !IntelHasDvi(Dev)) ||
+        (Tv && Dev->Tv == INTEL_TV_NOWHERE) || ((Ports & (Ports - 1)) && !IntelCanClone(Dev)))
     {
         IGFX_LOG_ERR("Gen3SetMode: no ports %lx here", Ports);
         return STATUS_NOT_SUPPORTED;
@@ -850,7 +863,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     // Windows commits the same mode again when it shows the UAC prompt or the logon screen, for
     // example. Setting it anew would leave the monitor without a signal for a moment.
-    if (P->Ports == Ports && Gen3HasMode(Dev, P, Timing))
+    if (P->Ports == Ports && Gen3HasMode(Dev, P, Timing) && (!Tv || Dev->TvLit == Dev->TvCable))
     {
         P->Unused = FALSE;
         P->PlaneWaits = !(IntelRead32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPACNTR)) & GEN3_DISPPLANE_ENABLE);
@@ -862,8 +875,16 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     }
 
     // A panel gets its own timing in every mode, and the fitter fills it. Desktop chips have no
-    // fitter. With a fixed timing the 3D engine scales the picture, see Gen3EmitCopy.
-    const INTEL_DISPLAY_TIMING* Link = Dev->Panel ? &Dev->PanelTiming : Dev->Fixed ? &Dev->FixedTiming : Timing;
+    // fitter. With a fixed timing the 3D engine scales the picture, see Gen3EmitCopy. A TV encoder
+    // scales by itself, and one on the SDVO link has its own idea of the timing.
+    const BOOLEAN ChipTv = Tv && Dev->Tv == INTEL_TV_CHIP, SdvoTv = Tv && !ChipTv;
+    INTEL_DISPLAY_TIMING TvLink = {};
+    if (SdvoTv)
+    {
+        Gen3DarkPorts(Dev, INTEL_PORT_TV);
+        if (!Gen3SdvoTvTiming(Dev, Timing, &TvLink)) return STATUS_NOT_SUPPORTED;
+    }
+    const INTEL_DISPLAY_TIMING* Link = SdvoTv ? &TvLink : Panel ? &Dev->PanelTiming : Dev->Fixed ? &Dev->FixedTiming : Timing;
     if (Dev->Fixed && (Timing->HActive > Link->HActive || Timing->VActive > Link->VActive)) return STATUS_NOT_SUPPORTED;
     const BOOLEAN Scaled = Gen3IsScaled(Dev, Timing);
     const ULONG ScreenWidth = Scaled ? Link->HActive : Timing->HActive;
@@ -872,23 +893,27 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     const ULONG ScreenBits = Scaled ? 32 : Timing->BitsPerPixel;
     GEN3_PIPE_TIMING Wire = Gen3PipeTiming(*Link);
     GEN3_PANEL_FIT Fit = {};
-    if (Dev->Panel)
+    if (Panel)
     {
         if (Timing->HActive > Link->HActive || Timing->VActive > Link->VActive) return STATUS_NOT_SUPPORTED;
         Fit = Gen3FitPanel(Timing->HActive, Timing->VActive, &Wire);
     }
 
     const BOOLEAN Pineview = Dev->ChipInfo->IsPineview;
-    const BOOLEAN BiosClock = Dev->Panel && Dev->PanelDpll;
-    const BOOLEAN Dvi = (Ports & INTEL_PORT_DVI) != 0;
+    const BOOLEAN BiosClock = Panel && Dev->PanelDpll;
+    const BOOLEAN Sdvo = SdvoTv || (Ports & INTEL_PORT_DVI);
+    // The encoder in the chip takes pixels at this rate until it has enough of them.
+    const ULONG WireKHz = ChipTv ? Gen3TvClock(Dev) : Link->PixelClockKHz;
     // Pipe B cannot send pixels in pairs.
-    const BOOLEAN DoubleWide = !P->PipeB && Link->PixelClockKHz > Dev->CoreClockKHz * 9 / 10;
-    if (P->PipeB && !Dev->Panel && Link->PixelClockKHz > Dev->CoreClockKHz * 9 / 10) return STATUS_NOT_SUPPORTED;
-    const ULONG Multiplier = Dvi ? Gen3SdvoMultiplier(Link->PixelClockKHz) : 1;
-    const ULONG ClockKHz = Link->PixelClockKHz * Multiplier;
+    const BOOLEAN TooFast = WireKHz > Dev->CoreClockKHz * 9 / 10;
+    const BOOLEAN DoubleWide = !P->PipeB && TooFast;
+    if (TooFast && !Panel && (P->PipeB || ChipTv)) return STATUS_NOT_SUPPORTED;
+    const ULONG Multiplier = Sdvo ? Gen3SdvoMultiplier(Link->PixelClockKHz) : 1;
+    const ULONG ClockKHz = WireKHz * Multiplier;
     GEN3_PLL Pll = {};
-    if (!BiosClock &&
-        !Gen3FindPll(Gen3PllLimits(Pineview, Dev->Panel, (Dev->PanelPort & GEN3_LVDS_CLOCK_B) != 0, ClockKHz),
+    if (SdvoTv) Pll = Gen3TvInputPll(ClockKHz);
+    else if (!BiosClock &&
+        !Gen3FindPll(Gen3PllLimits(Pineview, Panel, (Dev->PanelPort & GEN3_LVDS_CLOCK_B) != 0, ClockKHz),
                      ClockKHz, &Pll))
     {
         IGFX_LOG_ERR("Gen3SetMode: Failed to find DPLL parameters for %lu kHz", ClockKHz);
@@ -898,7 +923,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IGFX_LOG_INFO("Gen3SetMode: picture %lu, ports %lx", Pipe, Ports);
     IGFX_LOG_INFO("Gen3SetMode: %lux%lu (clk=%lu kHz -> actual=%lu kHz, N=%lu M1=%lu M2=%lu P1=%lu P2=%lu, stride=%lu, off=0x%X)",
                   Timing->HActive, Timing->VActive,
-                  Link->PixelClockKHz, BiosClock ? Link->PixelClockKHz : Pll.DotKHz,
+                  WireKHz, BiosClock ? WireKHz : Pll.DotKHz,
                   Pll.N, Pll.M1, Pll.M2, Pll.P1, Pll.P2,
                   Timing->Pitch, Timing->FbOffset);
 
@@ -919,7 +944,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     // The BIOS may have lit any port from either pipe. Only the other picture keeps its own.
     const ULONG OtherPorts = Other && Other->ModeSet ? Other->Ports : 0;
-    Gen3DarkPorts(Dev, (INTEL_PORT_VGA | INTEL_PORT_DVI | INTEL_PORT_PANEL) & ~OtherPorts);
+    Gen3DarkPorts(Dev, GEN3_ALL_PORTS & ~OtherPorts);
 
     // 1. Disable the plane, then the pipe before reprogramming DPLL and timings
     Gen3PlaneOff(Dev, P->PlaneBase);
@@ -951,12 +976,12 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     ULONG P1Shift = Dev->ChipInfo->IsPineview ? GEN3_DPLL_P1_DIV_SHIFT_PNV : GEN3_DPLL_P1_DIV_SHIFT;
     ULONG DpllVal = GEN3_DPLL_VCO_ENABLE
                   | GEN3_DPLL_VGA_MODE_DIS
-                  | GEN3_DPLL_REF_SEL_DREFCLK;
+                  | (SdvoTv ? GEN3_DPLL_REF_SEL_TVCLKIN : GEN3_DPLL_REF_SEL_DREFCLK);
     if (BiosClock) DpllVal |= Dev->PanelDpll;
-    else DpllVal |= (Dev->Panel ? GEN3_DPLL_MODE_LVDS : GEN3_DPLL_MODE_DAC_SERIAL)
+    else DpllVal |= (Panel ? GEN3_DPLL_MODE_LVDS : GEN3_DPLL_MODE_DAC_SERIAL)
                   | ((Pll.P2 == 5 || Pll.P2 == 7) ? GEN3_DPLL_P2_FAST : 0)
                   | ((1u << (Pll.P1 - 1)) << P1Shift);
-    if (Dvi)
+    if (Sdvo)
     {
         DpllVal |= GEN3_DPLL_SDVO_HIGH_SPEED;
         if (Dev->ChipInfo->HasDpllMultiplier) DpllVal |= (Multiplier - 1) << GEN3_DPLL_SDVO_MULTIPLIER_SHIFT;
@@ -967,7 +992,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     KeStallExecutionProcessor(150);
 
     // The PLL works differently for a panel, so its port has to be on first.
-    if (Dev->Panel) Gen3PanelPort(Dev, Fit.Border);
+    if (Panel) Gen3PanelPort(Dev, Fit.Border);
 
     // The pixel multiplier only latches while the PLL runs, so write the value
     // again. Otherwise the previous mode's multiplier stays and the refresh rate is wrong.
@@ -988,9 +1013,10 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC), ((ScreenWidth - 1) << 16) | (ScreenHeight - 1));
 
     // The encoder needs its timings before the link starts.
-    if (Dvi) Gen3SdvoProgram(Dev, P->PipeB, Link, Multiplier);
-    if (Dev->Panel) Gen3PanelFit(Dev, &Fit);
-    P->WireKHz = Link->PixelClockKHz;
+    if (Sdvo) Gen3SdvoProgram(Dev, P->PipeB, SdvoTv ? Timing : Link, Multiplier);
+    if (ChipTv) Gen3TvProgram(Dev, P->PipeB, Timing);
+    if (Panel) Gen3PanelFit(Dev, &Fit);
+    P->WireKHz = WireKHz;
     P->WireBytes = ScreenBits / 8;
     Gen3SetFifo(Dev);
 
@@ -1003,7 +1029,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     // 8. Program the analog port with mode sync polarities, unless the other picture is there.
     ULONG AdpaVal = (Ports & INTEL_PORT_VGA ? GEN3_ADPA_DAC_ENABLE : 0) |
-                    (P->PipeB && !Dev->Panel ? GEN3_ADPA_PIPE_SELECT_B : GEN3_ADPA_PIPE_SELECT_A);
+                    (P->PipeB && !Panel ? GEN3_ADPA_PIPE_SELECT_B : GEN3_ADPA_PIPE_SELECT_A);
     if (Link->HSyncPositive)
     {
         AdpaVal |= GEN3_ADPA_HSYNC_ACTIVE_HIGH;
@@ -1057,8 +1083,9 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     }
     Dev->ShadowFailed = FALSE;
 
-    if (Dvi) Gen3SdvoEnable(Dev);
-    if (Dev->Panel) Gen3PanelPower(Dev, TRUE);
+    if (Sdvo) Gen3SdvoEnable(Dev);
+    if (ChipTv) Gen3TvEnable(Dev);
+    if (Panel) Gen3PanelPower(Dev, TRUE);
     Dev->PortsOn |= Ports;
     P->Ports = Ports;
     P->Mode = *Timing;
@@ -1099,6 +1126,17 @@ static NTSTATUS Gen3Restart(_Inout_ INTEL_HW_DEVICE* Dev)
 
 static NTSTATUS Gen3SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Offset, _In_ ULONG Pitch, _In_ BOOLEAN Immediate);
 
+static INTEL_MONITOR Gen3FindTv(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    INTEL_MONITOR Tv;
+    RtlZeroMemory(&Tv, sizeof(Tv));
+    Tv.Connected = Gen3TvLook(Dev) != INTEL_TV_NONE;
+    Tv.Cable = Dev->TvCable;
+    return Tv;
+}
+
 static BOOLEAN Gen3FindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL_MAX_MONITORS) INTEL_MONITOR* Monitors)
 {
     PAGED_CODE();
@@ -1108,20 +1146,22 @@ static BOOLEAN Gen3FindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL
     {
         Monitors[0].Connected = TRUE;
         Monitors[0].HasEdid = NT_SUCCESS(Gen3ReadPanelEdid(Dev, Monitors[0].Edid));
+        if (Dev->PipeCount > 1) Monitors[1] = Gen3FindTv(Dev);
         return TRUE;
     }
     INTEL_MONITOR Vga, Dvi;
     Gen3LookAtPorts(Dev, &Vga, &Dvi);
+    if (Dev->PipeCount > 1 && Dev->Tv != INTEL_TV_NOWHERE) Dvi = Gen3FindTv(Dev);
     if (!Vga.Connected && !Dvi.Connected) return FALSE;
     if (Dev->PipeCount > 1)
     {
-        Monitors[0] = Dvi;
+        Monitors[0] = Dvi; // Or the TV
         Monitors[1] = Vga;
         return TRUE;
     }
     const BOOLEAN IsDvi = Dev->MonitorPorts[0] == INTEL_PORT_DVI;
     Monitors[0] = IsDvi ? Dvi : Vga;
-    if (Monitors[0].HasEdid || !Dev->SdvoPort || !(IsDvi ? Vga : Dvi).HasEdid) return Monitors[0].Connected;
+    if (Monitors[0].HasEdid || !IntelHasDvi(Dev) || !(IsDvi ? Vga : Dvi).HasEdid) return Monitors[0].Connected;
 
     // Windows knows one output and may keep the mode, so the picture moves to the new monitor by itself.
     INTEL_PIPE* P = &Dev->Pipes[0];

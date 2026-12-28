@@ -90,6 +90,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::IsSupportedVidPn(_Inout_ DXGKARG_ISSUPPORTEDVIDPN
             // This VidPn is not supported, which has already been set as the default
             return STATUS_SUCCESS;
         }
+        // Only one pipe can feed a laptop panel. Windows then takes the other source.
+        const ULONG Targets = PathTargets(pVidPnTopologyInterface, hVidPnTopology, SourceId);
+        for (ULONG i = 0; i < ChildCount(); ++i)
+            if ((Targets & (1u << i)) && m_HwDevice.MonitorPorts[i] == INTEL_PORT_PANEL && !m_HwDevice.Pipes[SourceId].PipeB) return STATUS_SUCCESS;
     }
 
     // All sources succeeded so this VidPn is supported

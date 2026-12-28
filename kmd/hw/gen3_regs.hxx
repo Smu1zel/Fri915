@@ -162,6 +162,7 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 #define GEN3_DPLL_P1_DIV_SHIFT          16
 #define GEN3_DPLL_P1_DIV_SHIFT_PNV      15
 #define GEN3_DPLL_REF_SEL_DREFCLK       (0u << 13)
+#define GEN3_DPLL_REF_SEL_TVCLKIN        (2u << 13)  // From a TV encoder on the SDVO link
 #define GEN3_DPLL_REF_SEL_MASK          (3u << 13)
 #define GEN3_DPLL_REF_SEL_SSC           (3u << 13)
 #define GEN3_DPLL_RATE_FPA1             (1u << 8)
@@ -202,6 +203,7 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 // SDVOB / SDVOC port bits
 #define GEN3_SDVO_ENABLE                (1u << 31)
 #define GEN3_SDVO_PIPE_B                (1u << 30)
+#define GEN3_SDVO_STALL                 (1u << 29)  // The encoder sets the pace
 #define GEN3_SDVO_PORT_MULTIPLY_SHIFT   23      // 915 only
 #define GEN3_SDVO_PHASE_SELECT          (9u << 19)
 #define GEN3_SDVO_BORDER_ENABLE         (1u << 7)
@@ -238,4 +240,74 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 // PGTBL_CTL bits
 #define GEN3_PGTBL_ENABLED              (1u << 0)
 
+// TV encoder of the 915GM and 945GM(E)
+#define INTEL_REG_TV_CTL                0x68000
+#define INTEL_REG_TV_DAC                0x68004
+#define INTEL_REG_TV_CSC_Y              0x68010
+#define INTEL_REG_TV_CSC_Y2             0x68014
+#define INTEL_REG_TV_CSC_U              0x68018
+#define INTEL_REG_TV_CSC_U2             0x6801C
+#define INTEL_REG_TV_CSC_V              0x68020
+#define INTEL_REG_TV_CSC_V2             0x68024
+#define INTEL_REG_TV_CLR_KNOBS          0x68028
+#define INTEL_REG_TV_CLR_LEVEL          0x6802C
+#define INTEL_REG_TV_H_CTL_1            0x68030
+#define INTEL_REG_TV_H_CTL_2            0x68034
+#define INTEL_REG_TV_H_CTL_3            0x68038
+#define INTEL_REG_TV_V_CTL_1            0x6803C
+#define INTEL_REG_TV_V_CTL_2            0x68040
+#define INTEL_REG_TV_V_CTL_3            0x68044
+#define INTEL_REG_TV_V_CTL_4            0x68048
+#define INTEL_REG_TV_V_CTL_5            0x6804C
+#define INTEL_REG_TV_V_CTL_6            0x68050
+#define INTEL_REG_TV_V_CTL_7            0x68054
+#define INTEL_REG_TV_SC_CTL_1           0x68060
+#define INTEL_REG_TV_SC_CTL_2           0x68064
+#define INTEL_REG_TV_SC_CTL_3           0x68068
+#define INTEL_REG_TV_WIN_POS            0x68070
+#define INTEL_REG_TV_WIN_SIZE           0x68074
+#define INTEL_REG_TV_FILTER_CTL_1       0x68080
+#define INTEL_REG_TV_H_LUMA             0x68100
+#define INTEL_REG_TV_H_CHROMA           0x68200
+#define INTEL_REG_TV_V_LUMA             0x68300
+#define INTEL_REG_TV_V_CHROMA           0x68400
+
+#define GEN3_TV_CTL_ENABLE              (1u << 31)
+#define GEN3_TV_CTL_PIPE_B              (1u << 30)
+#define GEN3_TV_CTL_COMPOSITE           (0u << 28)
+#define GEN3_TV_CTL_SVIDEO              (1u << 28)
+#define GEN3_TV_CTL_COMPONENT           (2u << 28)
+#define GEN3_TV_CTL_3_LEVEL_SYNC        (1u << 21)
+#define GEN3_TV_CTL_4_SAMPLES           (0u << 18)
+#define GEN3_TV_CTL_2_SAMPLES           (1u << 18)
+#define GEN3_TV_CTL_8_SAMPLES           (3u << 18)
+#define GEN3_TV_CTL_PROGRESSIVE         (1u << 17)
+#define GEN3_TV_CTL_PAL_BURST           (1u << 16)
+#define GEN3_TV_CTL_FIXES_915           (3u << 10)
+#define GEN3_TV_CTL_KEEP                0x00000FC8u // Of what the BIOS set
+#define GEN3_TV_FUSE_MASK               (3u << 4)
+#define GEN3_TV_FUSE_OFF                (2u << 4)
+#define GEN3_TV_CTL_MEASURE             7u
+
+#define GEN3_TV_DAC_CHANGED             (1u << 31) // Until the bit below is cleared
+#define GEN3_TV_DAC_OPEN_A              (1u << 30) // Nothing on this pin
+#define GEN3_TV_DAC_OPEN_B              (1u << 29)
+#define GEN3_TV_DAC_OPEN_C              (1u << 28)
+#define GEN3_TV_DAC_CHANGE_ENABLE       (1u << 27)
+#define GEN3_TV_DAC_MEASURE_A           (1u << 26)
+#define GEN3_TV_DAC_MEASURE_B           (1u << 25)
+#define GEN3_TV_DAC_MEASURE_C           (1u << 24)
+#define GEN3_TV_DAC_KEEP                0x00FFFF00u
+#define GEN3_TV_DAC_OVERRIDE            (1u << 7)
+#define GEN3_TV_DAC_700_MV              0x2Au
+
+#define GEN3_TV_CLR_KNOBS               0x00606000u // Contrast and saturation as they are
+#define GEN3_TV_BURST_ENABLE            (1u << 31)
+#define GEN3_TV_EQUAL_ENABLE            (1u << 31)
+#define GEN3_TV_STEP1_ENABLE            (1u << 31)
+#define GEN3_TV_STEP2_ENABLE            (1u << 30)
+#define GEN3_TV_STEP3_ENABLE            (1u << 29)
+#define GEN3_TV_CARRIER_RESET_SHIFT     24
+#define GEN3_TV_FILTER_AUTO             (1u << 31)
+#define GEN3_TV_FILTER_NO_VERTICAL      (1u << 29) // Needed for more than 1024 pixels in a line
 #endif // _GEN3_REGS_HXX_
