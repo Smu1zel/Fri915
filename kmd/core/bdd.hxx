@@ -306,7 +306,7 @@ private:
     volatile BOOLEAN m_MonitorStop;
     KMUTEX          m_DisplayMutex;
 
-    // What all monitors show together, the latest first. See IsDesktopSize.
+    // What all monitors show together, the latest first. See IsMemoryWindow.
     struct IGFX_DESKTOP { ULONG SumX, SumY, MaxX, MaxY; } m_Desktops[4];
     ULONGLONG       m_DesktopLeft[4]; // When it was replaced
     FAST_MUTEX      m_DesktopMutex;
@@ -345,7 +345,7 @@ public:
     VOID ResetDevice(VOID);
 
     // Full WDDM 1.1 VidMm / VidSch / Display methods (implemented in wddm_render.cxx)
-    BOOLEAN IsDesktopSize(ULONG Width, ULONG Height);
+    BOOLEAN IsMemoryWindow(ULONG Width, ULONG Height);
     NTSTATUS GetStandardAllocationDriverData(_Inout_ DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA* pArgs);
     NTSTATUS CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION* pCreateAllocation);
     NTSTATUS DestroyAllocation(_In_ CONST DXGKARG_DESTROYALLOCATION* pDestroyAllocation);

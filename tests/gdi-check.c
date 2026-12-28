@@ -14,7 +14,7 @@ static HWND window;
 static HDC win, mem, read, src[2]; // src: a device bitmap and a memory bitmap, same pixels
 static DWORD *memBits, *readBits, *srcBits;
 static int checks, failures;
-static BOOL aero;    // Off: the window is software too
+static BOOL gpu;     // Does the GPU draw the window? Else it is software too
 static int anyAlpha; // The next picture may differ in alpha
 
 static HDC bitmap(int w, int h, DWORD** bits)
@@ -208,7 +208,7 @@ static void addEmptyPixels(int left, int top, int alpha)
 
 static void blends(void)
 {
-    const BOOL skips = aero && skipsEmptyPixels(); // Without Aero both are software
+    const BOOL skips = gpu && skipsEmptyPixels(); // Else both are software
     static const BYTE alphas[] = {255, 200, 128, 1};
     char name[64];
     unsigned i;
@@ -267,7 +267,7 @@ static void text(void)
                 clip(0);
                 // The WDK keeps the old alpha under smooth text. Software GDI clears it.
                 GdiFlush();
-                if (aero && i && !bg)
+                if (gpu && i && !bg)
                     for (y = 0; y < W * H; ++y) memBits[y] = (memBits[y] & 0xffffff) | alpha(y % W, y / W);
                 sprintf(name, "%s text %06lx on %s%s", kinds[i].name, colors[c], bg ? "plain" : "picture",
                         n ? ", clipped" : "");
@@ -364,6 +364,7 @@ int main(int argc, char** argv)
     int x, y;
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc > 1 && !strcmp(argv[1], "off")) { DwmEnableComposition(DWM_EC_DISABLECOMPOSITION); Sleep(1000); }
+    BOOL aero = FALSE;
     DwmIsCompositionEnabled(&aero);
     window = CreateWindowExA(WS_EX_TOPMOST, "STATIC", "gdi-check", WS_POPUP | WS_VISIBLE, 200, 80, W, H, 0, 0, 0, 0);
     while (PeekMessage(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&m);
@@ -384,7 +385,12 @@ int main(int argc, char** argv)
     src[0] = CreateCompatibleDC(win);
     SelectObject(src[0], CreateCompatibleBitmap(win, 256, 256));
     BitBlt(src[0], 0, 0, 256, 256, src[1], 0, 0, SRCCOPY);
-    printf("Aero %s\n", aero ? "on" : "off");
+    // With two monitors that are wider than a texture the driver leaves all windows in normal memory
+    typedef BOOL (WINAPI *shared_fn)(HWND, HANDLE*, LUID*, ULONG*, ULONG*, ULONGLONG*);
+    shared_fn shared = (shared_fn)(void*)GetProcAddress(GetModuleHandleA("user32.dll"), "DwmGetDxSharedSurface");
+    HANDLE surface = NULL; LUID luid; ULONG format, flags; ULONGLONG id;
+    gpu = aero && shared && shared(window, &surface, &luid, &format, &flags, &id);
+    printf("Aero %s, the %s draws\n", aero ? "on" : "off", gpu ? "GPU" : "processor");
     reset();
     compare("picture", 0);
     fills();

@@ -9,6 +9,8 @@
 // multi-check both [seconds] [interval]  the same on all displays at once, each with its own color
 // multi-check background       is the background there after one monitor, two, and a small mode? With Aero on
 //                              and a picture that is not black.
+// multi-check windows          do windows show all of themselves after they grew past the largest texture, and
+//                              after a monitor came or went? With Aero on and two monitors side by side.
 // multi-check pointer          moves the pointer over all displays and draws a window on each
 // Run it on the desktop. Software cannot read what a monitor gets, so look at them as well.
 // gcc -O2 -Wall -static multi-check.c -o multi-check.exe -ld3d9 -luser32 -lgdi32
@@ -423,8 +425,53 @@ static void backgrounds(void)
    SendMessageA(bar, WM_COMMAND, 416, 0);
 }
 
-int main(int argc, char **argv)
+static void resize(HWND w, int width, COLORREF color, const char *when)
 {
+   HBRUSH old = (HBRUSH)SetClassLongPtrA(w, GCLP_HBRBACKGROUND, (LONG_PTR)CreateSolidBrush(color));
+   if ((ULONG_PTR)old > COLOR_MENUBAR + 1) DeleteObject(old);
+   SetWindowPos(w, HWND_TOPMOST, 0, 0, width, 400, SWP_NOACTIVATE);
+   InvalidateRect(w, NULL, TRUE);
+   for (int i = 0; i < 60; i++, Sleep(10)) pump();
+   HDC screen = GetDC(NULL);
+   int wrong = 0;
+   for (int x = 10; x < width; x += (width - 20) / 20) wrong += GetPixel(screen, x, 50) != color || GetPixel(screen, x, 350) != color;
+   ReleaseDC(NULL, screen);
+   printf("%s, %d wide: %d of 21 places wrong\n", when, width, wrong);
+   check(!wrong, when, 0);
+}
+
+static void windows(void)
+{
+   const RECT r = {0, 0, 500, 300};
+   check(!topology(SDC_TOPOLOGY_EXTEND), "two monitors", 0);
+   for (int i = 0; i < 200; i++, Sleep(10)) pump();
+   const int all = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+   HWND w = window(WS_POPUP, &r, "new");
+   resize(w, 500, 0x0000ff, "new");
+   resize(w, 1500, 0x00ff00, "grown");
+   resize(w, all, 0xff0000, "over both monitors");
+   resize(w, 1000, 0x00ffff, "small again");
+   resize(w, all, 0xff00ff, "over both again");
+   DestroyWindow(w);
+   check(!topology(SDC_TOPOLOGY_INTERNAL), "one monitor", 0);
+   for (int i = 0; i < 200; i++, Sleep(10)) pump();
+   w = window(WS_POPUP, &r, "older");
+   resize(w, 700, 0x0000ff, "with one monitor");
+   check(!topology(SDC_TOPOLOGY_EXTEND), "two monitors", 0);
+   for (int i = 0; i < 300; i++, Sleep(10)) pump();
+   resize(w, 700, 0x00ff00, "second monitor came");
+   resize(w, 1200, 0xff0000, "and grown");
+   resize(w, all, 0x00ffff, "and over both");
+   check(!topology(SDC_TOPOLOGY_INTERNAL), "one monitor", 0);
+   for (int i = 0; i < 300; i++, Sleep(10)) pump();
+   resize(w, 900, 0xff00ff, "second monitor left");
+   resize(w, 1300, 0x40c080, "and grown there");
+   DestroyWindow(w);
+   check(!topology(SDC_TOPOLOGY_EXTEND), "two monitors", 0);
+   for (int i = 0; i < 200; i++, Sleep(10)) pump();
+}
+
+int main(int argc, char **argv){
    const char *what = argc > 1 ? argv[1] : "";
    const int n = argc > 2 ? atoi(argv[2]) : 0;
    list();
@@ -439,6 +486,7 @@ int main(int argc, char **argv)
    rates(1);
    if (!strcmp(what, "modes")) modes(n);
    if (!strcmp(what, "background")) backgrounds();
+   if (!strcmp(what, "windows")) windows();
    if (!strcmp(what, "pointer")) pointer();
    if (!strcmp(what, "flip") && n < count) {
       struct flipper f = {.n = n, .seconds = argc > 3 ? atoi(argv[3]) : 5, .interval = argc > 4 ? atoi(argv[4]) : 1, .color = 0xff00c000};

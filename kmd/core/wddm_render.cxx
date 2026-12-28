@@ -66,14 +66,15 @@ static ULONG GetBppForD3dFormat(_In_ D3DDDIFORMAT Format)
 
 #pragma code_seg("PAGE")
 
-// Is this the size of everything that Windows shows on both monitors, now or a few seconds ago? The
-// background has it.
+// Must a window of this size live in system memory instead of a texture?
 //
-// A window that is larger than a texture, 2048 on this chip, lives in system memory. If it had a
-// texture before, the compositor of Windows 7 goes on showing the old area only. The background
-// would do so whenever a second monitor makes the desktop wider, so it never gets a texture. After
-// a mode change Windows first asks for one with the old size.
-BOOLEAN BASIC_DISPLAY_DRIVER::IsDesktopSize(ULONG Width, ULONG Height)
+// One that is larger than a texture, 2048 on this chip, always does. If it had a texture before, the
+// compositor of Windows 7 goes on showing the old area only, so it must not have had one:
+// - While both monitors together are larger than a texture, any window can become so. Then none gets one.
+// - The background grows when a second monitor comes, so it never gets one. It has the size of everything
+//   that Windows shows on both monitors, now or a few seconds ago, as Windows first asks for one with the
+//   old size after a mode change.
+BOOLEAN BASIC_DISPLAY_DRIVER::IsMemoryWindow(ULONG Width, ULONG Height)
 {
     PAGED_CODE();
 
@@ -111,8 +112,9 @@ BOOLEAN BASIC_DISPLAY_DRIVER::IsDesktopSize(ULONG Width, ULONG Height)
         Found = (Width == d.SumX && Height >= d.MaxY && Height <= d.SumY) || (Height == d.SumY && Width >= d.MaxX && Width <= d.SumX);
     }
     ExReleaseFastMutex(&m_DesktopMutex);
-    return Found;
+    return Found || Now.SumX > INTEL_BLT_STRETCH_SIDE || Now.SumY > INTEL_BLT_STRETCH_SIDE;
 }
+
 NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
     _Inout_ DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA* pArgs)
 {
@@ -188,7 +190,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
         {
             const D3DKMDT_GDISURFACEDATA* Data = pArgs->pCreateGdiSurfaceData;
             if (Data->Width > IGFX_MAX_SIDE || Data->Height > IGFX_MAX_SIDE) return STATUS_INVALID_PARAMETER;
-            if (Data->Type == D3DKMDT_GDISURFACE_TEXTURE && IsDesktopSize(Data->Width, Data->Height)) return STATUS_NOT_SUPPORTED;
+            if (Data->Type == D3DKMDT_GDISURFACE_TEXTURE && IsMemoryWindow(Data->Width, Data->Height)) return STATUS_NOT_SUPPORTED;
             Priv->GdiType = (UINT32)Data->Type;
             Priv->Width = Data->Width;
             Priv->Height = Data->Height;
