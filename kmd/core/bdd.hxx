@@ -81,6 +81,7 @@ static __forceinline ULONG READ_REGISTER_ULONG(volatile ULONG* Register)
 {
     return READ_REGISTER_ULONG(const_cast<ULONG*>(Register));
 }
+
 static __forceinline VOID WRITE_REGISTER_ULONG(volatile ULONG* Register, ULONG Value)
 {
     WRITE_REGISTER_ULONG(const_cast<ULONG*>(Register), Value);
@@ -123,20 +124,17 @@ inline ULONG TurnsOf(D3DKMDT_VIDPN_PRESENT_PATH_ROTATION Rotation)
     return Rotation >= D3DKMDT_VPPR_ROTATE90 && Rotation <= D3DKMDT_VPPR_ROTATE270 ? Rotation - D3DKMDT_VPPR_IDENTITY : 0;
 }
 
-#define MAX_CHILDREN                   1
-#define MAX_VIEWS                      1
+// Views are pictures and children are monitors. How many there are depends on the outputs of the machine.
+#define MAX_CHILDREN                   INTEL_MAX_MONITORS
+#define MAX_VIEWS                      INTEL_MAX_PIPES
 
 typedef struct _BDD_FLAGS
 {
     UINT DriverStarted           : 1; // ( 1) 1 after StartDevice and 0 after StopDevice
-    UINT EDID_Retrieved          : 1; // ( 2) EDID was successfully retrieved
-    UINT EDID_ValidChecksum      : 1; // ( 3) Retrieved EDID has a valid checksum
-    UINT EDID_ValidHeader        : 1; // ( 4) Retrieved EDID has a valid header
-    UINT EDID_Attempted          : 1; // ( 5) 1 if an attempt was made to retrieve the EDID, successful or not
 
     // IMPORTANT: All new flags must be added to just before _LastFlag (i.e. right above this comment), this allows different versions of diagnostics to still be useful.
-    UINT _LastFlag               : 1; // ( 6) Always set to 1, is used to ensure that diagnostic version matches binary version
-    UINT Unused                  : 26;
+    UINT _LastFlag               : 1; // ( 2) Always set to 1, is used to ensure that diagnostic version matches binary version
+    UINT Unused                  : 30;
 } BDD_FLAGS;
 
 // Represents the current mode, may not always be set (i.e. frame buffer mapped) if representing the mode passed in on single mode setups.
@@ -183,6 +181,15 @@ typedef struct _CURRENT_BDD_MODE
 
 class BASIC_DISPLAY_DRIVER;
 
+// A monitor and what Windows knows about it
+typedef struct _IGFX_MONITOR
+{
+    BOOLEAN     Connected;
+    BOOLEAN     HasEdid; // A valid one
+    UCHAR       Edid[EDID_V1_BLOCK_SIZE];
+    INTEL_MODES Modes;
+} IGFX_MONITOR;
+
 typedef struct _IGFX_ALLOCATION
 {
     ULONG        Width;
@@ -194,6 +201,7 @@ typedef struct _IGFX_ALLOCATION
     BOOLEAN      IsPrimary;
     D3DDDI_RATIONAL RefreshRate; // As the primary was created. Zero for other surfaces.
     ULONG        GdiType;        // D3DKMDT_GDISURFACETYPE or zero
+    ULONG        SourcePlusOne;  // The VidPn source that showed it last, zero if none did
 } IGFX_ALLOCATION;
 
 // What Windows knows as an overlay
@@ -259,8 +267,7 @@ private:
     DXGK_START_INFO m_StartInfo;
 
 
-    // Array of EDIDs, currently only supporting base block, hence EDID_V1_BLOCK_SIZE for size of each EDID
-    BYTE m_EDIDs[MAX_CHILDREN][EDID_V1_BLOCK_SIZE];
+    IGFX_MONITOR m_Monitors[MAX_CHILDREN];
 
     CURRENT_BDD_MODE m_CurrentModes[MAX_VIEWS];
 
@@ -290,6 +297,7 @@ private:
     // Full WDDM 1.1 scheduler / VSync state
     UINT            m_LastCompletedFence;
     BOOLEAN         m_VSyncEnabled;
+    IGFX_OVERLAY_OBJECT* m_Overlay; // The hardware has one
 
     // Monitors that come later, see monitor.cxx
     PVOID           m_MonitorThread;
@@ -473,7 +481,9 @@ private:
 
     NTSTATUS CommonStart();
 
-    NTSTATUS GetEdid(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId);
+    // At the start, before Windows asks for anything
+    VOID ReadMonitors(VOID);
+    VOID TakeMonitor(_In_ ULONG Child, _In_ const INTEL_MONITOR* Now);
 
     // A number from the driver's registry key, zero if it is not there
     ULONG ReadSetting(_In_ PCWSTR Name);
@@ -483,8 +493,12 @@ private:
     VOID StartMonitorThread(VOID);
     VOID StopMonitorThread(VOID);
     VOID MonitorThread(VOID);
-    BOOLEAN FindMonitor(_Out_ BOOLEAN* New);
-    VOID ReplugMonitor(VOID);
+    BOOLEAN FindMonitors(_In_ BOOLEAN Sure, _Out_ ULONG* Gone, _Out_ ULONG* Came);
+    VOID IndicateMonitor(_In_ ULONG Child, _In_ BOOLEAN Connected);
+
+    ULONG ChildCount(VOID) const { return m_HwDevice.PipeCount; }
+    // The monitors that show this picture, one bit each
+    ULONG TargetsOf(_In_ ULONG SourceId) const;
 
 
     // Given pixel format, give back the bits per pixel. Only supports pixel formats expected by BDD
@@ -536,23 +550,26 @@ private:
 
     // Set the given source mode on the given path
     NTSTATUS SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_MODE* pSourceMode,
-                                  CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath);
+                                  CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath, ULONG Targets);
+
+    // What these monitors can show at the same time from one picture
+    VOID ModesOf(_In_ ULONG Targets, _Out_ INTEL_MODES* Modes) const;
 
 
     // Add the current mode to the given monitor source mode set
-    NTSTATUS AddSingleMonitorMode(_In_ CONST DXGKARG_RECOMMENDMONITORMODES* CONST pRecommendMonitorModes);
+    NTSTATUS AddMonitorModes(_In_ CONST DXGKARG_RECOMMENDMONITORMODES* CONST pRecommendMonitorModes, _In_ CONST INTEL_MODES& Modes, _In_ BOOLEAN Clone);
 
 
     // Add the current mode to the given VidPn source mode set
     NTSTATUS AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMODESET_INTERFACE* pVidPnSourceModeSetInterface,
                                  D3DKMDT_HVIDPNSOURCEMODESET hVidPnSourceModeSet,
-                                 D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId);
+                                 ULONG Targets);
 
     // Add the current mode (or the matching to pinned source mode) to the give VidPn target mode set
     NTSTATUS AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMODESET_INTERFACE* pVidPnTargetModeSetInterface,
                                  D3DKMDT_HVIDPNTARGETMODESET hVidPnTargetModeSet,
                                  _In_opt_ CONST D3DKMDT_VIDPN_SOURCE_MODE* pVidPnPinnedSourceModeInfo,
-                                 D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId);
+                                 ULONG Targets);
 
     // Check that the hardware the driver is running on is hardware it is capable of driving.
     NTSTATUS CheckHardware();

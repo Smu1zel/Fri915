@@ -107,9 +107,12 @@ int main()
         for (ULONG khz = 25000; khz <= 210000; khz += 5000)
             for (ULONG bytes = 2; bytes <= 4; bytes += 2)
             {
-                const ULONG v = Gen3FifoLevels(127u << 7 | split, khz, bytes), a = v & 0x3f, b = v >> 16 & 0x3f;
+                const ULONG v = Gen3FifoLevels(127u << 7 | split, khz, bytes, 0, 0), a = v & 0x3f, b = v >> 16 & 0x3f;
                 Check(a >= 1 && b >= 1 && (v & ~0x3f003fu) == 0x01000100, "FIFO register", v, split, khz);
                 Check(a == 1 || (split - a) * 64.0 >= khz / 1000 * bytes * 5.0, "FIFO too late", split, khz, a);
+                const ULONG w = Gen3FifoLevels(127u << 7 | split, 0, 0, khz, bytes), d = w >> 16 & 0x3f;
+                Check((w & 0x3f) >= 1 && d >= 1 && (w & ~0x3f003fu) == 0x01000100, "FIFO register", w, split, khz);
+                Check(d == 1 || (127 - split - d) * 64.0 >= khz / 1000 * bytes * 5.0, "FIFO of plane B too late", split, khz, d);
             }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

@@ -9,6 +9,7 @@
 #include <d3dkmthk.h>
 #include <stdio.h>
 #include "../common/igfx_shared.h"
+#include "screen.h"
 #include "mpeg2-random.h"
 
 enum { PAST = 1, FUTURE, TARGET, RESIDUAL, BUFFERS }; // Allocation list slots
@@ -218,7 +219,7 @@ int main(int argc, char** argv)
     int s, i, bad = 0;
     unsigned k;
     setvbuf(stdout, NULL, _IONBF, 0);
-    open.hDc = CreateDCA("DISPLAY", NULL, NULL, NULL);
+    open.hDc = main_screen();
     check("OpenAdapter", D3DKMTOpenAdapterFromHdc(&open));
     q.hAdapter = open.hAdapter;
     q.Type = KMTQAITYPE_UMDRIVERPRIVATE;

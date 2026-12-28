@@ -3,6 +3,7 @@
 // gcc -O2 -Wall -static wddm-check.c -o wddm-check.exe -lgdi32 -luser32
 #include <windows.h>
 #include <stdio.h>
+#include "screen.h"
 
 typedef struct { HDC hDc; UINT hAdapter; LUID luid; UINT source; } OPEN;
 typedef struct { UINT hAdapter; int Type; void* data; UINT size; } QUERY;
@@ -12,7 +13,7 @@ int main(void)
     HMODULE gdi = GetModuleHandleA("gdi32.dll");
     LONG (WINAPI *open)(OPEN*) = (void*)GetProcAddress(gdi, "D3DKMTOpenAdapterFromHdc");
     LONG (WINAPI *query)(QUERY*) = (void*)GetProcAddress(gdi, "D3DKMTQueryAdapterInfo");
-    OPEN o = {GetDC(NULL)};
+    OPEN o = {main_screen()};
     UINT version = 0;
     QUERY q = {0, 13, &version, sizeof(version)}; // KMTQAITYPE_DRIVERVERSION
     LONG status = open(&o);

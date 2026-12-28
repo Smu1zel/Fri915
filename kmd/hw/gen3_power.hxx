@@ -27,7 +27,7 @@ VOID Gen3SetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN Ke
 // Bring a hung GPU back. Everything is as after sleep: no mode, and all submitted work counts as done.
 NTSTATUS Gen3Reset(_Inout_ INTEL_HW_DEVICE* Dev);
 
-// Monitor power. The pipe keeps running, so drawing and vertical blanks go on.
-VOID Gen3SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
+// Monitor power at these ports. The pipe keeps running, so drawing and vertical blanks go on.
+VOID Gen3SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN On);
 
 #endif // _GEN3_POWER_HXX_

@@ -8,13 +8,14 @@ Module Name:
 
 Abstract:
 
-    Monitors that come after the driver has started. A thread waits for the
+    Monitors that come and go after the driver has started. A thread waits for the
     interrupt, or asks every few seconds on chips and encoders without one.
 
-    Windows always sees a connected monitor, because some screens have no EDID and
-    nothing else tells whether they are there. Only a different EDID counts as a
-    new monitor: it is reported as unplugged and plugged in again, so that Windows
-    asks for the EDID and the modes once more.
+    With one output Windows always sees a connected monitor, because some screens
+    have no EDID and nothing else tells whether they are there. With two it learns
+    about each of them, but the last one stays. A different EDID is a new monitor:
+    it is reported as unplugged and plugged in again, so that Windows asks for the
+    EDID and the modes once more.
 
 Environment:
 
@@ -99,17 +100,18 @@ VOID BASIC_DISPLAY_DRIVER::MonitorThread(VOID)
             if (m_MonitorStop) return;
         }
 
+        ULONG Gone = 0, Came = 0;
         LockDisplay();
-        BOOLEAN New = FALSE;
         if (m_HwDevice.Powered)
         {
             if (Told) Poll = !IntelHwWatchMonitors(&m_HwDevice);
             const ULONG Now = Poll || Retries ? IntelHwSeenMonitors(&m_HwDevice) : 0;
-            if (Told || (Now & ~Seen)) Retries = FindMonitor(&New) ? 0 : MONITOR_RETRIES;
+            if (Told || (Now & ~Seen) || (Poll && ChildCount() > 1 && Now != Seen))
+                Retries = FindMonitors(FALSE, &Gone, &Came) ? 0 : MONITOR_RETRIES;
             else if (Retries)
             {
                 --Retries;
-                if (Now && FindMonitor(&New))
+                if (Now && FindMonitors(FALSE, &Gone, &Came))
                 {
                     IGFX_LOG_INFO("Monitor read later, %lu tries left", Retries);
                     Retries = 0;
@@ -118,39 +120,77 @@ VOID BASIC_DISPLAY_DRIVER::MonitorThread(VOID)
             Seen = Now;
         }
         UnlockDisplay();
-        if (New) ReplugMonitor();
+        if (Gone & ~Came)
+        {
+            // A monitor that restarts is away for a moment only.
+            MonitorSleep(MONITOR_SETTLE_MS);
+            if (m_MonitorStop) return;
+            LockDisplay();
+            if (m_HwDevice.Powered) FindMonitors(TRUE, &Gone, &Came);
+            else Gone = Came = 0;
+            UnlockDisplay();
+        }
+
+        // First what is new, so that the picture always has a place to go
+        for (ULONG i = 0; i < ChildCount(); ++i)
+        {
+            if (!(Came & (1u << i))) continue;
+            if (Gone & (1u << i)) IndicateMonitor(i, FALSE);
+            IndicateMonitor(i, TRUE);
+        }
+        for (ULONG i = 0; i < ChildCount(); ++i)
+            if (Gone & ~Came & (1u << i)) IndicateMonitor(i, FALSE);
     }
 }
 
-// TRUE: a monitor has answered. New: the EDID and the mode list have changed. With the display locked.
-BOOLEAN BASIC_DISPLAY_DRIVER::FindMonitor(_Out_ BOOLEAN* New)
+// Compare with what Windows knows, one bit for each monitor. Both bits: it is a different one now.
+// Until Sure is set the ones that are gone count as connected, and the caller asks again. FALSE if
+// something is there but cannot be read, or nothing at all. With the display locked.
+BOOLEAN BASIC_DISPLAY_DRIVER::FindMonitors(_In_ BOOLEAN Sure, _Out_ ULONG* Gone, _Out_ ULONG* Came)
 {
     PAGED_CODE();
 
-    *New = FALSE;
-    UCHAR Edid[EDID_V1_BLOCK_SIZE];
-    if (!IntelHwFindMonitor(&m_HwDevice, Edid) || !IsEdidHeaderValid(Edid) || !IsEdidChecksumValid(Edid)) return FALSE;
-    if (m_Flags.EDID_Retrieved && RtlCompareMemory(Edid, m_EDIDs[0], sizeof(Edid)) == sizeof(Edid)) return TRUE;
-    RtlCopyMemory(m_EDIDs[0], Edid, sizeof(Edid));
-    m_Flags.EDID_Attempted = m_Flags.EDID_Retrieved = TRUE;
-    m_Flags.EDID_ValidHeader = m_Flags.EDID_ValidChecksum = TRUE;
-    IntelHwSetupModes(&m_HwDevice, m_EDIDs[0]);
-    *New = TRUE;
-    return TRUE;
+    // What came or was replaced in an unsure pass must still be told.
+    const ULONG Before = Sure ? *Came : 0, Replaced = Sure ? *Gone & *Came : 0;
+    *Gone = Replaced;
+    *Came = Before;
+    INTEL_MONITOR Now[INTEL_MAX_MONITORS];
+    if (!IntelHwFindMonitors(&m_HwDevice, Now)) return FALSE;
+    if (ChildCount() > 1 && !Now[0].Connected && !Now[1].Connected) return FALSE; // The last one stays
+    BOOLEAN All = TRUE;
+    for (ULONG i = 0; i < ChildCount(); ++i)
+    {
+        IGFX_MONITOR* m = &m_Monitors[i];
+        const ULONG Bit = 1u << i;
+        if (!Now[i].Connected && ChildCount() > 1)
+        {
+            if (!m->Connected) continue;
+            *Gone |= Bit;
+            *Came &= ~Bit;
+            if (Sure) m->Connected = FALSE;
+            continue;
+        }
+        const BOOLEAN Good = Now[i].HasEdid && IsEdidHeaderValid(Now[i].Edid) && IsEdidChecksumValid(Now[i].Edid);
+        if (!Good) All = FALSE;
+        // A monitor whose EDID cannot be read now is most likely the one that was there before.
+        if (m->Connected && (!Good || (m->HasEdid && RtlCompareMemory(Now[i].Edid, m->Edid, sizeof(m->Edid)) == sizeof(m->Edid)))) continue;
+        TakeMonitor(i, &Now[i]);
+        if (m->Connected) *Gone |= Bit;
+        *Came |= Bit;
+        m->Connected = TRUE;
+    }
+    return All;
 }
 
-VOID BASIC_DISPLAY_DRIVER::ReplugMonitor(VOID)
+VOID BASIC_DISPLAY_DRIVER::IndicateMonitor(_In_ ULONG Child, _In_ BOOLEAN Connected)
 {
     PAGED_CODE();
 
     DXGK_CHILD_STATUS Status;
     RtlZeroMemory(&Status, sizeof(Status));
     Status.Type = StatusConnection;
-    Status.ChildUid = 0;
-    for (ULONG i = 0; i < 2; ++i)
-    {
-        Status.HotPlug.Connected = i == 1;
-        const NTSTATUS Result = m_DxgkInterface.DxgkCbIndicateChildStatus(m_DxgkInterface.DeviceHandle, &Status);
-        IGFX_LOG_INFO("New monitor, connected=%lu: 0x%08X", i, Result);
-    }
+    Status.ChildUid = Child;
+    Status.HotPlug.Connected = Connected;
+    const NTSTATUS Result = m_DxgkInterface.DxgkCbIndicateChildStatus(m_DxgkInterface.DeviceHandle, &Status);
+    IGFX_LOG_INFO("Monitor %lu, connected=%u: 0x%08X", Child, Connected, Result);
 }

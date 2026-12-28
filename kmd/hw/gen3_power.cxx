@@ -148,34 +148,40 @@ static VOID RestoreBiosRegs(_Inout_ INTEL_HW_DEVICE* Dev)
 
 static VOID DisplayOff(_Inout_ INTEL_HW_DEVICE* Dev)
 {
-    ULONG Value = IntelRead32(Dev, INTEL_REG_DSPACNTR);
-    if (Value & GEN3_DISPPLANE_ENABLE)
+    for (ULONG i = 0; i < Dev->PipeCount; ++i)
     {
-        IntelWrite32(Dev, INTEL_REG_DSPACNTR, Value & ~GEN3_DISPPLANE_ENABLE);
-        IntelWrite32(Dev, INTEL_REG_DSPABASE, IntelRead32(Dev, INTEL_REG_DSPABASE));
-        IntelPostingRead32(Dev, INTEL_REG_DSPABASE);
-        PowerSleepMs(20);
+        const INTEL_PIPE* P = &Dev->Pipes[i];
+        const ULONG Plane = Gen3PlaneReg(P, INTEL_REG_DSPACNTR), Base = Gen3PlaneReg(P, INTEL_REG_DSPABASE);
+        const ULONG Conf = Gen3PipeReg(P, INTEL_REG_PIPEACONF), Dpll = Gen3PipeReg(P, INTEL_REG_DPLL_A);
+        ULONG Value = IntelRead32(Dev, Plane);
+        if (Value & GEN3_DISPPLANE_ENABLE)
+        {
+            IntelWrite32(Dev, Plane, Value & ~GEN3_DISPPLANE_ENABLE);
+            IntelWrite32(Dev, Base, IntelRead32(Dev, Base));
+            IntelPostingRead32(Dev, Base);
+            PowerSleepMs(20);
+        }
+        Value = IntelRead32(Dev, Conf);
+        if (Value & GEN3_PIPECONF_ENABLE)
+        {
+            IntelWrite32(Dev, Conf, Value & ~GEN3_PIPECONF_ENABLE);
+            IntelPostingRead32(Dev, Conf);
+            Gen3ReleaseRing(Dev);
+            PowerSleepMs(20);
+        }
+        if (Dev->Panel) Gen3PanelDark(Dev);
+        IntelWrite32(Dev, Dpll, IntelRead32(Dev, Dpll) & ~GEN3_DPLL_VCO_ENABLE);
+        IntelPostingRead32(Dev, Dpll);
     }
-    Value = IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF));
-    if (Value & GEN3_PIPECONF_ENABLE)
-    {
-        IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF), Value & ~GEN3_PIPECONF_ENABLE);
-        IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF));
-        Gen3ReleaseRing(Dev);
-        PowerSleepMs(20);
-    }
-    if (Dev->Panel) Gen3PanelDark(Dev);
-    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A), IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A)) & ~GEN3_DPLL_VCO_ENABLE);
-    IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A));
 }
 
 static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
 {
-    Gen3CursorAllow(Dev, FALSE);
+    for (ULONG i = 0; i < Dev->PipeCount; ++i) Gen3CursorAllow(Dev, &Dev->Pipes[i], FALSE);
     if (Dev->SubmissionStopped) Gen3OverlayLost(Dev);
     if (!KeepDisplay)
     {
-        Gen3SetOutput(Dev, FALSE);
+        Gen3SetOutput(Dev, Dev->PortsOn, FALSE);
         DisplayOff(Dev);
     }
 
@@ -195,7 +201,7 @@ static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
 // Windows has stopped sending work. Let the chip finish what it has.
 static VOID FinishWork(_Inout_ INTEL_HW_DEVICE* Dev)
 {
-    Gen3OverlayAllow(Dev, FALSE);
+    for (ULONG i = 0; i < Dev->PipeCount; ++i) Gen3OverlayAllow(Dev, &Dev->Pipes[i], FALSE);
     ULONG Head = 0, Waited = 0;
     for (; Waited < 100; ++Waited)
     {
@@ -211,9 +217,9 @@ static VOID PowerUp(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     const ULONG Entries = GttEntries(Dev);
     const ULONG Control = IntelRead32(Dev, INTEL_REG_PGTBL_CTL);
-    IGFX_LOG_INFO("Power up: PGTBL_CTL=%08X was %08X, DPLL_A=%08X PIPEA=%08X SDVOB=%08X VGACNTRL=%08X",
-                  Control, Dev->SavedPgtblCtl, IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_DPLL_A)),
-                  IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)), IntelRead32(Dev, INTEL_REG_SDVOB),
+    IGFX_LOG_INFO("Power up: PGTBL_CTL=%08X was %08X, DPLL=%08X PIPE=%08X SDVOB=%08X VGACNTRL=%08X",
+                  Control, Dev->SavedPgtblCtl, IntelRead32(Dev, Gen3PipeReg(&Dev->Pipes[0], INTEL_REG_DPLL_A)),
+                  IntelRead32(Dev, Gen3PipeReg(&Dev->Pipes[0], INTEL_REG_PIPEACONF)), IntelRead32(Dev, INTEL_REG_SDVOB),
                   IntelRead32(Dev, INTEL_REG_VGACNTRL));
 
     IntelWrite32(Dev, INTEL_REG_IER, 0);
@@ -239,12 +245,16 @@ static VOID PowerUp(_Inout_ INTEL_HW_DEVICE* Dev)
 
     IntelWrite32(Dev, INTEL_REG_GMBUS0, 0); // The pins are ours again, see Gen3DetectOutput
     Gen3KillPointer(Dev);
-    Dev->CursorShown = FALSE;
-    Dev->OutputOn = FALSE;
-    Dev->ModeSet = FALSE; // The BIOS may have used the display since
+    Dev->PortsOn = 0;
+    for (ULONG i = 0; i < Dev->PipeCount; ++i)
+    {
+        Dev->Pipes[i].CursorShown = FALSE;
+        Dev->Pipes[i].ModeSet = FALSE; // The BIOS may have used the display since
+        Dev->Pipes[i].WireKHz = 0;
+    }
     Dev->Powered = TRUE;
     Gen3ProgramRing(Dev);
-    Dev->Flip.Watch = 0; // The interrupt source is off now
+    for (ULONG i = 0; i < Dev->PipeCount; ++i) Dev->Pipes[i].Flip.Watch = 0; // The interrupt source is off now
     Gen3EnableVSync(Dev, Dev->VSyncEnabled);
     Dev->SubmissionStopped = FALSE;
 }
@@ -311,8 +321,12 @@ NTSTATUS Gen3Reset(_Inout_ INTEL_HW_DEVICE* Dev)
     if (!Dev->RingInitialized || !Dev->Powered) return STATUS_DEVICE_NOT_READY;
     const LONGLONG Start = KeQueryPerformanceCounter(NULL).QuadPart;
     Dev->Resets++;
-    Dev->ResetMode = Dev->ResetMode || Dev->ModeSet;
-    Dev->ResetOutput = Dev->OutputOn;
+    for (ULONG i = 0; i < Dev->PipeCount; ++i)
+    {
+        INTEL_PIPE* P = &Dev->Pipes[i];
+        P->ResetMode = P->ResetMode || P->ModeSet;
+    }
+    Dev->ResetPorts = Dev->PortsOn;
     Gen3StopSubmission(Dev);
     IGFX_LOG_WARN("Reset %lu of the GPU: head=%x tail=%x completed=%lu submitted=%lu", Dev->Resets,
                   IntelRead32(Dev, INTEL_REG_PRB0_HEAD), Dev->RingTail,
@@ -342,27 +356,43 @@ NTSTATUS Gen3Reset(_Inout_ INTEL_HW_DEVICE* Dev)
     return STATUS_SUCCESS;
 }
 
-VOID Gen3SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
+// Which pipe sends to this port, if any does
+static const INTEL_PIPE* PortPipe(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Port)
+{
+    for (ULONG i = 0; i < Dev->PipeCount; ++i)
+    {
+        const INTEL_PIPE* P = &Dev->Pipes[i];
+        if (P->ModeSet && (P->Ports & Port) &&
+            (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE)) return P;
+    }
+    return NULL;
+}
+
+VOID Gen3SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN On)
 {
     PAGED_CODE();
 
-    if (!Dev->Powered || Dev->OutputOn == On) return;
-    // Without a running pipe there is nothing to send. Setting a mode turns the output on.
-    if (On && !(IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE)) return;
-    if (Dev->SdvoPort)
+    if (!Dev->Powered) return;
+    for (ULONG Port = INTEL_PORT_VGA; Port <= INTEL_PORT_PANEL; Port <<= 1)
     {
-        if (On) Gen3SdvoEnable(Dev);
-        else Gen3SdvoDisable(Dev);
+        if (!(Ports & Port) || !(Dev->PortsOn & Port) == !On) continue;
+        // Without a running pipe there is nothing to send. Setting a mode turns the output on.
+        if (On && !PortPipe(Dev, Port)) continue;
+        if (Port == INTEL_PORT_DVI)
+        {
+            if (On) Gen3SdvoEnable(Dev);
+            else Gen3SdvoDisable(Dev);
+        }
+        else if (Port == INTEL_PORT_PANEL) Gen3PanelPower(Dev, On);
+        else
+        {
+            // Monitors go to standby when both sync signals stop.
+            const ULONG Off = GEN3_ADPA_HSYNC_CNTL_DIS | GEN3_ADPA_VSYNC_CNTL_DIS;
+            const ULONG Adpa = IntelRead32(Dev, INTEL_REG_ADPA) & ~(GEN3_ADPA_DAC_ENABLE | Off);
+            IntelWrite32(Dev, INTEL_REG_ADPA, Adpa | (On ? GEN3_ADPA_DAC_ENABLE : Off));
+            IntelPostingRead32(Dev, INTEL_REG_ADPA);
+        }
+        Dev->PortsOn = On ? Dev->PortsOn | Port : Dev->PortsOn & ~Port;
+        IGFX_LOG_INFO("%s monitor %s", Port == INTEL_PORT_DVI ? "DVI" : Port == INTEL_PORT_VGA ? "VGA" : "Panel", On ? "on" : "off");
     }
-    else if (Dev->Panel) Gen3PanelPower(Dev, On);
-    else
-    {
-        // Monitors go to standby when both sync signals stop.
-        const ULONG Off = GEN3_ADPA_HSYNC_CNTL_DIS | GEN3_ADPA_VSYNC_CNTL_DIS;
-        const ULONG Adpa = IntelRead32(Dev, INTEL_REG_ADPA) & ~(GEN3_ADPA_DAC_ENABLE | Off);
-        IntelWrite32(Dev, INTEL_REG_ADPA, Adpa | (On ? GEN3_ADPA_DAC_ENABLE : Off));
-        IntelPostingRead32(Dev, INTEL_REG_ADPA);
-    }
-    Dev->OutputOn = On;
-    IGFX_LOG_INFO("Monitor %s", On ? "on" : "off");
 }

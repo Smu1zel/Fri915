@@ -349,18 +349,21 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateOverlay(_Inout_ DXGKARG_CREATEOVERLAY* pCre
 {
     PAGED_CODE();
 
-    if (pCreateOverlay == NULL || pCreateOverlay->VidPnSourceId >= MAX_VIEWS) return STATUS_INVALID_PARAMETER;
+    if (pCreateOverlay == NULL || pCreateOverlay->VidPnSourceId >= m_HwDevice.PipeCount) return STATUS_INVALID_PARAMETER;
+    if (m_Overlay != NULL) return STATUS_NOT_SUPPORTED; // It may be on the other screen
     IGFX_OVERLAY_OBJECT* Overlay = new (BDD_POOL_TYPE::NonPaged) IGFX_OVERLAY_OBJECT;
     if (Overlay == NULL) return STATUS_NO_MEMORY;
     RtlZeroMemory(Overlay, sizeof(*Overlay));
     Overlay->Adapter = this;
+    Overlay->Shown.Pipe = pCreateOverlay->VidPnSourceId;
     const NTSTATUS Status = UpdateOverlay(Overlay, &pCreateOverlay->OverlayInfo);
     if (!NT_SUCCESS(Status))
     {
+        IntelHwSetOverlay(&m_HwDevice, NULL);
         delete Overlay;
         return Status;
     }
-    pCreateOverlay->hOverlay = Overlay;
+    pCreateOverlay->hOverlay = m_Overlay = Overlay;
     return STATUS_SUCCESS;
 }
 
@@ -396,6 +399,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::DestroyOverlay(_In_ IGFX_OVERLAY_OBJECT* Overlay)
     PAGED_CODE();
 
     IntelHwSetOverlay(&m_HwDevice, NULL);
+    m_Overlay = NULL;
     delete Overlay;
     return STATUS_SUCCESS;
 }
@@ -551,7 +555,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
     if (!p) return STATUS_INVALID_PARAMETER;
     if (p->Flags.Flip)
     {
-        if (m_HwDevice.Flip.ShadowWanted) IntelHwReserveShadow(&m_HwDevice);
+        for (ULONG i = 0; i < m_HwDevice.PipeCount; ++i)
+            if (m_HwDevice.Pipes[i].Flip.ShadowWanted) IntelHwReserveShadow(&m_HwDevice, i);
         return STATUS_SUCCESS;
     }
     if (p->Flags.Blt == p->Flags.ColorFill || p->Flags.LinearToSrgb ||
@@ -578,7 +583,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
         return STATUS_GRAPHICS_CANNOTCOLORCONVERT;
     // Only the screen is ever turned.
     const BOOLEAN toScreen = ((const IGFX_ALLOCATION*)dst.hDeviceSpecificAllocation)->IsPrimary;
-    const ULONG turn = p->Flags.Rotate ? TurnsOf(m_CurrentModes[0].Rotation) : 0;
+    const IGFX_ALLOCATION* screen = (const IGFX_ALLOCATION*)
+        (toScreen || !b->Copy ? dst : p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX]).hDeviceSpecificAllocation;
+    const ULONG screenSource = screen && screen->IsPrimary && screen->SourcePlusOne ? screen->SourcePlusOne - 1 : 0;
+    const ULONG turn = p->Flags.Rotate ? TurnsOf(m_CurrentModes[screenSource].Rotation) : 0;
     b->Turn = toScreen ? turn : 0;
     RECT d = p->DstRect;
     RECT s = p->SrcRect;
@@ -740,7 +748,8 @@ static bool DescribePicture(const IGFX_EXEC_PICTURE& from, const DXGKARG_RENDER*
     out.Height = a->Height;
     out.Pitch = a->Pitch;
     out.Bits = a->BitsPerPixel;
-    out.Set = 1;
+    out.Pipe = a->SourcePlusOne - 1;
+    out.Set = a->SourcePlusOne != 0; // Else the stream does the copy
     return true;
 }
 
@@ -1418,13 +1427,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CollectDbgInfo(_In_ CONST DXGKARG_COLLECTDBGINFO*
 
 NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceAddress(_In_ CONST DXGKARG_SETVIDPNSOURCEADDRESS* pSetVidPnSourceAddress)
 {
-    if ((pSetVidPnSourceAddress == NULL) || (pSetVidPnSourceAddress->VidPnSourceId >= MAX_VIEWS))
+    if ((pSetVidPnSourceAddress == NULL) || (pSetVidPnSourceAddress->VidPnSourceId >= m_HwDevice.PipeCount))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
     ULONG ApertureOffset = m_HwDevice.VidMmApertureOffset + pSetVidPnSourceAddress->PrimaryAddress.LowPart;
-    const IGFX_ALLOCATION* Primary = (const IGFX_ALLOCATION*)pSetVidPnSourceAddress->hAllocation;
+    IGFX_ALLOCATION* Primary = (IGFX_ALLOCATION*)pSetVidPnSourceAddress->hAllocation;
+    if (Primary) Primary->SourcePlusOne = pSetVidPnSourceAddress->VidPnSourceId + 1;
     ULONG Pitch = Primary && Primary->IsPrimary ? Primary->Pitch :
                   m_CurrentModes[pSetVidPnSourceAddress->VidPnSourceId].DispInfo.Pitch;
 
@@ -1443,7 +1453,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceAddress(_In_ CONST DXGKARG_SETVIDPN
     const NTSTATUS Status = IntelHwSetPrimarySurface(&m_HwDevice, pSetVidPnSourceAddress->VidPnSourceId, ApertureOffset, Pitch,
                                                      pSetVidPnSourceAddress->Flags.FlipImmediate != 0);
     // Scale the picture right away. The next refresh would be one too late.
-    if (m_HwDevice.Scaled) m_DxgkInterface.DxgkCbQueueDpc(m_DxgkInterface.DeviceHandle);
+    if (m_HwDevice.Pipes[pSetVidPnSourceAddress->VidPnSourceId].Scaled) m_DxgkInterface.DxgkCbQueueDpc(m_DxgkInterface.DeviceHandle);
     return Status;
 }
 
@@ -1454,8 +1464,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetScanLine(_Inout_ DXGKARG_GETSCANLINE* pGetScan
         return STATUS_INVALID_PARAMETER;
     }
 
-    ULONG ScanLine = IntelHwGetScanLine(&m_HwDevice, 0);
-    ULONG VActive = m_CurrentModes[0].DispInfo.Height;
+    ULONG Source = 0;
+    while (Source + 1 < m_HwDevice.PipeCount && !(TargetsOf(Source) & (1u << pGetScanLine->VidPnTargetId))) ++Source;
+    ULONG ScanLine = IntelHwGetScanLine(&m_HwDevice, Source);
+    ULONG VActive = m_CurrentModes[Source].DispInfo.Height;
     if (VActive == 0)
     {
         VActive = 768;

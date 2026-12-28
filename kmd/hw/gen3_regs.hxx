@@ -31,8 +31,9 @@ Environment:
 #define GEN3_RING_MASK                  (GEN3_RING_SIZE - 1u)
 #define GEN3_GTT_VIDMM_BASE             (9u * 1024u * 1024u)   // VidMm aperture segment starts at +9 MB
 #define GEN3_GTT_HWS_OFFSET             (GEN3_GTT_VIDMM_BASE - 4096u) // Status page on G33-class parts
-#define GEN3_CURSOR_SIZE                (64u * 1024u)          // Mouse pointer images
-#define GEN3_GTT_CURSOR_OFFSET          (GEN3_GTT_VIDMM_BASE - 128u * 1024u) // G33-class parts
+#define GEN3_CURSOR_PIPE_SIZE           (64u * 1024u)          // Mouse pointer images of one pipe
+#define GEN3_CURSOR_SIZE                (INTEL_MAX_PIPES * GEN3_CURSOR_PIPE_SIZE)
+#define GEN3_GTT_CURSOR_OFFSET          (GEN3_GTT_VIDMM_BASE - 192u * 1024u) // G33-class parts
 #define GEN3_GTT_OVERLAY_OFFSET         (GEN3_GTT_VIDMM_BASE - 64u * 1024u) // Settings of the overlay, one page, same parts
 #define GEN3_PIPEDSL_LINE_MASK          0x00000FFFu
 
@@ -42,6 +43,7 @@ constexpr ULONG Gen3PteAddress(ULONGLONG Phys)
 {
     return (ULONG)(Phys & 0xFFFFF000ull) | (ULONG)(Phys >> 28 & 0xF0);
 }
+
 static_assert(Gen3PteAddress(0xFFFFF000ull) == 0xFFFFF000u && Gen3PteAddress(0x100000000ull) == 0x10u &&
               Gen3PteAddress(0xF23456000ull) == 0x234560F0u, "Page table entries");
 
@@ -105,6 +107,8 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 #define GEN3_HOTPLUG_SDVOB              (1u << 26)
 #define GEN3_HOTPLUG_SDVOC              (1u << 25)
 #define GEN3_HOTPLUG_VGA                (1u << 9)
+#define GEN3_HOTPLUG_VGA_SENSE          (1u << 3)   // Look for a monitor now. Goes back to 0 when done.
+#define GEN3_HOTPLUG_VGA_SEEN           (3u << 8)   // In the status: what it found
 #define GEN3_HOTPLUG_VGA_SETTINGS       (1u << 8 | 1u << 5) // Longer pulses, compare with half the voltage
 
 // GPIO bit-bang control. Lines are open drain: drive low or release.
@@ -173,6 +177,7 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 #define GEN3_DISPPLANE_BGRX888          (6u << 26)
 #define GEN3_DISPPLANE_SEL_PIPE_A       (0u << 24)
 #define GEN3_DISPPLANE_SEL_PIPE_B       (1u << 24)
+#define GEN3_PLANE_B                    (INTEL_REG_DSPBCNTR - INTEL_REG_DSPACNTR)
 
 // CURACNTR modes, 64x64 with 32 bits per pixel. In the masked mode a top byte of 0 is
 // transparent, 0xFF shows the color and all others invert the screen (tried on a Q35).
@@ -196,6 +201,7 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 
 // SDVOB / SDVOC port bits
 #define GEN3_SDVO_ENABLE                (1u << 31)
+#define GEN3_SDVO_PIPE_B                (1u << 30)
 #define GEN3_SDVO_PORT_MULTIPLY_SHIFT   23      // 915 only
 #define GEN3_SDVO_PHASE_SELECT          (9u << 19)
 #define GEN3_SDVO_BORDER_ENABLE         (1u << 7)

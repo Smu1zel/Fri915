@@ -24,7 +24,7 @@ VOID Gen3OverlayCleanup(_Inout_ INTEL_HW_DEVICE* Dev);
 NTSTATUS Gen3SetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay);
 
 // Off while the pipe is reprogrammed or blanked, and before it stops. Windows' last request is kept.
-VOID Gen3OverlayAllow(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Allowed);
+VOID Gen3OverlayAllow(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ BOOLEAN Allowed);
 
 // The ring has stopped, and a reset of the chip follows.
 VOID Gen3OverlayLost(_Inout_ INTEL_HW_DEVICE* Dev);

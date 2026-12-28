@@ -24,11 +24,11 @@ VOID Gen3CursorInit(_Inout_ INTEL_HW_DEVICE* Dev);
 VOID Gen3CursorCleanup(_Inout_ INTEL_HW_DEVICE* Dev);
 
 // Off while the pipe is reprogrammed or blanked. Windows' last request is kept.
-VOID Gen3CursorAllow(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Allowed);
+VOID Gen3CursorAllow(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ BOOLEAN Allowed);
 
-NTSTATUS Gen3SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
-NTSTATUS Gen3SetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
-VOID Gen3CursorTurn(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Turn);
+NTSTATUS Gen3SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
+NTSTATUS Gen3SetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
+VOID Gen3CursorTurn(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Turn);
 
 // For the bug check path: any IRQL, no lock.
 VOID Gen3KillPointer(_In_ INTEL_HW_DEVICE* Dev);

@@ -303,37 +303,104 @@ NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* E
     return STATUS_NO_SUCH_DEVICE;
 }
 
-NTSTATUS Gen3ReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
+static VOID LogEdid(_In_ PCSTR Name, _In_ const INTEL_MONITOR* Monitor)
 {
     PAGED_CODE();
 
-    if (Dev->MmioBase == NULL) return STATUS_DEVICE_NOT_READY;
-    if (Dev->Panel) return Gen3ReadPanelEdid(Dev, Edid);
-
-    // Both halves of a DVI-I socket may share either set of pins. Try the usual ones of
-    // this output first and skip a monitor that belongs to the other one.
-    const BOOLEAN Dvi = Dev->SdvoPort != 0;
-    BOOLEAN Ok = FALSE, Sdvo = FALSE;
-    for (ULONG i = 0; i < 2 && !Ok; ++i)
+    IGFX_LOG_INFO("%s: %s", Name, Monitor->HasEdid ? "monitor with an EDID" : Monitor->Connected ? "monitor without an EDID" : "nothing");
+    for (ULONG i = 0; Monitor->HasEdid && i < 128; i += 16)
     {
-        Sdvo = (i == 0) ? Dvi : !Dvi;
-        if (Sdvo && Dev->SdvoDdcBus == 0) continue; // No encoder
-        Ok = ReadEdidOver(Dev, Sdvo ? INTEL_REG_GPIOE : INTEL_REG_GPIOA, Edid) && EdidIsDigital(Edid) == Dvi;
-    }
-    if (!Ok) RtlZeroMemory(Edid, 128);
-    IGFX_LOG_INFO("EDID for %s: %s", Dvi ? "DVI" : "VGA", !Ok ? "none" : Sdvo ? "through the encoder" : "analog pins");
-    for (ULONG i = 0; Ok && i < 128; i += 16)
-    {
-        const UCHAR* e = Edid + i;
+        const UCHAR* e = Monitor->Edid + i;
         IGFX_LOG_INFO("  %02X: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", i,
                       e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[9], e[10], e[11], e[12], e[13], e[14], e[15]);
     }
-    return Ok ? STATUS_SUCCESS : STATUS_NO_SUCH_DEVICE;
 }
 
-// DVI needs a monitor with a digital EDID, which the DVI standard demands. Everything
-// else is VGA. On a DVI-I socket the encoder also senses a monitor on the analog pins, and
-// the port registers may hold what this driver wrote before a restart (seen on an SX280).
+// Is something on the analog pins that takes a signal? 945 and later measure that by themselves.
+static BOOLEAN SenseVga(_In_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (!Dev->ChipInfo->HasDpllMultiplier) return FALSE;
+    // It also reports a change, which is none.
+    const ULONG Mask = IntelRead32(Dev, INTEL_REG_IMR);
+    IntelWrite32(Dev, INTEL_REG_IMR, Mask | GEN3_IRQ_HOTPLUG);
+    const ULONG Before = IntelRead32(Dev, INTEL_REG_HOTPLUG_EN) & ~GEN3_HOTPLUG_VGA_SENSE;
+    IntelWrite32(Dev, INTEL_REG_HOTPLUG_EN, Before | GEN3_HOTPLUG_VGA_SETTINGS | GEN3_HOTPLUG_VGA_SENSE);
+    BOOLEAN Done = FALSE;
+    for (ULONG Waited = 0; Waited < 1000 && !Done; Waited += 5)
+    {
+        SdvoDelay(5);
+        Done = !(IntelRead32(Dev, INTEL_REG_HOTPLUG_EN) & GEN3_HOTPLUG_VGA_SENSE);
+    }
+    const ULONG Found = IntelRead32(Dev, INTEL_REG_HOTPLUG_STAT);
+    IntelWrite32(Dev, INTEL_REG_HOTPLUG_EN, Before);
+    IntelWrite32(Dev, INTEL_REG_HOTPLUG_STAT, Found);
+    IntelPostingRead32(Dev, INTEL_REG_HOTPLUG_STAT);
+    IntelWrite32(Dev, INTEL_REG_IIR, GEN3_IRQ_HOTPLUG);
+    IntelWrite32(Dev, INTEL_REG_IMR, Mask);
+    IntelPostingRead32(Dev, INTEL_REG_IMR);
+    IGFX_LOG_INFO("Sensing VGA: %08X%s", Found, Done ? "" : ", no answer");
+    return Done && (Found & GEN3_HOTPLUG_VGA_SEEN);
+}
+
+static BOOLEAN SdvoAttached(_In_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    UCHAR Reply[2] = { 0, 0 };
+    return SdvoCommand(Dev, SDVO_GET_ATTACHED_DISPLAYS, NULL, 0, Reply, sizeof(Reply)) &&
+           ((Reply[0] | (Reply[1] << 8)) & Dev->SdvoOutput) != 0;
+}
+
+// DVI needs a monitor with a digital EDID, which the DVI standard demands. Everything else is
+// VGA. On a DVI-I socket both halves may share either set of pins, and the encoder also senses
+// a monitor on the analog ones, so what it says is not enough (seen on an SX280).
+VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Out_ INTEL_MONITOR* Dvi)
+{
+    PAGED_CODE();
+
+    RtlZeroMemory(Vga, sizeof(*Vga));
+    RtlZeroMemory(Dvi, sizeof(*Dvi));
+    UCHAR Analog[128], Link[128];
+    BOOLEAN OnAnalog = ReadEdidOver(Dev, INTEL_REG_GPIOA, Analog);
+    BOOLEAN OnLink = FALSE, Attached = FALSE;
+    if (Dev->SdvoPort)
+    {
+        Attached = SdvoAttached(Dev);
+        // A failed read costs a DVI monitor its picture, so give one that is sensed more time.
+        for (ULONG Try = 0; Try < (Attached && !OnAnalog ? 3u : 1u) && !OnLink; ++Try)
+        {
+            if (Try) SdvoDelay(50);
+            OnLink = ReadEdidOver(Dev, INTEL_REG_GPIOE, Link);
+        }
+    }
+    const BOOLEAN Sensed = SenseVga(Dev);
+
+    if (OnLink)
+    {
+        INTEL_MONITOR* Owner = EdidIsDigital(Link) ? Dvi : Vga;
+        Owner->HasEdid = TRUE;
+        RtlCopyMemory(Owner->Edid, Link, 128);
+        // The other half of the same socket, or the same pins twice
+        if (OnAnalog && RtlCompareMemory(Link, Analog, 128) == 128) OnAnalog = FALSE;
+    }
+    if (OnAnalog)
+    {
+        // A digital EDID on the analog pins is a DVI monitor, or a converter behind VGA.
+        const BOOLEAN IsDvi = EdidIsDigital(Analog) && Dev->SdvoPort && !Dvi->HasEdid && (Attached || !Sensed);
+        INTEL_MONITOR* Owner = IsDvi ? Dvi : Vga;
+        Owner->HasEdid = TRUE;
+        RtlCopyMemory(Owner->Edid, Analog, 128);
+    }
+    Dvi->Connected = Dvi->HasEdid;
+    Vga->Connected = Vga->HasEdid || Sensed;
+    LogEdid("VGA", Vga);
+    if (Dev->SdvoPort) LogEdid("DVI", Dvi);
+}
+
+// Is there a panel, and which encoder drives DVI? The port registers may hold what this driver
+// wrote before a restart, so they say nothing.
 VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -355,30 +422,39 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
     if (Dev->ChipInfo->HasPanelPort && Gen3PanelLit(Dev)) return;
     const BOOLEAN DacOn = (IntelRead32(Dev, INTEL_REG_ADPA) & GEN3_ADPA_DAC_ENABLE) != 0;
 
+    // Of two encoders the one with a monitor
+    ULONG First = RTL_NUMBER_OF(Candidates);
+    BOOLEAN Attached;
     for (ULONG i = 0; i < RTL_NUMBER_OF(Candidates); ++i)
     {
-        BOOLEAN Attached;
-        UCHAR Edid[128];
         if (!SdvoProbe(Dev, Candidates[i].Port, Candidates[i].Slave, &Attached)) continue;
-        // A failed read costs a DVI monitor its picture, so give one that is sensed more time.
+        if (First == RTL_NUMBER_OF(Candidates)) First = i;
         for (ULONG Try = 0; Try < (Attached ? 3u : 1u); ++Try)
         {
+            UCHAR Edid[128];
             if (Try) SdvoDelay(50);
-            if (!NT_SUCCESS(Gen3ReadEdid(Dev, Edid))) continue;
-            IGFX_LOG_INFO("Using DVI on SDVO%c", Candidates[i].Port == INTEL_REG_SDVOB ? 'B' : 'C');
+            if ((!ReadEdidOver(Dev, INTEL_REG_GPIOE, Edid) || !EdidIsDigital(Edid)) &&
+                (!ReadEdidOver(Dev, INTEL_REG_GPIOA, Edid) || !EdidIsDigital(Edid))) continue;
+            IGFX_LOG_INFO("DVI monitor on SDVO%c", Candidates[i].Port == INTEL_REG_SDVOB ? 'B' : 'C');
             return;
         }
-        Dev->SdvoPort = 0;
     }
 
-    // Nothing else is lit, for example after the monitor was off or another driver was replaced.
+    // Nothing is lit, for example after the monitor was off or another driver was replaced.
     if (Dev->ChipInfo->HasPanelPort && !DacOn)
     {
         UCHAR Edid[128];
-        if (NT_SUCCESS(Gen3ReadPanelEdid(Dev, Edid)) && Gen3PanelFromEdid(Dev, Edid)) return;
-        if (Gen3PanelWakeEdid(Dev, Edid) && Gen3PanelFromEdid(Dev, Edid)) return;
+        if ((NT_SUCCESS(Gen3ReadPanelEdid(Dev, Edid)) && Gen3PanelFromEdid(Dev, Edid)) ||
+            (Gen3PanelWakeEdid(Dev, Edid) && Gen3PanelFromEdid(Dev, Edid)))
+        {
+            Dev->SdvoPort = Dev->SdvoDdcBus = 0;
+            return;
+        }
     }
-    IGFX_LOG_INFO("Using analog VGA output");
+    if (First < RTL_NUMBER_OF(Candidates) && SdvoProbe(Dev, Candidates[First].Port, Candidates[First].Slave, &Attached))
+        IGFX_LOG_INFO("DVI on SDVO%c, no monitor there yet", Candidates[First].Port == INTEL_REG_SDVOB ? 'B' : 'C');
+    else
+        Dev->SdvoPort = Dev->SdvoDdcBus = 0; // Only VGA
 }
 
 BOOLEAN Gen3WatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
@@ -428,36 +504,6 @@ ULONG Gen3SeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
     return Seen;
 }
 
-BOOLEAN Gen3FindOutput(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid, _Out_ BOOLEAN* Changed)
-{
-    PAGED_CODE();
-
-    *Changed = FALSE;
-    if (NT_SUCCESS(Gen3ReadEdid(Dev, Edid))) return TRUE;
-    if (Dev->ChipInfo->HasPanelPort) return FALSE; // Never away from what a laptop started with
-
-    const ULONG Port = Dev->SdvoPort;
-    const USHORT Output = Dev->SdvoOutput;
-    const UCHAR Slave = Dev->SdvoSlave, Bus = Dev->SdvoDdcBus;
-    Gen3DetectOutput(Dev);
-    const ULONG NewPort = Dev->SdvoPort;
-    const USHORT NewOutput = Dev->SdvoOutput;
-    const UCHAR NewSlave = Dev->SdvoSlave, NewBus = Dev->SdvoDdcBus;
-    const BOOLEAN Found = NewPort != Port && NT_SUCCESS(Gen3ReadEdid(Dev, Edid));
-    Dev->SdvoPort = Port;
-    Dev->SdvoOutput = Output;
-    Dev->SdvoSlave = Slave;
-    Dev->SdvoDdcBus = Bus;
-    if (!Found) return FALSE;
-    Gen3SetOutput(Dev, FALSE);
-    Dev->SdvoPort = NewPort;
-    Dev->SdvoOutput = NewOutput;
-    Dev->SdvoSlave = NewSlave;
-    Dev->SdvoDdcBus = NewBus;
-    *Changed = TRUE;
-    return TRUE;
-}
-
 ULONG Gen3SdvoMultiplier(_In_ ULONG PixelClockKHz)
 {
     PAGED_CODE();
@@ -477,7 +523,7 @@ VOID Gen3SdvoDisable(_Inout_ INTEL_HW_DEVICE* Dev)
     }
 }
 
-NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing, _In_ ULONG Multiplier)
+NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ const INTEL_DISPLAY_TIMING* Timing, _In_ ULONG Multiplier)
 {
     PAGED_CODE();
 
@@ -532,7 +578,7 @@ NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_
 
     ULONG Port = IntelRead32(Dev, Dev->SdvoPort);
     Port &= (Dev->SdvoPort == INTEL_REG_SDVOB) ? GEN3_SDVOB_PRESERVE : GEN3_SDVOC_PRESERVE;
-    Port |= GEN3_SDVO_PHASE_SELECT | GEN3_SDVO_BORDER_ENABLE;
+    Port |= GEN3_SDVO_PHASE_SELECT | GEN3_SDVO_BORDER_ENABLE | (PipeB ? GEN3_SDVO_PIPE_B : 0);
     if (!Dev->ChipInfo->HasDpllMultiplier) Port |= (Multiplier - 1) << GEN3_SDVO_PORT_MULTIPLY_SHIFT;
     SdvoWritePort(Dev, Dev->SdvoPort, Port);
     return Ok ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;

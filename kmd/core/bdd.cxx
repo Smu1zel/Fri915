@@ -31,6 +31,8 @@ BASIC_DISPLAY_DRIVER::BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceOb
     RtlZeroMemory(m_CurrentModes, sizeof(m_CurrentModes));
     RtlZeroMemory(&m_DeviceInfo, sizeof(m_DeviceInfo));
     RtlZeroMemory(&m_HwDevice, sizeof(m_HwDevice));
+    RtlZeroMemory(m_Monitors, sizeof(m_Monitors));
+    m_Overlay = NULL;
     m_LastCompletedFence = 0;
     m_VSyncEnabled = FALSE;
     m_MonitorThread = NULL;
@@ -76,7 +78,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
     RtlCopyMemory(&m_StartInfo, pDxgkStartInfo, sizeof(m_StartInfo));
     RtlCopyMemory(&m_DxgkInterface, pDxgkInterface, sizeof(m_DxgkInterface));
     RtlZeroMemory(m_CurrentModes, sizeof(m_CurrentModes));
-    m_CurrentModes[0].DispInfo.TargetId = D3DDDI_ID_UNINITIALIZED;
+    for (ULONG i = 0; i < MAX_VIEWS; ++i) m_CurrentModes[i].DispInfo.TargetId = D3DDDI_ID_UNINITIALIZED;
 
     // Get device information from OS.
     NTSTATUS Status = m_DxgkInterface.DxgkCbGetDeviceInformation(m_DxgkInterface.DeviceHandle, &m_DeviceInfo);
@@ -108,32 +110,28 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
 
     IntelHwDumpState(&m_HwDevice);
 
-    // Read before choosing the initial mode. Missing EDID keeps the fallback table. The monitor
-    // and the output may have changed since an earlier start.
-    m_Flags.EDID_Attempted = m_Flags.EDID_Retrieved = FALSE;
-    m_Flags.EDID_ValidHeader = m_Flags.EDID_ValidChecksum = FALSE;
-    if (!m_Flags.EDID_Attempted)
-    {
-        GetEdid(0);
-    }
-
+    // Read before choosing the initial mode. Missing EDID keeps the fallback table. The monitors
+    // may have changed since an earlier start.
+    ReadMonitors();
     // Initialize initial DispInfo from our preferred fallback mode + VidMm aperture window.
     // In Full WDDM 1.1 mode, VidMm allocates primary surfaces in Segment 1 (GTT Aperture)
     // and CommitVidPn / SetVidPnSourceAddress program Pipe A and Plane A directly.
-    const INTEL_DISPLAY_TIMING* Pref = IntelHwGetPreferredFallbackMode();
+    ULONG First = 0;
+    while (First + 1 < ChildCount() && !m_Monitors[First].Connected) ++First;
+    const INTEL_DISPLAY_TIMING* Pref = IntelHwPreferredMode(&m_Monitors[First].Modes);
     RtlZeroMemory(&(m_CurrentModes[0].DispInfo), sizeof(m_CurrentModes[0].DispInfo));
     m_CurrentModes[0].DispInfo.Width = Pref->HActive;
     m_CurrentModes[0].DispInfo.Height = Pref->VActive;
     m_CurrentModes[0].DispInfo.Pitch = Pref->Pitch;
     m_CurrentModes[0].DispInfo.ColorFormat = D3DDDIFMT_A8R8G8B8;
     m_CurrentModes[0].DispInfo.PhysicAddress.QuadPart = m_HwDevice.AperturePhys.QuadPart + m_HwDevice.VidMmApertureOffset;
-    m_CurrentModes[0].DispInfo.TargetId = 0;
+    m_CurrentModes[0].DispInfo.TargetId = First;
     m_CurrentModes[0].DispInfo.AcpiId = m_HwDevice.Panel ? m_PanelAcpiUid : 0;
 
     m_Flags.DriverStarted = TRUE;
     StartMonitorThread();
-    *pNumberOfViews = MAX_VIEWS;
-    *pNumberOfChildren = MAX_CHILDREN;
+    *pNumberOfViews = m_HwDevice.PipeCount;
+    *pNumberOfChildren = ChildCount();
 
     IGFX_LOG_INFO("StartDevice OK (Full WDDM 1.1): Views=%lu, Children=%lu", *pNumberOfViews, *pNumberOfChildren);
 
@@ -490,8 +488,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetPowerState(_In_  ULONG              HardwareUi
     }
     else
     {
-        IGFX_LOG_INFO("SetPowerState(monitor, D%u, action %u)", DevicePowerState - PowerDeviceD0, ActionType);
-        IntelHwSetOutput(&m_HwDevice, DevicePowerState == PowerDeviceD0);
+        IGFX_LOG_INFO("SetPowerState(monitor %u, D%u, action %u)", HardwareUid, DevicePowerState - PowerDeviceD0, ActionType);
+        if (HardwareUid >= ChildCount()) return STATUS_INVALID_PARAMETER;
+        IntelHwSetOutput(&m_HwDevice, m_HwDevice.MonitorPorts[HardwareUid], DevicePowerState == PowerDeviceD0);
         return STATUS_SUCCESS;
     }
 }
@@ -507,21 +506,20 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildRelations(_Out_writes_bytes_(ChildRelat
     ULONG ChildRelationsCount = (ChildRelationsSize / sizeof(DXGK_CHILD_DESCRIPTOR)) - 1;
     BDD_ASSERT(ChildRelationsCount <= MAX_CHILDREN);
 
-    for (UINT ChildIndex = 0; ChildIndex < ChildRelationsCount; ++ChildIndex)
+    for (UINT ChildIndex = 0; ChildIndex < min(ChildRelationsCount, ChildCount()); ++ChildIndex)
     {
+        const ULONG Port = m_HwDevice.MonitorPorts[ChildIndex];
         pChildRelations[ChildIndex].ChildDeviceType = TypeVideoOutput;
         pChildRelations[ChildIndex].ChildCapabilities.HpdAwareness =
             m_HwDevice.Panel ? HpdAwarenessAlwaysConnected : HpdAwarenessInterruptible;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.InterfaceTechnology =
-            m_HwDevice.Panel ? D3DKMDT_VOT_INTERNAL : m_HwDevice.SdvoPort ? D3DKMDT_VOT_DVI : D3DKMDT_VOT_HD15;
+            Port == INTEL_PORT_PANEL ? D3DKMDT_VOT_INTERNAL : Port == INTEL_PORT_DVI ? D3DKMDT_VOT_DVI : D3DKMDT_VOT_HD15;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
         pChildRelations[ChildIndex].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
         pChildRelations[ChildIndex].AcpiUid = m_HwDevice.Panel ? m_PanelAcpiUid : 0;
         pChildRelations[ChildIndex].ChildUid = ChildIndex;
+        IGFX_LOG_INFO("Child %u: %s", ChildIndex, Port == INTEL_PORT_PANEL ? "internal panel" : Port == INTEL_PORT_DVI ? "DVI" : "VGA");
     }
-
-    IGFX_LOG_INFO("QueryChildRelations OK: Count=%lu (%s)", ChildRelationsCount,
-                  m_HwDevice.Panel ? "internal panel" : m_HwDevice.SdvoPort ? "DVI" : "VGA");
     return STATUS_SUCCESS;
 }
 
@@ -538,8 +536,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryChildStatus(_Inout_ DXGK_CHILD_STATUS* pChil
     {
         case StatusConnection:
         {
-            // Always connected, see monitor.cxx
-            pChildStatus->HotPlug.Connected = IsDriverActive();
+            // See monitor.cxx
+            pChildStatus->HotPlug.Connected = IsDriverActive() && pChildStatus->ChildUid < ChildCount() &&
+                                              m_Monitors[pChildStatus->ChildUid].Connected;
             IGFX_LOG_INFO("QueryChildStatus(ChildUid=%u, StatusConnection) -> Connected=%u",
                           pChildStatus->ChildUid, pChildStatus->HotPlug.Connected);
             return STATUS_SUCCESS;
@@ -569,13 +568,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryDeviceDescriptor(_In_    ULONG              
     BDD_ASSERT(pDeviceDescriptor != NULL);
     BDD_ASSERT(ChildUid < MAX_CHILDREN);
 
-    // If we haven't successfully retrieved an EDID yet (invalid ones are ok, so long as it was retrieved)
-    if (!m_Flags.EDID_Attempted)
-    {
-        GetEdid(ChildUid);
-    }
-
-    if (!m_Flags.EDID_Retrieved || !m_Flags.EDID_ValidHeader || !m_Flags.EDID_ValidChecksum)
+    if (ChildUid >= ChildCount() || !m_Monitors[ChildUid].HasEdid)
     {
         // Report no EDID if a valid one wasn't retrieved
         return STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED;
@@ -584,7 +577,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryDeviceDescriptor(_In_    ULONG              
     {
         // Only the base block is supported
         RtlCopyMemory(pDeviceDescriptor->DescriptorBuffer,
-                      m_EDIDs[ChildUid],
+                      m_Monitors[ChildUid].Edid,
                       min(pDeviceDescriptor->DescriptorLength, EDID_V1_BLOCK_SIZE));
 
         return STATUS_SUCCESS;
@@ -618,7 +611,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->MaxAllocationListSlotId = IGFX_EXEC_MAX_RELOCS;
             pDriverCaps->ApertureSegmentCommitLimit = m_HwDevice.VidMmApertureSize;
             // Windows draws larger pointers itself.
-            if (m_HwDevice.CursorCpuBase != NULL)
+            if (m_HwDevice.Pipes[0].CursorCpuBase != NULL)
             {
                 pDriverCaps->MaxPointerWidth = INTEL_POINTER_SIDE;
                 pDriverCaps->MaxPointerHeight = INTEL_POINTER_SIDE;
@@ -868,8 +861,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetPointerPosition(_In_ CONST DXGKARG_SETPOINTERP
     BDD_ASSERT(pSetPointerPosition != NULL);
     BDD_ASSERT(pSetPointerPosition->VidPnSourceId < MAX_VIEWS);
 
-    return IntelHwSetPointerPosition(&m_HwDevice, pSetPointerPosition->X, pSetPointerPosition->Y,
-                                     pSetPointerPosition->Flags.Visible != 0);
+    return IntelHwSetPointerPosition(&m_HwDevice, pSetPointerPosition->VidPnSourceId, pSetPointerPosition->X,
+                                     pSetPointerPosition->Y, pSetPointerPosition->Flags.Visible != 0);
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::SetPointerShape(_In_ CONST DXGKARG_SETPOINTERSHAPE* pSetPointerShape)
@@ -879,7 +872,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetPointerShape(_In_ CONST DXGKARG_SETPOINTERSHAP
     BDD_ASSERT(pSetPointerShape != NULL);
     BDD_ASSERT(pSetPointerShape->VidPnSourceId < MAX_VIEWS);
 
-    return IntelHwSetPointerShape(&m_HwDevice, pSetPointerShape);
+    return IntelHwSetPointerShape(&m_HwDevice, pSetPointerShape->VidPnSourceId, pSetPointerShape);
 }
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
 NTSTATUS BASIC_DISPLAY_DRIVER::PresentDisplayOnly(_In_ CONST DXGKARG_PRESENT_DISPLAYONLY* pPresentDisplayOnly)
@@ -976,7 +969,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryVidPnHWCapability(_Inout_ DXGKARG_QUERYVIDPN
 
     pVidPnHWCaps->VidPnHWCaps.DriverRotation             = 0; // The picture is shown as it is
     pVidPnHWCaps->VidPnHWCaps.DriverScaling              = 0; // BDD does not support scaling
-    pVidPnHWCaps->VidPnHWCaps.DriverCloning              = 0; // BDD does not support clone
+    pVidPnHWCaps->VidPnHWCaps.DriverCloning              = 0; // The outputs show the same picture without help
     pVidPnHWCaps->VidPnHWCaps.DriverColorConvert         = 1; // BDD does color conversions in software
     pVidPnHWCaps->VidPnHWCaps.DriverLinkedAdapaterOutput = 0; // BDD does not support linked adapters
     pVidPnHWCaps->VidPnHWCaps.DriverRemoteDisplay        = 0; // BDD does not support remote displays
@@ -1015,32 +1008,47 @@ VOID BASIC_DISPLAY_DRIVER::FixTiming(_In_reads_opt_(128) const UCHAR* Edid)
     IGFX_LOG_INFO("Fixed timing %lux%lu: status=0x%08X", Width, Height, Status);
 }
 
-NTSTATUS BASIC_DISPLAY_DRIVER::GetEdid(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId)
+static BOOLEAN IsEdidGood(_In_ const INTEL_MONITOR* Monitor)
+{
+    PAGED_CODE();
+    return Monitor->HasEdid && IsEdidHeaderValid(Monitor->Edid) && IsEdidChecksumValid(Monitor->Edid);
+}
+
+// This monitor is there now. With the display locked.
+VOID BASIC_DISPLAY_DRIVER::TakeMonitor(_In_ ULONG Child, _In_ const INTEL_MONITOR* Now)
 {
     PAGED_CODE();
 
-    BDD_ASSERT_CHK(!m_Flags.EDID_Attempted);
+    IGFX_MONITOR* m = &m_Monitors[Child];
+    m->HasEdid = IsEdidGood(Now);
+    if (m->HasEdid) RtlCopyMemory(m->Edid, Now->Edid, sizeof(m->Edid));
+    IntelHwSetupModes(&m_HwDevice, m->HasEdid ? m->Edid : NULL, &m->Modes);
+}
 
-    NTSTATUS Status = STATUS_SUCCESS;
-    RtlZeroMemory(m_EDIDs[TargetId], sizeof(m_EDIDs[TargetId]));
+VOID BASIC_DISPLAY_DRIVER::ReadMonitors(VOID)
+{
+    PAGED_CODE();
 
-
-    m_Flags.EDID_Attempted = TRUE;
-
-    Status = IntelHwReadEdid(&m_HwDevice, m_EDIDs[TargetId]);
-    if (NT_SUCCESS(Status))
-    {
-        m_Flags.EDID_Retrieved = TRUE;
-        m_Flags.EDID_ValidHeader = IsEdidHeaderValid(m_EDIDs[TargetId]);
-        m_Flags.EDID_ValidChecksum = IsEdidChecksumValid(m_EDIDs[TargetId]);
-    }
-    IGFX_LOG_INFO("EDID status=0x%08X header=%u checksum=%u", Status,
-                  m_Flags.EDID_ValidHeader, m_Flags.EDID_ValidChecksum);
-    const UCHAR* Edid = (m_Flags.EDID_ValidHeader && m_Flags.EDID_ValidChecksum) ? m_EDIDs[TargetId] : NULL;
+    INTEL_MONITOR Now[INTEL_MAX_MONITORS];
+    IntelHwFindMonitors(&m_HwDevice, Now);
+    const UCHAR* Edid = NULL;
+    for (ULONG i = 0; i < ChildCount() && !Edid; ++i)
+        if (IsEdidGood(&Now[i])) Edid = Now[i].Edid;
     FixTiming(Edid);
-    IntelHwSetupModes(&m_HwDevice, Edid);
+    if (m_HwDevice.Fixed) IntelHwFindMonitors(&m_HwDevice, Now); // There is only one now
 
-    return Status;
+    // Some screens have no EDID, and not every chip can tell whether they are there. So a machine
+    // with one output always has a monitor, and if there is none at all it is at the last one, VGA.
+    BOOLEAN Any = FALSE;
+    for (ULONG i = 0; i < ChildCount(); ++i)
+    {
+        TakeMonitor(i, &Now[i]);
+        m_Monitors[i].Connected = Now[i].Connected;
+        Any = Any || Now[i].Connected;
+    }
+    if (!Any) m_Monitors[ChildCount() - 1].Connected = TRUE;
+    for (ULONG i = 0; i < ChildCount(); ++i)
+        IGFX_LOG_INFO("Monitor %lu: connected=%u EDID=%u", i, m_Monitors[i].Connected, m_Monitors[i].HasEdid);
 }
 
 VOID BASIC_DISPLAY_DRIVER::BlackOutScreen(D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
@@ -1227,6 +1235,15 @@ D3DDDI_VIDEO_PRESENT_SOURCE_ID BASIC_DISPLAY_DRIVER::FindSourceForTarget(D3DDDI_
     return DefaultToZero ? 0 : D3DDDI_ID_UNINITIALIZED;
 }
 
+ULONG BASIC_DISPLAY_DRIVER::TargetsOf(_In_ ULONG SourceId) const
+{
+    if (m_HwDevice.PipeCount == 1) return 1;
+    ULONG Targets = 0;
+    for (ULONG i = 0; i < MAX_CHILDREN; ++i)
+        if (m_HwDevice.Pipes[SourceId].Ports & m_HwDevice.MonitorPorts[i]) Targets |= 1u << i;
+    return Targets;
+}
+
 VOID BASIC_DISPLAY_DRIVER::DpcRoutine(VOID)
 {
     static ULONG s_DpcLogCount = 0;
@@ -1250,7 +1267,7 @@ VOID BASIC_DISPLAY_DRIVER::DpcRoutine(VOID)
     }
 #endif
 
-    if (m_HwDevice.Flip.CopyWanted) IntelHwCopyPicture(&m_HwDevice);
+    if (m_HwDevice.Pipes[0].Flip.CopyWanted || m_HwDevice.Pipes[1].Flip.CopyWanted) IntelHwCopyPicture(&m_HwDevice);
     if (InterlockedExchange(&m_HwDevice.MonitorEvents, 0)) KeSetEvent(&m_MonitorEvent, IO_NO_INCREMENT, FALSE);
 
     m_DxgkInterface.DxgkCbNotifyDpc((HANDLE)m_DxgkInterface.DeviceHandle);
@@ -1288,17 +1305,22 @@ BOOLEAN BASIC_DISPLAY_DRIVER::InterruptRoutine(_In_  ULONG MessageNumber)
         m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &NotifyData);
     }
 
-    if (Events & INTEL_HW_EVENT_VSYNC)
+    for (ULONG Source = 0; Source < m_HwDevice.PipeCount; ++Source)
     {
-        // The address tells dxgkrnl which queued flip has reached the screen.
-        RtlZeroMemory(&NotifyData, sizeof(NotifyData));
-        NotifyData.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
-        NotifyData.CrtcVsync.VidPnTargetId = 0;
-        NotifyData.CrtcVsync.PhysicalAddress.QuadPart = m_HwDevice.Flip.Shown.Surface - m_HwDevice.VidMmApertureOffset;
-        NotifyData.CrtcVsync.PhysicalAdapterMask = 1;
-        m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &NotifyData);
+        if (!(Events & (Source ? INTEL_HW_EVENT_VSYNC2 : INTEL_HW_EVENT_VSYNC))) continue;
+        const ULONG Targets = TargetsOf(Source);
+        for (ULONG Target = 0; Target < MAX_CHILDREN; ++Target)
+        {
+            if (!(Targets & (1u << Target))) continue;
+            // The address tells dxgkrnl which queued flip has reached the screen.
+            RtlZeroMemory(&NotifyData, sizeof(NotifyData));
+            NotifyData.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+            NotifyData.CrtcVsync.VidPnTargetId = Target;
+            NotifyData.CrtcVsync.PhysicalAddress.QuadPart = m_HwDevice.Pipes[Source].Flip.Shown.Surface - m_HwDevice.VidMmApertureOffset;
+            NotifyData.CrtcVsync.PhysicalAdapterMask = 1;
+            m_DxgkInterface.DxgkCbNotifyInterrupt(m_DxgkInterface.DeviceHandle, &NotifyData);
+        }
     }
-
     if (Events)
     {
         m_DxgkInterface.DxgkCbQueueDpc(m_DxgkInterface.DeviceHandle);

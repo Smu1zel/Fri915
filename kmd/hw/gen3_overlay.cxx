@@ -118,21 +118,23 @@ static VOID StopOverlay(_Inout_ INTEL_HW_DEVICE* Dev)
 static VOID ShowOverlay(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     if (Dev->OverlayPage == NULL) return;
+    const INTEL_PIPE* P = &Dev->Pipes[Dev->Overlay.Pipe];
+    if (Dev->OverlayPipe != P->Index) StopOverlay(Dev); // There is only one
     // The chip cannot do it while the pipe sends pixels in pairs.
-    const ULONG Pipe = Dev->Powered ? IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) : 0;
-    const BOOLEAN Possible = Dev->OverlayWanted && Dev->OverlayAllowed && (Pipe & GEN3_PIPECONF_ENABLE) &&
+    const ULONG Pipe = Dev->Powered ? IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF)) : 0;
+    const BOOLEAN Possible = Dev->OverlayWanted && P->OverlayAllowed && (Pipe & GEN3_PIPECONF_ENABLE) &&
                              !(Pipe & GEN3_PIPECONF_DOUBLE_WIDE);
-    GEN3_OVERLAY_SCREEN Screen = { Dev->ScreenWidth, Dev->ScreenHeight, 0, Dev->PipeB, Dev->ScanBits == 16 && !Dev->Scaled };
-    if (Possible && Dev->Panel && Dev->HActive > 1024 && (IntelRead32(Dev, INTEL_REG_PFIT_CONTROL) & (1u << 31)))
+    GEN3_OVERLAY_SCREEN Screen = { P->ScreenWidth, P->ScreenHeight, 0, P->PipeB, P->ScanBits == 16 && !P->Scaled };
+    if (Possible && Dev->Panel && P->HActive > 1024 && (IntelRead32(Dev, INTEL_REG_PFIT_CONTROL) & (1u << 31)))
         Screen.Ratio = IntelRead32(Dev, INTEL_REG_PFIT_RATIOS) >> 20;
     const INTEL_OVERLAY& o = Dev->Overlay;
     RECT Dst = o.Dst;
-    if (Dev->Scaled)
+    if (P->Scaled)
     {
-        Dst.left = Gen3PlacePoint(Dst.left, Dev->HActive, Dev->PlaceWidth, Dev->PlaceX);
-        Dst.right = Gen3PlacePoint(Dst.right, Dev->HActive, Dev->PlaceWidth, Dev->PlaceX);
-        Dst.top = Gen3PlacePoint(Dst.top, Dev->VActive, Dev->PlaceHeight, Dev->PlaceY);
-        Dst.bottom = Gen3PlacePoint(Dst.bottom, Dev->VActive, Dev->PlaceHeight, Dev->PlaceY);
+        Dst.left = Gen3PlacePoint(Dst.left, P->HActive, P->PlaceWidth, P->PlaceX);
+        Dst.right = Gen3PlacePoint(Dst.right, P->HActive, P->PlaceWidth, P->PlaceX);
+        Dst.top = Gen3PlacePoint(Dst.top, P->VActive, P->PlaceHeight, P->PlaceY);
+        Dst.bottom = Gen3PlacePoint(Dst.bottom, P->VActive, P->PlaceHeight, P->PlaceY);
     }
     if (!Possible || !Gen3OverlayBuild(o.Info, o.Src, Dst, o.Offset, Screen, Dev->OverlayDraft))
     {
@@ -147,6 +149,7 @@ static VOID ShowOverlay(_Inout_ INTEL_HW_DEVICE* Dev)
         const ULONG Packet[] = { GEN3_MI_OVERLAY_ON, Dev->OverlayHwAddress | GEN3_OVERLAY_LOAD_FILTER,
                                  GEN3_MI_WAIT_FOR_OVERLAY, GEN3_MI_NOOP };
         Dev->OverlayOn = TRUE;
+        Dev->OverlayPipe = P->Index;
         if (!Gen3SwitchOverlay(Dev, Packet, RTL_NUMBER_OF(Packet)))
         {
             // Too much work before it. The picture appears at the next change.
@@ -171,26 +174,26 @@ NTSTATUS Gen3SetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERL
 {
     PAGED_CODE();
 
-    if (Dev->OverlayPage == NULL) return STATUS_NOT_SUPPORTED;
+    if (Dev->OverlayPage == NULL || (Overlay != NULL && Overlay->Pipe >= Dev->PipeCount)) return STATUS_NOT_SUPPORTED;
     ExAcquireFastMutex(&Dev->OverlayMutex);
     Dev->OverlayWanted = Overlay != NULL;
     if (Overlay != NULL) Dev->Overlay = *Overlay;
     ShowOverlay(Dev);
     ExReleaseFastMutex(&Dev->OverlayMutex);
-    return Overlay != NULL && Dev->Powered && (IntelRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_DOUBLE_WIDE) ?
+    return Overlay != NULL && Dev->Powered && (IntelRead32(Dev, Gen3PipeReg(&Dev->Pipes[Overlay->Pipe], INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_DOUBLE_WIDE) ?
            STATUS_NOT_SUPPORTED : STATUS_SUCCESS;
 }
 
-VOID Gen3OverlayAllow(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Allowed)
+VOID Gen3OverlayAllow(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ BOOLEAN Allowed)
 {
     PAGED_CODE();
 
     if (Dev->OverlayPage == NULL) return;
     ExAcquireFastMutex(&Dev->OverlayMutex);
-    if (Dev->OverlayAllowed != Allowed)
+    if (P->OverlayAllowed != Allowed)
     {
-        Dev->OverlayAllowed = Allowed;
-        ShowOverlay(Dev);
+        P->OverlayAllowed = Allowed;
+        if (Dev->Overlay.Pipe == P->Index) ShowOverlay(Dev);
     }
     ExReleaseFastMutex(&Dev->OverlayMutex);
 }
@@ -200,6 +203,7 @@ VOID Gen3OverlayLost(_Inout_ INTEL_HW_DEVICE* Dev)
     PAGED_CODE();
 
     ExAcquireFastMutex(&Dev->OverlayMutex);
-    Dev->OverlayOn = Dev->OverlayAllowed = FALSE;
+    Dev->OverlayOn = FALSE;
+    for (ULONG i = 0; i < Dev->PipeCount; ++i) Dev->Pipes[i].OverlayAllowed = FALSE;
     ExReleaseFastMutex(&Dev->OverlayMutex);
 }

@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "screen.h"
 
 typedef struct { HDC dc; UINT adapter; LUID luid; UINT source; } OPEN_ADAPTER;
 typedef struct { UINT adapter, device, source; } WAIT_BLANK;
@@ -40,7 +41,7 @@ int main(void)
       int late = 60;
       if (set == DISP_CHANGE_SUCCESSFUL) {
          Sleep(300);
-         OPEN_ADAPTER a = { .dc = GetDC(NULL) };
+         OPEN_ADAPTER a = { .dc = main_screen() };
          if (open(&a) == 0) {
             const WAIT_BLANK w = { a.adapter, 0, a.source };
             LONG hr = wait(&w);
@@ -61,7 +62,7 @@ int main(void)
             }
             close(&a.adapter);
          }
-         ReleaseDC(NULL, a.dc);
+         DeleteDC(a.dc);
       }
       const BOOL ok = set == DISP_CHANGE_SUCCESSFUL && GetSystemMetrics(SM_CXSCREEN) == (int)width &&
                       GetSystemMetrics(SM_CYSCREEN) == (int)height && late <= 6 &&

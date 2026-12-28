@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "screen.h"
 
 static int checks, failures;
 
@@ -137,7 +138,7 @@ int main(int argc, char **argv)
       printf("%d checks, %d failures\n", checks, failures);
       return failures != 0;
    }
-   HDC dc = GetDC(NULL);
+   HDC dc = main_screen();
    check(GetDeviceGammaRamp(dc, before), "read the ramp");
    if (argc > 3 && !strcmp(argv[1], "show")) {
       scale(wanted, atoi(argv[2]), atoi(argv[2]), atoi(argv[2]));
@@ -161,7 +162,7 @@ int main(int argc, char **argv)
       }
    }
    check(SetDeviceGammaRamp(dc, before), "put the ramp back");
-   ReleaseDC(NULL, dc);
+   DeleteDC(dc);
    printf("%d checks, %d failures\n", checks, failures);
    return failures != 0;
 }

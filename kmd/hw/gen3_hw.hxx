@@ -24,11 +24,11 @@ Environment:
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID);
 
-// The register of the pipe in use, given the one of pipe A. For the clock, the timing, the
-// status, the palette and the pointer. Plane A feeds either pipe.
-static __forceinline ULONG Gen3PipeReg(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Reg)
+// The register of this pipe, given the one of pipe A. For the clock, the timing, the status, the
+// palette and the pointer.
+static __forceinline ULONG Gen3PipeReg(_In_ const INTEL_PIPE* P, _In_ ULONG Reg)
 {
-    if (!Dev->PipeB) return Reg;
+    if (!P->PipeB) return Reg;
     if (Reg == INTEL_REG_DPLL_A) return INTEL_REG_DPLL_B;
     if (Reg == INTEL_REG_FPA0 || Reg == INTEL_REG_FPA1) return Reg + (INTEL_REG_FPB0 - INTEL_REG_FPA0);
     if (Reg < INTEL_REG_HTOTAL_A) return Reg + 0x800; // Palette
@@ -36,19 +36,31 @@ static __forceinline ULONG Gen3PipeReg(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULO
     return Reg + (INTEL_REG_HTOTAL_B - INTEL_REG_HTOTAL_A);
 }
 
-static __forceinline ULONG Gen3PipeEvent(_In_ const INTEL_HW_DEVICE* Dev)
+// The same for the plane. Either plane can feed either pipe.
+static __forceinline ULONG Gen3PlaneReg(_In_ const INTEL_PIPE* P, _In_ ULONG Reg)
 {
-    return Dev->PipeB ? GEN3_IRQ_PIPE_B_EVENT : GEN3_IRQ_PIPE_A_EVENT;
+    return Reg + P->PlaneBase;
+}
+
+static __forceinline ULONG Gen3PipeEvent(_In_ const INTEL_PIPE* P)
+{
+    return P->PipeB ? GEN3_IRQ_PIPE_B_EVENT : GEN3_IRQ_PIPE_A_EVENT;
+}
+
+static __forceinline ULONG Gen3PipeEvents(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    ULONG Events = 0;
+    for (ULONG i = 0; i < Dev->PipeCount; ++i) Events |= Gen3PipeEvent(&Dev->Pipes[i]);
+    return Events;
 }
 
 // Shared with gen3_power.cxx. The ring starts empty, while nothing is submitted.
 VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev);
 VOID Gen3EnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable);
-
 // Refuse new work, and wait for a copy that a DPC may be writing to the ring.
 VOID Gen3StopSubmission(_Inout_ INTEL_HW_DEVICE* Dev);
 
-// Start held work now. Needed whenever the pipe stops, as no interrupt would do it.
+// Start held work now. Needed whenever a pipe stops, as no interrupt would do it.
 VOID Gen3ReleaseRing(_Inout_ INTEL_HW_DEVICE* Dev);
 VOID Gen3GetChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev, _Out_writes_(2) ULONG* Value);
 VOID Gen3RestoreChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev);

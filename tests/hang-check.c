@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../common/igfx_shared.h"
+#include "screen.h"
 
 enum { SMALL = 64, LARGE = 2048 };
 enum { COLOR = 1, VERTEX, BUFFERS }; // Allocation list slots
@@ -581,7 +582,7 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    open.hDc = CreateDCA("DISPLAY", NULL, NULL, NULL);
+    open.hDc = main_screen();
     must("OpenAdapter", D3DKMTOpenAdapterFromHdc(&open));
     adapter = open.hAdapter;
     if (*mode == 'p') return probe(n, argc > 3 ? atoi(argv[3]) : 1000);

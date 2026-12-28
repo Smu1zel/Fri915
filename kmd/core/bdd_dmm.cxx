@@ -19,6 +19,23 @@ D3DDDIFORMAT gBddPixelFormats[] = {
     D3DDDIFMT_R5G6B5
 };
 
+// The targets that show this source in a topology, one bit each
+static ULONG PathTargets(_In_ CONST DXGK_VIDPNTOPOLOGY_INTERFACE* Interface, _In_ D3DKMDT_HVIDPNTOPOLOGY Topology,
+                         _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
+{
+    PAGED_CODE();
+
+    SIZE_T Count = 0;
+    if (!NT_SUCCESS(Interface->pfnGetNumPathsFromSource(Topology, SourceId, &Count))) return 0;
+    ULONG Targets = 0;
+    for (SIZE_T i = 0; i < Count; ++i)
+    {
+        D3DDDI_VIDEO_PRESENT_TARGET_ID Target = D3DDDI_ID_UNINITIALIZED;
+        if (NT_SUCCESS(Interface->pfnEnumPathTargetsFromSource(Topology, SourceId, i, &Target)) && Target < MAX_CHILDREN) Targets |= 1u << Target;
+    }
+    return Targets;
+}
+
 // TODO: Need to also check pinned modes and the path parameters, not just topology
 NTSTATUS BASIC_DISPLAY_DRIVER::IsSupportedVidPn(_Inout_ DXGKARG_ISSUPPORTEDVIDPN* pIsSupportedVidPn)
 {
@@ -68,7 +85,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::IsSupportedVidPn(_Inout_ DXGKARG_ISSUPPORTEDVIDPN
                            Status, hVidPnTopology, SourceId);
             return Status;
         }
-        else if (NumPathsFromSource > MAX_CHILDREN)
+        else if (NumPathsFromSource > ChildCount() || (NumPathsFromSource > 1 && !IntelCanClone(&m_HwDevice)))
         {
             // This VidPn is not supported, which has already been set as the default
             return STATUS_SUCCESS;
@@ -110,8 +127,16 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RecommendMonitorModes(_In_ CONST DXGKARG_RECOMMEN
 {
     PAGED_CODE();
 
-    IGFX_LOG_INFO("RecommendMonitorModes(TargetId=%u)", pRecommendMonitorModes->VideoPresentTargetId);
-    return AddSingleMonitorMode(pRecommendMonitorModes);
+    const UINT Target = pRecommendMonitorModes->VideoPresentTargetId;
+    IGFX_LOG_INFO("RecommendMonitorModes(TargetId=%u)", Target);
+    if (Target >= ChildCount()) return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
+    const NTSTATUS Status = AddMonitorModes(pRecommendMonitorModes, m_Monitors[Target].Modes, FALSE);
+    if (!NT_SUCCESS(Status) || !IntelCanClone(&m_HwDevice) || !m_Monitors[1 - Target].Connected) return Status;
+
+    // Clones run with one timing, and Windows leaves out every size whose timing is not here for both.
+    INTEL_MODES Shared;
+    ModesOf(3, &Shared);
+    return AddMonitorModes(pRecommendMonitorModes, Shared, TRUE);
 }
 
 // Tell DMM about all the modes, etc. that are supported
@@ -218,7 +243,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVI
 
                 // Add the appropriate modes to the source mode set
                 {
-                    Status = AddSingleSourceMode(pVidPnSourceModeSetInterface, hVidPnSourceModeSet, pVidPnPresentPath->VidPnSourceId);
+                    Status = AddSingleSourceMode(pVidPnSourceModeSetInterface, hVidPnSourceModeSet,
+                                                 PathTargets(pVidPnTopologyInterface, hVidPnTopology, pVidPnPresentPath->VidPnSourceId));
                 }
 
                 if (!NT_SUCCESS(Status))
@@ -286,7 +312,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVI
                     break;
                 }
 
-                Status = AddSingleTargetMode(pVidPnTargetModeSetInterface, hVidPnTargetModeSet, pVidPnPinnedSourceModeInfo, pVidPnPresentPath->VidPnSourceId);
+                Status = AddSingleTargetMode(pVidPnTargetModeSetInterface, hVidPnTargetModeSet, pVidPnPinnedSourceModeInfo,
+                                             PathTargets(pVidPnTopologyInterface, hVidPnTopology, pVidPnPresentPath->VidPnSourceId));
 
                 if (!NT_SUCCESS(Status))
                 {
@@ -389,7 +416,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVI
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate270 = 1;
 
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM1_3_PATH_INDEPENDENT_ROTATION)
-                // Since clone is not supported, should not support path-independent rotations
+                // Clones show the same memory, so there are no path-independent rotations
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Offset0 = 1;
 #endif
 
@@ -502,7 +529,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceVisibility(_In_ CONST DXGKARG_SETVI
         }
         // Never paint the memory black: it holds the desktop, and Windows does not
         // draw it again after the monitor wakes up.
-        IntelHwShowPrimary(&m_HwDevice, pSetVidPnSourceVisibility->Visible);
+        IntelHwShowPrimary(&m_HwDevice, SourceId, pSetVidPnSourceVisibility->Visible);
 
         // Store current visibility so it can be dealt with during Present call
         m_CurrentModes[SourceId].Flags.SourceNotVisible = !(pSetVidPnSourceVisibility->Visible);
@@ -511,8 +538,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceVisibility(_In_ CONST DXGKARG_SETVI
     return STATUS_SUCCESS;
 }
 
-// NOTE: The value of pCommitVidPn->MonitorConnectivityChecks is ignored, since BDD is unable to recognize whether a monitor is connected or not
-// The value of pCommitVidPn->hPrimaryAllocation is also ignored, since BDD is a display only driver and does not deal with allocations
+// MonitorConnectivityChecks and hPrimaryAllocation are ignored: a missing monitor does no harm, and the
+// address of the primary comes with SetVidPnSourceAddress.
 NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST pCommitVidPn)
 {
     PAGED_CODE();
@@ -527,7 +554,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
                   pCommitVidPn->Flags.PathPoweredOff);
 
     NTSTATUS                                 Status;
-    SIZE_T                                   NumPaths = 0;
+    ULONG                                    Targets = 0;
     D3DKMDT_HVIDPNTOPOLOGY                   hVidPnTopology = 0;
     D3DKMDT_HVIDPNSOURCEMODESET              hVidPnSourceModeSet = 0;
     CONST DXGK_VIDPN_INTERFACE*              pVidPnInterface = NULL;
@@ -560,15 +587,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
         goto CommitVidPnExit;
     }
 
-    // Find out the number of paths now, if it's 0 don't bother with source mode set and pinned mode, just clear current and then quit
-    Status = pVidPnTopologyInterface->pfnGetNumPaths(hVidPnTopology, &NumPaths);
-    if (!NT_SUCCESS(Status))
-    {
-        BDD_LOG_ERROR2("pfnGetNumPaths failed with Status = 0x%I64x, hVidPnTopology = 0x%I64x", Status, hVidPnTopology);
-        goto CommitVidPnExit;
-    }
-
-    if (NumPaths != 0)
+    // A source without a path has no mode set either.
+    Targets = PathTargets(pVidPnTopologyInterface, hVidPnTopology, pCommitVidPn->AffectedVidPnSourceId);
+    if (Targets != 0)
     {
         // Get the Source Mode Set interface so we can get the pinned mode
         Status = pVidPnInterface->pfnAcquireSourceModeSet(pCommitVidPn->hFunctionalVidPn,
@@ -612,7 +633,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
     if (pPinnedVidPnSourceModeInfo == NULL)
     {
         // Nothing to show on this source. This is how Windows turns the monitor off.
-        IntelHwSetOutput(&m_HwDevice, FALSE);
+        IntelHwStopPipe(&m_HwDevice, pCommitVidPn->AffectedVidPnSourceId);
         Status = STATUS_SUCCESS;
         goto CommitVidPnExit;
     }
@@ -623,29 +644,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
         goto CommitVidPnExit;
     }
 
-    // Get the number of paths from this source so we can loop through all paths
-    SIZE_T NumPathsFromSource = 0;
-    Status = pVidPnTopologyInterface->pfnGetNumPathsFromSource(hVidPnTopology, pCommitVidPn->AffectedVidPnSourceId, &NumPathsFromSource);
-    if (!NT_SUCCESS(Status))
+    // One mode for all paths of this source. They only differ in what they say about the picture.
+    for (ULONG TargetId = 0; TargetId < MAX_CHILDREN; ++TargetId)
     {
-        BDD_LOG_ERROR2("pfnGetNumPathsFromSource failed with Status = 0x%I64x, hVidPnTopology = 0x%I64x", Status, hVidPnTopology);
-        goto CommitVidPnExit;
-    }
+        if (!(Targets & (1u << TargetId))) continue;
 
-    // Loop through all paths to set this mode
-    for (SIZE_T PathIndex = 0; PathIndex < NumPathsFromSource; ++PathIndex)
-    {
-        // Get the target id for this path
-        D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId = D3DDDI_ID_UNINITIALIZED;
-        Status = pVidPnTopologyInterface->pfnEnumPathTargetsFromSource(hVidPnTopology, pCommitVidPn->AffectedVidPnSourceId, PathIndex, &TargetId);
-        if (!NT_SUCCESS(Status))
-        {
-            BDD_LOG_ERROR4("pfnEnumPathTargetsFromSource failed with Status = 0x%I64x, hVidPnTopology = 0x%I64x, SourceId = 0x%I64x, PathIndex = 0x%I64x",
-                            Status, hVidPnTopology, pCommitVidPn->AffectedVidPnSourceId, PathIndex);
-            goto CommitVidPnExit;
-        }
-
-        // Get the actual path info
         Status = pVidPnTopologyInterface->pfnAcquirePathInfo(hVidPnTopology, pCommitVidPn->AffectedVidPnSourceId, TargetId, &pVidPnPresentPath);
         if (!NT_SUCCESS(Status))
         {
@@ -655,12 +658,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
         }
 
         Status = IsVidPnPathFieldsValid(pVidPnPresentPath);
-        if (!NT_SUCCESS(Status))
+        if (NT_SUCCESS(Status) && Targets >> (TargetId + 1) == 0) // The last one, all are fine
         {
-            goto CommitVidPnExit;
+            Status = SetSourceModeAndPath(pPinnedVidPnSourceModeInfo, pVidPnPresentPath, Targets);
         }
-
-        Status = SetSourceModeAndPath(pPinnedVidPnSourceModeInfo, pVidPnPresentPath);
         if (!NT_SUCCESS(Status))
         {
             goto CommitVidPnExit;
@@ -675,7 +676,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
         }
         pVidPnPresentPath = NULL; // Successfully released it
     }
-
 CommitVidPnExit:
 
     NTSTATUS TempStatus;
@@ -725,7 +725,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::UpdateActiveVidPnPresentPath(_In_ CONST DXGKARG_U
     m_CurrentModes[pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.VidPnSourceId].Flags.FullscreenPresent = TRUE;
 
     m_CurrentModes[pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.VidPnSourceId].Rotation = pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.ContentTransformation.Rotation;
-    IntelHwTurnPointer(&m_HwDevice, TurnsOf(pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.ContentTransformation.Rotation));
+    IntelHwTurnPointer(&m_HwDevice, pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.VidPnSourceId,
+                       TurnsOf(pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.ContentTransformation.Rotation));
 
     return STATUS_SUCCESS;
 }
@@ -743,11 +744,11 @@ VOID BASIC_DISPLAY_DRIVER::SetGammaRamp(CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath)
     if (pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_RGB256x3x16) Gen3GammaFromRgb(*pPath->GammaRamp.Data.pRgb256x3x16, Entries);
     else if (pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_DXGI_1) Gen3GammaFromDxgi(*pPath->GammaRamp.Data.pDxgi1, Entries);
     else Gen3GammaLinear(Entries);
-    IntelHwSetGamma(&m_HwDevice, Entries);
+    IntelHwSetGamma(&m_HwDevice, pPath->VidPnSourceId, Entries);
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_MODE* pSourceMode,
-                                                    CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath)
+                                                    CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath, ULONG Targets)
 {
     PAGED_CODE();
 
@@ -756,7 +757,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     UINT Width  = pSourceMode->Format.Graphics.PrimSurfSize.cx;
     UINT Height = pSourceMode->Format.Graphics.PrimSurfSize.cy;
 
-    const INTEL_DISPLAY_TIMING* Mode = IntelHwFindFallbackMode(Width, Height);
+    INTEL_MODES Modes;
+    ModesOf(Targets, &Modes);
+    const INTEL_DISPLAY_TIMING* Mode = IntelHwFindMode(&Modes, Width, Height);
     if (Mode == NULL)
     {
         IGFX_LOG_ERR("SetSourceModeAndPath: Unsupported mode %ux%u", Width, Height);
@@ -781,13 +784,17 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     pCurrentBddMode->DispInfo.PhysicAddress.QuadPart = m_HwDevice.AperturePhys.QuadPart + Timing.FbOffset;
     pCurrentBddMode->DispInfo.TargetId = pPath->VidPnTargetId;
 
-    // Program hardware pipe, DPLL, ADPA, and primary plane.
+    ULONG Ports = 0;
+    for (ULONG i = 0; i < MAX_CHILDREN; ++i)
+        if (Targets & (1u << i)) Ports |= m_HwDevice.MonitorPorts[i];
+
+    // Program the pipe, its clock, the ports and the primary plane.
     // VidMm allocates the primary surface in Segment 1 and updates DSPABASE via SetVidPnSourceAddress.
-    IGFX_LOG_INFO("CommitVidPn -> SetSourceModeAndPath: %ux%ux%u rotation %u (TargetId=%u)", Width, Height,
-                  Timing.BitsPerPixel, pPath->ContentTransformation.Rotation, pPath->VidPnTargetId);
+    IGFX_LOG_INFO("CommitVidPn -> SetSourceModeAndPath: %ux%ux%u rotation %u (source %u, targets %lx)", Width, Height,
+                  Timing.BitsPerPixel, pPath->ContentTransformation.Rotation, pPath->VidPnSourceId, Targets);
     SetGammaRamp(pPath);
-    IntelHwTurnPointer(&m_HwDevice, TurnsOf(pCurrentBddMode->Rotation));
-    NTSTATUS Status = IntelHwSetMode(&m_HwDevice, 0, &Timing);
+    IntelHwTurnPointer(&m_HwDevice, pPath->VidPnSourceId, TurnsOf(pCurrentBddMode->Rotation));
+    NTSTATUS Status = IntelHwSetMode(&m_HwDevice, pPath->VidPnSourceId, Ports, &Timing);
     if (!NT_SUCCESS(Status))
     {
         IGFX_LOG_ERR("SetSourceModeAndPath: IntelHwSetMode(%ux%u) failed: 0x%08X", Width, Height, Status);
@@ -805,16 +812,16 @@ NTSTATUS BASIC_DISPLAY_DRIVER::IsVidPnPathFieldsValid(CONST D3DKMDT_VIDPN_PRESEN
 {
     PAGED_CODE();
 
-    if (pPath->VidPnSourceId >= MAX_VIEWS)
+    if (pPath->VidPnSourceId >= m_HwDevice.PipeCount)
     {
-        BDD_LOG_ERROR2("VidPnSourceId is 0x%I64x is too high (MAX_VIEWS is 0x%I64x)",
-                        pPath->VidPnSourceId, MAX_VIEWS);
+        BDD_LOG_ERROR2("VidPnSourceId is 0x%I64x is too high (there are 0x%I64x)",
+                        pPath->VidPnSourceId, m_HwDevice.PipeCount);
         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
     }
-    else if (pPath->VidPnTargetId >= MAX_CHILDREN)
+    else if (pPath->VidPnTargetId >= ChildCount())
     {
-        BDD_LOG_ERROR2("VidPnTargetId is 0x%I64x is too high (MAX_CHILDREN is 0x%I64x)",
-                        pPath->VidPnTargetId, MAX_CHILDREN);
+        BDD_LOG_ERROR2("VidPnTargetId is 0x%I64x is too high (there are 0x%I64x)",
+                        pPath->VidPnTargetId, ChildCount());
         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
     }
     else if (!((pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_DEFAULT) ||
@@ -913,17 +920,25 @@ static VOID PopulateVideoSignalInfo(_Out_ D3DKMDT_VIDEO_SIGNAL_INFO* SignalInfo,
     SignalInfo->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
 }
 
-NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMODESET_INTERFACE* pVidPnSourceModeSetInterface,
-                                                   D3DKMDT_HVIDPNSOURCEMODESET hVidPnSourceModeSet,
-                                                   D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
+// Clones share the timing of one pipe.
+VOID BASIC_DISPLAY_DRIVER::ModesOf(_In_ ULONG Targets, _Out_ INTEL_MODES* Modes) const
 {
     PAGED_CODE();
-    UNREFERENCED_PARAMETER(SourceId);
 
-    ULONG ModeCount = 0;
-    const INTEL_DISPLAY_TIMING* Modes = IntelHwGetFallbackModes(&ModeCount);
+    if (Targets == 3) IntelHwSharedModes(&m_Monitors[0].Modes, &m_Monitors[1].Modes, Modes);
+    else *Modes = m_Monitors[Targets == 2 ? 1 : 0].Modes;
+}
 
-    for (ULONG ModeIndex = 0; ModeIndex < ModeCount; ++ModeIndex)
+NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMODESET_INTERFACE* pVidPnSourceModeSetInterface,
+                                                   D3DKMDT_HVIDPNSOURCEMODESET hVidPnSourceModeSet,
+                                                   ULONG Targets)
+{
+    PAGED_CODE();
+
+    INTEL_MODES Modes;
+    ModesOf(Targets, &Modes);
+
+    for (ULONG ModeIndex = 0; ModeIndex < Modes.Count; ++ModeIndex)
     {
         for (UINT PelFmtIdx = 0; PelFmtIdx < ARRAYSIZE(gBddPixelFormats); ++PelFmtIdx)
         {
@@ -936,11 +951,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMO
             }
 
             pVidPnSourceModeInfo->Type = D3DKMDT_RMT_GRAPHICS;
-            pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cx = Modes[ModeIndex].HActive;
-            pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cy = Modes[ModeIndex].VActive;
+            pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cx = Modes.List[ModeIndex].HActive;
+            pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize.cy = Modes.List[ModeIndex].VActive;
             pVidPnSourceModeInfo->Format.Graphics.VisibleRegionSize = pVidPnSourceModeInfo->Format.Graphics.PrimSurfSize;
             pVidPnSourceModeInfo->Format.Graphics.Stride =
-                IgfxPitch(Modes[ModeIndex].HActive * (gBddPixelFormats[PelFmtIdx] == D3DDDIFMT_R5G6B5 ? 2 : 4));
+                IgfxPitch(Modes.List[ModeIndex].HActive * (gBddPixelFormats[PelFmtIdx] == D3DDDIFMT_R5G6B5 ? 2 : 4));
             pVidPnSourceModeInfo->Format.Graphics.PixelFormat = gBddPixelFormats[PelFmtIdx];
             pVidPnSourceModeInfo->Format.Graphics.ColorBasis = D3DKMDT_CB_SCRGB;
             pVidPnSourceModeInfo->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
@@ -964,24 +979,23 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMO
 }
 
 
-// Populate target modes from the agnostic fallback mode table (matching pinned source if set).
+// Populate target modes from the monitors' mode lists (matching pinned source if set).
 NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMODESET_INTERFACE* pVidPnTargetModeSetInterface,
                                                    D3DKMDT_HVIDPNTARGETMODESET hVidPnTargetModeSet,
                                                    _In_opt_ CONST D3DKMDT_VIDPN_SOURCE_MODE* pVidPnPinnedSourceModeInfo,
-                                                   D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
+                                                   ULONG Targets)
 {
     PAGED_CODE();
-    UNREFERENCED_PARAMETER(SourceId);
 
-    ULONG ModeCount = 0;
-    const INTEL_DISPLAY_TIMING* Modes = IntelHwGetFallbackModes(&ModeCount);
+    INTEL_MODES Modes;
+    ModesOf(Targets, &Modes);
 
-    for (ULONG ModeIndex = 0; ModeIndex < ModeCount; ++ModeIndex)
+    for (ULONG ModeIndex = 0; ModeIndex < Modes.Count; ++ModeIndex)
     {
         if (pVidPnPinnedSourceModeInfo != NULL)
         {
-            if ((Modes[ModeIndex].HActive != pVidPnPinnedSourceModeInfo->Format.Graphics.PrimSurfSize.cx) ||
-                (Modes[ModeIndex].VActive != pVidPnPinnedSourceModeInfo->Format.Graphics.PrimSurfSize.cy))
+            if ((Modes.List[ModeIndex].HActive != pVidPnPinnedSourceModeInfo->Format.Graphics.PrimSurfSize.cx) ||
+                (Modes.List[ModeIndex].VActive != pVidPnPinnedSourceModeInfo->Format.Graphics.PrimSurfSize.cy))
             {
                 continue;
             }
@@ -995,8 +1009,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMO
             return Status;
         }
 
-        PopulateVideoSignalInfo(&pVidPnTargetModeInfo->VideoSignalInfo, &Modes[ModeIndex]);
-        pVidPnTargetModeInfo->Preference = Modes[ModeIndex].Preferred ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
+        PopulateVideoSignalInfo(&pVidPnTargetModeInfo->VideoSignalInfo, &Modes.List[ModeIndex]);
+        pVidPnTargetModeInfo->Preference = Modes.List[ModeIndex].Preferred ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
 
         Status = pVidPnTargetModeSetInterface->pfnAddMode(hVidPnTargetModeSet, pVidPnTargetModeInfo);
         if (!NT_SUCCESS(Status))
@@ -1016,14 +1030,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMO
 }
 
 
-NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleMonitorMode(_In_ CONST DXGKARG_RECOMMENDMONITORMODES* CONST pRecommendMonitorModes)
+NTSTATUS BASIC_DISPLAY_DRIVER::AddMonitorModes(_In_ CONST DXGKARG_RECOMMENDMONITORMODES* CONST pRecommendMonitorModes,
+                                               _In_ CONST INTEL_MODES& Modes, _In_ BOOLEAN Clone)
 {
     PAGED_CODE();
 
-    ULONG ModeCount = 0;
-    const INTEL_DISPLAY_TIMING* Modes = IntelHwGetFallbackModes(&ModeCount);
-
-    for (ULONG ModeIndex = 0; ModeIndex < ModeCount; ++ModeIndex)
+    for (ULONG ModeIndex = 0; ModeIndex < Modes.Count; ++ModeIndex)
     {
         D3DKMDT_MONITOR_SOURCE_MODE* pMonitorSourceMode = NULL;
         NTSTATUS Status = pRecommendMonitorModes->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(pRecommendMonitorModes->hMonitorSourceModeSet, &pMonitorSourceMode);
@@ -1033,9 +1045,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleMonitorMode(_In_ CONST DXGKARG_RECOMMEND
             return Status;
         }
 
-        PopulateVideoSignalInfo(&pMonitorSourceMode->VideoSignalInfo, &Modes[ModeIndex]);
+        PopulateVideoSignalInfo(&pMonitorSourceMode->VideoSignalInfo, &Modes.List[ModeIndex]);
         pMonitorSourceMode->Origin = D3DKMDT_MCO_DRIVER;
-        pMonitorSourceMode->Preference = Modes[ModeIndex].Preferred ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
+        pMonitorSourceMode->Preference = Modes.List[ModeIndex].Preferred && !Clone ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
         pMonitorSourceMode->ColorBasis = D3DKMDT_CB_SRGB;
         pMonitorSourceMode->ColorCoeffDynamicRanges.FirstChannel = 8;
         pMonitorSourceMode->ColorCoeffDynamicRanges.SecondChannel = 8;

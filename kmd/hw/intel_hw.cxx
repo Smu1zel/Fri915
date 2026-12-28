@@ -72,49 +72,56 @@ static const INTEL_DISPLAY_TIMING g_StandardModes[] =
     { 154000,    1920,  1968,   2000,  2080, 1200,  1203,   1209,  1235, TRUE,  FALSE, FALSE },
 };
 
-// The modes on offer, with one spare slot for the monitor's own mode
-static INTEL_DISPLAY_TIMING g_Modes[RTL_NUMBER_OF(g_StandardModes) + 1];
-static ULONG g_ModeCount = 0;
+// A mode list has a spare slot for the monitor's own mode
+C_ASSERT(INTEL_MAX_MODES > RTL_NUMBER_OF(g_StandardModes));
 
-const INTEL_DISPLAY_TIMING* IntelHwGetFallbackModes(_Out_ ULONG* Count)
+const INTEL_DISPLAY_TIMING* IntelHwFindMode(_In_ const INTEL_MODES* Modes, _In_ ULONG Width, _In_ ULONG Height)
 {
     PAGED_CODE();
 
-    if (Count != NULL)
+    for (ULONG i = 0; i < Modes->Count; ++i)
     {
-        *Count = g_ModeCount;
+        const INTEL_DISPLAY_TIMING* m = &Modes->List[i];
+        if (m->HActive == Width && m->VActive == Height) return m;
     }
-    return g_Modes;
-}
-
-const INTEL_DISPLAY_TIMING* IntelHwFindFallbackMode(_In_ ULONG Width, _In_ ULONG Height)
-{
-    PAGED_CODE();
-
-    for (ULONG i = 0; i < g_ModeCount; ++i)
-    {
-        if ((g_Modes[i].HActive == Width) && (g_Modes[i].VActive == Height))
-        {
-            return &g_Modes[i];
-        }
-    }
-
     return NULL;
 }
 
-const INTEL_DISPLAY_TIMING* IntelHwGetPreferredFallbackMode(VOID)
+const INTEL_DISPLAY_TIMING* IntelHwPreferredMode(_In_ const INTEL_MODES* Modes)
 {
     PAGED_CODE();
 
-    for (ULONG i = 0; i < g_ModeCount; ++i)
+    for (ULONG i = 0; i < Modes->Count; ++i)
     {
-        if (g_Modes[i].Preferred)
-        {
-            return &g_Modes[i];
-        }
+        if (Modes->List[i].Preferred) return &Modes->List[i];
     }
+    return &Modes->List[0];
+}
 
-    return &g_Modes[0];
+VOID IntelHwSharedModes(_In_ const INTEL_MODES* First, _In_ const INTEL_MODES* Second, _Out_ INTEL_MODES* Modes)
+{
+    PAGED_CODE();
+
+    ULONG best = 0, wanted = 0;
+    Modes->Count = 0;
+    for (ULONG i = 0; i < First->Count; ++i)
+    {
+        const INTEL_DISPLAY_TIMING* a = &First->List[i];
+        const INTEL_DISPLAY_TIMING* b = IntelHwFindMode(Second, a->HActive, a->VActive);
+        if (!b) continue;
+        INTEL_DISPLAY_TIMING* m = &Modes->List[Modes->Count];
+        *m = *a;
+        m->Preferred = FALSE;
+        // The first monitor's own mode, else the second's, else 1024x768
+        const ULONG rank = a->Preferred ? 4 : b->Preferred ? 3 : a->HActive == 1024 && a->VActive == 768 ? 2 : 1;
+        if (rank > best)
+        {
+            best = rank;
+            wanted = Modes->Count;
+        }
+        ++Modes->Count;
+    }
+    if (Modes->Count) Modes->List[wanted].Preferred = TRUE;
 }
 
 const INTEL_DISPLAY_TIMING* IntelHwFindStandardTiming(_In_ ULONG Width, _In_ ULONG Height)
@@ -151,22 +158,11 @@ ULONG IntelHwSeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
     return Dev->Initialized && Dev->Ops->SeenMonitors ? Dev->Ops->SeenMonitors(Dev) : 0;
 }
 
-BOOLEAN IntelHwFindMonitor(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
+BOOLEAN IntelHwFindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL_MAX_MONITORS) INTEL_MONITOR* Monitors)
 {
     PAGED_CODE();
-    RtlZeroMemory(Edid, 128);
-    return Dev->Initialized && Dev->Ops->FindMonitor && Dev->Ops->FindMonitor(Dev, Edid);
-}
-
-NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
-{
-    PAGED_CODE();
-
-    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->ReadEdid == NULL))
-    {
-        return STATUS_NOT_SUPPORTED;
-    }
-    return Dev->Ops->ReadEdid(Dev, Edid);
+    RtlZeroMemory(Monitors, INTEL_MAX_MONITORS * sizeof(*Monitors));
+    return Dev->Initialized && Dev->Ops->FindMonitors && Dev->Ops->FindMonitors(Dev, Monitors);
 }
 
 BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_TIMING* Timing)
@@ -209,69 +205,69 @@ BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_
     return TRUE;
 }
 
-static VOID AdoptEdidMode(_In_reads_(128) const UCHAR* Edid)
+static VOID AdoptEdidMode(_In_reads_(128) const UCHAR* Edid, _Inout_ INTEL_MODES* Modes)
 {
     PAGED_CODE();
 
     INTEL_DISPLAY_TIMING m;
     if (!IntelHwParseEdid(Edid, &m)) return;
 
-    ULONG slot = g_ModeCount;
-    for (ULONG i = 0; i < g_ModeCount; ++i)
+    ULONG slot = Modes->Count;
+    for (ULONG i = 0; i < Modes->Count; ++i)
     {
-        g_Modes[i].Preferred = FALSE;
-        if ((g_Modes[i].HActive == m.HActive) && (g_Modes[i].VActive == m.VActive)) slot = i;
+        Modes->List[i].Preferred = FALSE;
+        if (Modes->List[i].HActive == m.HActive && Modes->List[i].VActive == m.VActive) slot = i;
     }
-    g_Modes[slot] = m;
-    if (slot == g_ModeCount) ++g_ModeCount;
+    Modes->List[slot] = m;
+    if (slot == Modes->Count) ++Modes->Count;
     IGFX_LOG_INFO("EDID preferred mode %lux%lu @ %lu kHz", m.HActive, m.VActive, m.PixelClockKHz);
 }
 
-static VOID SetupFixedModes(_In_ const INTEL_DISPLAY_TIMING* Fixed)
+static VOID SetupFixedModes(_In_ const INTEL_DISPLAY_TIMING* Fixed, _Out_ INTEL_MODES* Modes)
 {
     PAGED_CODE();
 
-    g_Modes[0] = *Fixed;
-    g_ModeCount = 1;
+    Modes->List[0] = *Fixed;
+    Modes->Count = 1;
     for (ULONG i = 0; i < RTL_NUMBER_OF(g_StandardModes); ++i)
     {
         const INTEL_DISPLAY_TIMING* s = &g_StandardModes[i];
         if (s->HActive > Fixed->HActive || s->VActive > Fixed->VActive ||
             (s->HActive == Fixed->HActive && s->VActive == Fixed->VActive)) continue;
         // The output keeps its clock and totals, so all modes have the same refresh rate.
-        g_Modes[g_ModeCount] = *Fixed;
-        g_Modes[g_ModeCount].HActive = s->HActive;
-        g_Modes[g_ModeCount].VActive = s->VActive;
-        ++g_ModeCount;
+        INTEL_DISPLAY_TIMING* m = &Modes->List[Modes->Count++];
+        *m = *Fixed;
+        m->HActive = s->HActive;
+        m->VActive = s->VActive;
     }
-    for (ULONG i = 0; i < g_ModeCount; ++i)
+    for (ULONG i = 0; i < Modes->Count; ++i)
     {
-        g_Modes[i].Pitch = IgfxPitch(g_Modes[i].HActive * 4);
-        g_Modes[i].BitsPerPixel = 32;
-        g_Modes[i].Preferred = i == 0;
+        Modes->List[i].Pitch = IgfxPitch(Modes->List[i].HActive * 4);
+        Modes->List[i].BitsPerPixel = 32;
+        Modes->List[i].Preferred = i == 0;
     }
-    IGFX_LOG_INFO("%lu display modes on a fixed %lux%lu", g_ModeCount, Fixed->HActive, Fixed->VActive);
+    IGFX_LOG_INFO("%lu display modes on a fixed %lux%lu", Modes->Count, Fixed->HActive, Fixed->VActive);
 }
 
-VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_opt_(128) const UCHAR* Edid)
+VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_opt_(128) const UCHAR* Edid, _Out_ INTEL_MODES* Modes)
 {
     PAGED_CODE();
 
     if (Dev->Panel || Dev->Fixed)
     {
-        SetupFixedModes(Dev->Panel ? &Dev->PanelTiming : &Dev->FixedTiming);
+        SetupFixedModes(Dev->Panel ? &Dev->PanelTiming : &Dev->FixedTiming, Modes);
         return;
     }
 
-    g_ModeCount = Edid ? INTEL_COMMON_MODES : RTL_NUMBER_OF(g_StandardModes);
-    for (ULONG i = 0; i < g_ModeCount; ++i)
+    Modes->Count = Edid ? INTEL_COMMON_MODES : RTL_NUMBER_OF(g_StandardModes);
+    for (ULONG i = 0; i < Modes->Count; ++i)
     {
-        g_Modes[i] = g_StandardModes[i];
-        g_Modes[i].Pitch = IgfxPitch(g_Modes[i].HActive * 4);
-        g_Modes[i].BitsPerPixel = 32;
+        Modes->List[i] = g_StandardModes[i];
+        Modes->List[i].Pitch = IgfxPitch(Modes->List[i].HActive * 4);
+        Modes->List[i].BitsPerPixel = 32;
     }
-    if (Edid) AdoptEdidMode(Edid);
-    IGFX_LOG_INFO("%lu display modes, %s EDID", g_ModeCount, Edid ? "with" : "without");
+    if (Edid) AdoptEdidMode(Edid, Modes);
+    IGFX_LOG_INFO("%lu display modes, %s EDID", Modes->Count, Edid ? "with" : "without");
 }
 
 const INTEL_CHIP_INFO* IntelHwLookupChip(_In_ USHORT DeviceId)
@@ -305,6 +301,7 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
     KeInitializeSpinLock(&Dev->FlipLock);
     ExInitializeFastMutex(&Dev->ShadowMutex);
     ExInitializeFastMutex(&Dev->OverlayMutex);
+    Dev->PipeCount = 1;
 
     // Read standard PCI configuration header (first 64 bytes)
     PCI_COMMON_HEADER PciHeader;
@@ -417,16 +414,18 @@ VOID IntelHwDumpState(_In_ INTEL_HW_DEVICE* Dev)
 
 NTSTATUS IntelHwSetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                         _In_    ULONG                       Pipe,
+                        _In_    ULONG                       Ports,
                         _In_    const INTEL_DISPLAY_TIMING* Timing)
 {
     PAGED_CODE();
 
-    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetMode == NULL) || (Timing == NULL))
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetMode == NULL) || (Timing == NULL) ||
+        (Pipe >= Dev->PipeCount) || (Ports == 0))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
-    return Dev->Ops->SetMode(Dev, Pipe, Timing);
+    return Dev->Ops->SetMode(Dev, Pipe, Ports, Timing);
 }
 
 VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay)
@@ -439,13 +438,23 @@ VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN
     }
 }
 
-VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On)
+VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN On)
 {
     PAGED_CODE();
 
     if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->SetOutput != NULL))
     {
-        Dev->Ops->SetOutput(Dev, On);
+        Dev->Ops->SetOutput(Dev, Ports, On);
+    }
+}
+
+VOID IntelHwStopPipe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
+{
+    PAGED_CODE();
+
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->StopPipe != NULL) && (Pipe < Dev->PipeCount))
+    {
+        Dev->Ops->StopPipe(Dev, Pipe);
     }
 }
 
@@ -491,13 +500,13 @@ NTSTATUS IntelHwSetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OV
     return Dev->Ops->SetOverlay(Dev, Overlay);
 }
 
-VOID IntelHwReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev)
+VOID IntelHwReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
 {
     PAGED_CODE();
 
-    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->ReserveShadow != NULL))
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->ReserveShadow != NULL) && (Pipe < Dev->PipeCount))
     {
-        Dev->Ops->ReserveShadow(Dev);
+        Dev->Ops->ReserveShadow(Dev, Pipe);
     }
 }
 
@@ -521,7 +530,7 @@ NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
                                   _In_    ULONG            Pitch,
                                   _In_    BOOLEAN          Immediate)
 {
-    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetPrimarySurface == NULL))
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetPrimarySurface == NULL) || (Pipe >= Dev->PipeCount))
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -537,11 +546,11 @@ VOID IntelHwCopyPicture(_Inout_ INTEL_HW_DEVICE* Dev)
     }
 }
 
-VOID IntelHwShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible)
+VOID IntelHwShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ BOOLEAN Visible)
 {
-    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->ShowPrimary != NULL))
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->ShowPrimary != NULL) && (Pipe < Dev->PipeCount))
     {
-        Dev->Ops->ShowPrimary(Dev, Visible);
+        Dev->Ops->ShowPrimary(Dev, Pipe, Visible);
     }
 }
 
@@ -574,7 +583,7 @@ NTSTATUS IntelHwGttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
 
 ULONG IntelHwGetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
 {
-    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->GetScanLine == NULL))
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->GetScanLine == NULL) || (Pipe >= Dev->PipeCount))
     {
         return 0;
     }
@@ -610,39 +619,39 @@ VOID IntelHwEnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable)
     }
 }
 
-NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape)
+NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const DXGKARG_SETPOINTERSHAPE* Shape)
 {
-    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetPointerShape == NULL))
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetPointerShape == NULL) || (Pipe >= Dev->PipeCount))
     {
         return STATUS_NOT_SUPPORTED;
     }
 
-    return Dev->Ops->SetPointerShape(Dev, Shape);
+    return Dev->Ops->SetPointerShape(Dev, Pipe, Shape);
 }
 
-NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible)
+NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible)
 {
-    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetPointerPosition == NULL))
+    if ((Dev == NULL) || !Dev->Initialized || (Dev->Ops == NULL) || (Dev->Ops->SetPointerPosition == NULL) || (Pipe >= Dev->PipeCount))
     {
         return Visible ? STATUS_NOT_SUPPORTED : STATUS_SUCCESS;
     }
 
-    return Dev->Ops->SetPointerPosition(Dev, X, Y, Visible);
+    return Dev->Ops->SetPointerPosition(Dev, Pipe, X, Y, Visible);
 }
 
-VOID IntelHwTurnPointer(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Turn)
+VOID IntelHwTurnPointer(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Turn)
 {
-    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->TurnPointer != NULL))
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->TurnPointer != NULL) && (Pipe < Dev->PipeCount))
     {
-        Dev->Ops->TurnPointer(Dev, Turn);
+        Dev->Ops->TurnPointer(Dev, Pipe, Turn);
     }
 }
 
-VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(256) const ULONG* Entries)
+VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_reads_(256) const ULONG* Entries)
 {
-    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->SetGamma != NULL))
+    if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->SetGamma != NULL) && (Pipe < Dev->PipeCount))
     {
-        Dev->Ops->SetGamma(Dev, Entries);
+        Dev->Ops->SetGamma(Dev, Pipe, Entries);
     }
 }
 

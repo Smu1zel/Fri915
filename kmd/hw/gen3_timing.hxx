@@ -216,10 +216,10 @@ inline ULONG Gen3FifoLevel(ULONG Entries, ULONG ClockKHz, ULONG BytesPerPixel)
     return Entries - Needed > 0x3F ? 0x3F : Entries - Needed;
 }
 
-// Low half: plane A, high half: plane B, both with bursts of 8. This driver uses plane A only.
-inline ULONG Gen3FifoLevels(ULONG Dsparb, ULONG ClockKHz, ULONG BytesPerPixel)
+// Low half: plane A, high half: plane B, both with bursts of 8. A clock of 0 is a plane that is off.
+inline ULONG Gen3FifoLevels(ULONG Dsparb, ULONG ClockA, ULONG BytesA, ULONG ClockB, ULONG BytesB)
 {
     const ULONG A = Dsparb & 0x7F, C = Dsparb >> 7 & 0x7F;
-    const ULONG B = C > A + 2 ? C - A - 2 : 1;
-    return 1u << 24 | 1u << 8 | (B > 0x3F ? 0x3Fu : B) << 16 | Gen3FifoLevel(A, ClockKHz, BytesPerPixel);
+    const ULONG B = C > A ? C - A : 0;
+    return 1u << 24 | 1u << 8 | Gen3FifoLevel(B, ClockB, BytesB) << 16 | Gen3FifoLevel(A, ClockA, BytesA);
 }

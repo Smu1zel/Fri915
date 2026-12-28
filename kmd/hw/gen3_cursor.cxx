@@ -28,7 +28,7 @@ Environment:
 // The display switches images at the next frame, so never write to a recent one.
 #define CURSOR_SLOTS 4u
 
-static_assert(CURSOR_BYTES * CURSOR_SLOTS == GEN3_CURSOR_SIZE, "Cursor window in the GTT");
+static_assert(CURSOR_BYTES * CURSOR_SLOTS == GEN3_CURSOR_PIPE_SIZE, "Cursor window in the GTT");
 
 VOID Gen3CursorInit(_Inout_ INTEL_HW_DEVICE* Dev)
 {
@@ -38,16 +38,16 @@ VOID Gen3CursorInit(_Inout_ INTEL_HW_DEVICE* Dev)
     Boundary.QuadPart = 0;
 
     KeInitializeSpinLock(&Dev->CursorLock);
-    Dev->CursorCpuBase = (ULONG*)MmAllocateContiguousMemorySpecifyCache(
+    ULONG* Images = (ULONG*)MmAllocateContiguousMemorySpecifyCache(
         GEN3_CURSOR_SIZE, Low, High, Boundary, MmWriteCombined);
-    if (Dev->CursorCpuBase == NULL)
+    if (Images == NULL)
     {
         IGFX_LOG_WARN("No memory for the hardware pointer");
         return;
     }
 
-    const ULONG Phys = MmGetPhysicalAddress(Dev->CursorCpuBase).LowPart;
-    Dev->CursorHwAddress = Phys;
+    const ULONG Phys = MmGetPhysicalAddress(Images).LowPart;
+    ULONG Address = Phys;
     if (Dev->ChipInfo->NeedsGfxHws)
     {
         // G33-class hardware reads the image through the GTT, older chips directly.
@@ -57,19 +57,24 @@ VOID Gen3CursorInit(_Inout_ INTEL_HW_DEVICE* Dev)
             WRITE_REGISTER_ULONG(&Pte[i], (Phys + (i << PAGE_SHIFT)) | GEN3_GTT_PTE_VALID);
         }
         (VOID)READ_REGISTER_ULONG(Pte);
-        Dev->CursorHwAddress = GEN3_GTT_CURSOR_OFFSET;
+        Address = GEN3_GTT_CURSOR_OFFSET;
+    }
+    for (ULONG i = 0; i < INTEL_MAX_PIPES; ++i)
+    {
+        Dev->Pipes[i].CursorCpuBase = Images + i * (GEN3_CURSOR_PIPE_SIZE / sizeof(ULONG));
+        Dev->Pipes[i].CursorHwAddress = Address + i * GEN3_CURSOR_PIPE_SIZE;
     }
 
     // The BIOS may have left one on either pipe.
     Gen3KillPointer(Dev);
-    IGFX_LOG_INFO("Hardware pointer images at %08X", Dev->CursorHwAddress);
+    IGFX_LOG_INFO("Hardware pointer images at %08X", Address);
 }
 
 VOID Gen3CursorCleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 {
-    if (Dev->CursorCpuBase == NULL) return;
+    if (Dev->Pipes[0].CursorCpuBase == NULL) return;
 
-    Gen3CursorAllow(Dev, FALSE);
+    for (ULONG i = 0; i < Dev->PipeCount; ++i) Gen3CursorAllow(Dev, &Dev->Pipes[i], FALSE);
     LARGE_INTEGER Interval;
     Interval.QuadPart = -10000LL * 50; // At least one frame
     KeDelayExecutionThread(KernelMode, FALSE, &Interval);
@@ -83,99 +88,100 @@ VOID Gen3CursorCleanup(_Inout_ INTEL_HW_DEVICE* Dev)
         }
         (VOID)READ_REGISTER_ULONG(Pte);
     }
-    MmFreeContiguousMemorySpecifyCache(Dev->CursorCpuBase, GEN3_CURSOR_SIZE, MmWriteCombined);
-    Dev->CursorCpuBase = NULL;
+    MmFreeContiguousMemorySpecifyCache(Dev->Pipes[0].CursorCpuBase, GEN3_CURSOR_SIZE, MmWriteCombined);
+    for (ULONG i = 0; i < INTEL_MAX_PIPES; ++i) Dev->Pipes[i].CursorCpuBase = NULL;
 }
 
 // Caller holds CursorLock. The base address goes last: it makes the other two
-// registers take effect, all together at the next frame.
-static VOID Gen3CursorApply(_Inout_ INTEL_HW_DEVICE* Dev)
+// registers take effect, all together at the next frame. Each pipe has a pointer and images of its own.
+static VOID Gen3CursorApply(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
 {
     // Windows counts in what the user sees. Turned images begin at the top left of their slot, too.
-    const LONG Wide = (LONG)Dev->CursorWidth, High = (LONG)Dev->CursorHeight;
-    const LONG Width = (Dev->CursorTurn & 1) ? High : Wide, Height = (Dev->CursorTurn & 1) ? Wide : High;
-    LONG X = Dev->CursorX;
-    LONG Y = Dev->CursorY;
-    LONG HotX = Dev->CursorHotX;
-    LONG HotY = Dev->CursorHotY;
-    if (Dev->CursorTurn == 1)
+    const LONG Wide = (LONG)P->CursorWidth, High = (LONG)P->CursorHeight;
+    const LONG Width = (P->CursorTurn & 1) ? High : Wide, Height = (P->CursorTurn & 1) ? Wide : High;
+    LONG X = P->CursorX;
+    LONG Y = P->CursorY;
+    LONG HotX = P->CursorHotX;
+    LONG HotY = P->CursorHotY;
+    if (P->CursorTurn == 1)
     {
-        X = Dev->CursorY;
-        Y = (LONG)Dev->VActive - Dev->CursorX - Wide;
-        HotX = Dev->CursorHotY;
-        HotY = Wide - 1 - Dev->CursorHotX;
+        X = P->CursorY;
+        Y = (LONG)P->VActive - P->CursorX - Wide;
+        HotX = P->CursorHotY;
+        HotY = Wide - 1 - P->CursorHotX;
     }
-    else if (Dev->CursorTurn == 2)
+    else if (P->CursorTurn == 2)
     {
-        X = (LONG)Dev->HActive - Dev->CursorX - Wide;
-        Y = (LONG)Dev->VActive - Dev->CursorY - High;
-        HotX = Wide - 1 - Dev->CursorHotX;
-        HotY = High - 1 - Dev->CursorHotY;
+        X = (LONG)P->HActive - P->CursorX - Wide;
+        Y = (LONG)P->VActive - P->CursorY - High;
+        HotX = Wide - 1 - P->CursorHotX;
+        HotY = High - 1 - P->CursorHotY;
     }
-    else if (Dev->CursorTurn == 3)
+    else if (P->CursorTurn == 3)
     {
-        X = (LONG)Dev->HActive - Dev->CursorY - High;
-        Y = Dev->CursorX;
-        HotX = High - 1 - Dev->CursorHotY;
-        HotY = Dev->CursorHotX;
+        X = (LONG)P->HActive - P->CursorY - High;
+        Y = P->CursorX;
+        HotX = High - 1 - P->CursorHotY;
+        HotY = P->CursorHotX;
     }
-    if (Dev->Scaled)
+    if (P->Scaled)
     {
         // The picture gets larger, the pointer does not. It has to point at the same thing.
-        X = Gen3PlacePoint(X + HotX, Dev->HActive, Dev->PlaceWidth, Dev->PlaceX) - HotX;
-        Y = Gen3PlacePoint(Y + HotY, Dev->VActive, Dev->PlaceHeight, Dev->PlaceY) - HotY;
+        X = Gen3PlacePoint(X + HotX, P->HActive, P->PlaceWidth, P->PlaceX) - HotX;
+        Y = Gen3PlacePoint(Y + HotY, P->VActive, P->PlaceHeight, P->PlaceY) - HotY;
     }
     // The hardware may hang when no part of the image is on the screen.
-    const BOOLEAN Show = Dev->CursorAllowed && Dev->CursorWanted && Dev->CursorMode &&
-                         X < (LONG)Dev->ScreenWidth && Y < (LONG)Dev->ScreenHeight &&
+    const BOOLEAN Show = P->CursorAllowed && P->CursorWanted && P->CursorMode &&
+                         X < (LONG)P->ScreenWidth && Y < (LONG)P->ScreenHeight &&
                          X + Width > 0 && Y + Height > 0;
-    if (!Show && !Dev->CursorShown) return;
+    if (!Show && !P->CursorShown) return;
 
-    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURACNTR), Show ? Dev->CursorMode | GEN3_CURSOR_GAMMA_ENABLE |
-                                                               (Dev->PipeB ? GEN3_CURSOR_PIPE_B : 0) : 0);
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_CURACNTR), Show ? P->CursorMode | GEN3_CURSOR_GAMMA_ENABLE |
+                                                               (P->PipeB ? GEN3_CURSOR_PIPE_B : 0) : 0);
     if (Show)
     {
         // Sign and magnitude, not two's complement
         const ULONG PosX = X < 0 ? GEN3_CURSOR_POS_SIGN | (ULONG)-X : (ULONG)X;
         const ULONG PosY = Y < 0 ? GEN3_CURSOR_POS_SIGN | (ULONG)-Y : (ULONG)Y;
-        IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURAPOS), PosY << 16 | PosX);
+        IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_CURAPOS), PosY << 16 | PosX);
     }
-    IntelWrite32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURABASE), Show ? Dev->CursorHwAddress + Dev->CursorSlot * CURSOR_BYTES : 0);
-    IntelPostingRead32(Dev, Gen3PipeReg(Dev, INTEL_REG_CURABASE));
-    Dev->CursorShown = Show;
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_CURABASE), Show ? P->CursorHwAddress + P->CursorSlot * CURSOR_BYTES : 0);
+    IntelPostingRead32(Dev, Gen3PipeReg(P, INTEL_REG_CURABASE));
+    P->CursorShown = Show;
 }
 
-VOID Gen3CursorAllow(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Allowed)
+VOID Gen3CursorAllow(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ BOOLEAN Allowed)
 {
-    if (Dev->CursorCpuBase == NULL) return;
+    if (P->CursorCpuBase == NULL) return;
     KIRQL OldIrql;
     KeAcquireSpinLock(&Dev->CursorLock, &OldIrql);
-    Dev->CursorAllowed = Allowed;
-    Gen3CursorApply(Dev);
+    P->CursorAllowed = Allowed;
+    Gen3CursorApply(Dev, P);
     KeReleaseSpinLock(&Dev->CursorLock, OldIrql);
 }
 
-NTSTATUS Gen3SetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible)
+NTSTATUS Gen3SetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible)
 {
-    if (Dev->CursorCpuBase == NULL) return Visible ? STATUS_NOT_SUPPORTED : STATUS_SUCCESS;
+    INTEL_PIPE* P = &Dev->Pipes[Pipe];
+    if (P->CursorCpuBase == NULL) return Visible ? STATUS_NOT_SUPPORTED : STATUS_SUCCESS;
     KIRQL OldIrql;
     KeAcquireSpinLock(&Dev->CursorLock, &OldIrql);
-    Dev->CursorWanted = Visible;
+    P->CursorWanted = Visible;
     if (Visible) // The position is not valid otherwise
     {
-        Dev->CursorX = X;
-        Dev->CursorY = Y;
+        P->CursorX = X;
+        P->CursorY = Y;
     }
-    Gen3CursorApply(Dev);
+    Gen3CursorApply(Dev, P);
     KeReleaseSpinLock(&Dev->CursorLock, OldIrql);
     return STATUS_SUCCESS;
 }
 
 // Puts the image into the next slot the way the desktop is turned.
-static VOID Gen3CursorDraw(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG Mode, _In_ ULONG Turn)
+static VOID Gen3CursorDraw(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG Mode, _In_ ULONG Turn)
 {
-    const ULONG Slot = (Dev->CursorSlot + 1) % CURSOR_SLOTS;
-    ULONG* Image = Dev->CursorCpuBase + Slot * (CURSOR_BYTES / sizeof(ULONG));
+    const ULONG Slot = (P->CursorSlot + 1) % CURSOR_SLOTS;
+    ULONG* Image = P->CursorCpuBase + Slot * (CURSOR_BYTES / sizeof(ULONG));
     const ULONG Across = (Turn & 1) ? Height : Width, Down = (Turn & 1) ? Width : Height;
     for (ULONG y = 0; y < CURSOR_SIDE; ++y)
     {
@@ -186,7 +192,7 @@ static VOID Gen3CursorDraw(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Width, _In_ 
             {
                 const ULONG FromX = Turn == 0 ? x : Turn == 1 ? Width - 1 - y : Turn == 2 ? Width - 1 - x : y;
                 const ULONG FromY = Turn == 0 ? y : Turn == 1 ? x : Turn == 2 ? Height - 1 - y : Height - 1 - x;
-                Value = Dev->CursorImage[FromY * CURSOR_SIDE + FromX];
+                Value = P->CursorImage[FromY * CURSOR_SIDE + FromX];
             }
             Image[y * CURSOR_SIDE + x] = Value;
         }
@@ -196,26 +202,28 @@ static VOID Gen3CursorDraw(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Width, _In_ 
 
     KIRQL OldIrql;
     KeAcquireSpinLock(&Dev->CursorLock, &OldIrql);
-    Dev->CursorSlot = Slot;
-    Dev->CursorWidth = Width;
-    Dev->CursorHeight = Height;
-    Dev->CursorMode = Mode;
-    Dev->CursorTurn = Turn;
-    Gen3CursorApply(Dev);
+    P->CursorSlot = Slot;
+    P->CursorWidth = Width;
+    P->CursorHeight = Height;
+    P->CursorMode = Mode;
+    P->CursorTurn = Turn;
+    Gen3CursorApply(Dev, P);
     KeReleaseSpinLock(&Dev->CursorLock, OldIrql);
 }
 
 // The desktop has been turned. Windows does not send the image again.
-VOID Gen3CursorTurn(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Turn)
+VOID Gen3CursorTurn(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Turn)
 {
-    if (Dev->CursorCpuBase == NULL || Dev->CursorTurn == Turn) return;
-    Gen3CursorDraw(Dev, Dev->CursorWidth, Dev->CursorHeight, Dev->CursorMode, Turn);
+    INTEL_PIPE* P = &Dev->Pipes[Pipe];
+    if (P->CursorCpuBase == NULL || P->CursorTurn == Turn) return;
+    Gen3CursorDraw(Dev, P, P->CursorWidth, P->CursorHeight, P->CursorMode, Turn);
 }
 
 // Windows never runs this together with Gen3SetPointerPosition or itself.
-NTSTATUS Gen3SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape)
+NTSTATUS Gen3SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const DXGKARG_SETPOINTERSHAPE* Shape)
 {
-    if (Dev->CursorCpuBase == NULL) return STATUS_NOT_SUPPORTED;
+    INTEL_PIPE* P = &Dev->Pipes[Pipe];
+    if (P->CursorCpuBase == NULL) return STATUS_NOT_SUPPORTED;
     const ULONG Width = Shape->Width;
     const ULONG Height = Shape->Height;
     const UCHAR* Pixels = (const UCHAR*)Shape->pPixels;
@@ -252,12 +260,12 @@ NTSTATUS Gen3SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SE
                     else Value = (Color & 0x00808080u) ? GEN3_CURSOR_INVERT : 0;
                 }
             }
-            Dev->CursorImage[y * CURSOR_SIDE + x] = Value;
+            P->CursorImage[y * CURSOR_SIDE + x] = Value;
         }
     }
-    Dev->CursorHotX = (LONG)Shape->XHot;
-    Dev->CursorHotY = (LONG)Shape->YHot;
-    Gen3CursorDraw(Dev, Width, Height, Blended ? GEN3_CURSOR_MODE_ARGB : GEN3_CURSOR_MODE_MASKED, Dev->CursorTurn);
+    P->CursorHotX = (LONG)Shape->XHot;
+    P->CursorHotY = (LONG)Shape->YHot;
+    Gen3CursorDraw(Dev, P, Width, Height, Blended ? GEN3_CURSOR_MODE_ARGB : GEN3_CURSOR_MODE_MASKED, P->CursorTurn);
     return STATUS_SUCCESS;
 }
 

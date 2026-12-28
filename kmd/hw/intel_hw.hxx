@@ -84,9 +84,36 @@ typedef struct _INTEL_DISPLAY_TIMING
 
 typedef struct _INTEL_HW_DEVICE INTEL_HW_DEVICE;
 
+// Where a monitor can be attached
+#define INTEL_PORT_VGA   1u
+#define INTEL_PORT_DVI   2u // Behind an SDVO encoder
+#define INTEL_PORT_PANEL 4u
+
+// Pictures that can be shown at the same time, and the monitors that can show them
+#define INTEL_MAX_PIPES    2u
+#define INTEL_MAX_MONITORS 2u
+
+// A port without an EDID is Connected if something else tells that there is a monitor
+struct INTEL_MONITOR
+{
+    BOOLEAN Connected;
+    BOOLEAN HasEdid;
+    UCHAR   Edid[128];
+};
+
+// What a monitor can show. The preferred mode is marked.
+#define INTEL_MAX_MODES 17u
+
+struct INTEL_MODES
+{
+    INTEL_DISPLAY_TIMING List[INTEL_MAX_MODES];
+    ULONG                Count;
+};
+
 // A surface that the display shows on top of the picture
 struct INTEL_OVERLAY
 {
+    ULONG        Pipe;
     IGFX_OVERLAY Info;     // Checked against the size of the allocation
     RECT         Src, Dst; // In the surface and on the screen
     ULONG        Offset;   // Of the allocation in the aperture
@@ -97,16 +124,15 @@ typedef struct _INTEL_HW_OPS
     NTSTATUS (*Init)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo);
     VOID     (*Cleanup)(_Inout_ INTEL_HW_DEVICE* Dev);
     VOID     (*DumpState)(_In_ INTEL_HW_DEVICE* Dev);
-    NTSTATUS (*SetMode)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const INTEL_DISPLAY_TIMING* Timing);
+    NTSTATUS (*SetMode)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Ports, _In_ const INTEL_DISPLAY_TIMING* Timing);
     NTSTATUS (*SetPrimarySurface)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Offset, _In_ ULONG Pitch, _In_ BOOLEAN Immediate);
-    VOID     (*ShowPrimary)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible);
+    VOID     (*ShowPrimary)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ BOOLEAN Visible);
     NTSTATUS (*GttMapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ PMDL Mdl, _In_ ULONG MdlPageOffset, _In_ ULONG PageCount, _In_ BOOLEAN Snooped);
     NTSTATUS (*GttUnmapPages)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ ULONG PageCount);
     ULONG    (*GetScanLine)(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
     NTSTATUS (*SubmitBlt)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt);
     BOOLEAN  (*HandleInterrupt)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEvents, _Out_ ULONG* OutCompletedFence);
     VOID     (*EnableVSync)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable);
-    NTSTATUS (*ReadEdid)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
     ULONG    (*ReadCompletedFence)(_In_ const INTEL_HW_DEVICE* Dev);
     NTSTATUS (*Preempt)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG PreemptionFenceId);
 #if DBG
@@ -115,21 +141,22 @@ typedef struct _INTEL_HW_OPS
     NTSTATUS (*Reset)(_Inout_ INTEL_HW_DEVICE* Dev);   // Of a hung GPU
     NTSTATUS (*Restart)(_Inout_ INTEL_HW_DEVICE* Dev); // Work comes again
     VOID     (*ReadState)(_In_ const INTEL_HW_DEVICE* Dev, _Out_ struct INTEL_GPU_STATE* State);
-    NTSTATUS (*SetPointerShape)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
-    NTSTATUS (*SetPointerPosition)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
-    VOID     (*TurnPointer)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Turn);
+    NTSTATUS (*SetPointerShape)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
+    NTSTATUS (*SetPointerPosition)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
+    VOID     (*TurnPointer)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Turn);
     VOID     (*KillPointer)(_In_ INTEL_HW_DEVICE* Dev);
-    VOID     (*SetGamma)(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(256) const ULONG* Entries);
+    VOID     (*SetGamma)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_reads_(256) const ULONG* Entries);
     VOID     (*SetPower)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);
-    VOID     (*SetOutput)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
+    VOID     (*SetOutput)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN On);
+    VOID     (*StopPipe)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
     VOID     (*CopyPicture)(_Inout_ INTEL_HW_DEVICE* Dev);
-    VOID     (*ReserveShadow)(_Inout_ INTEL_HW_DEVICE* Dev);
+    VOID     (*ReserveShadow)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
     VOID     (*ReleaseShadow)(_Inout_ INTEL_HW_DEVICE* Dev);
     NTSTATUS (*SetOverlay)(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay);
     NTSTATUS (*FixTiming)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing);
     BOOLEAN  (*WatchMonitors)(_Inout_ INTEL_HW_DEVICE* Dev);
     ULONG    (*SeenMonitors)(_Inout_ INTEL_HW_DEVICE* Dev);
-    BOOLEAN  (*FindMonitor)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
+    BOOLEAN  (*FindMonitors)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL_MAX_MONITORS) INTEL_MONITOR* Monitors);
     BOOLEAN  (*HasBacklight)(_In_ const INTEL_HW_DEVICE* Dev);
     NTSTATUS (*GetBrightness)(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ PUCHAR Brightness);
     NTSTATUS (*SetBrightness)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightness);
@@ -144,6 +171,59 @@ struct INTEL_GPU_STATE
     ULONG BatchAddress; // Of the last batch that the ring started before the head
     ULONG Batch[2048];
 };
+
+// One picture: a pipe, the plane that feeds it, and its pointer. Its number is that of the
+// VidPn source.
+typedef struct _INTEL_PIPE
+{
+    ULONG                  Index;
+    BOOLEAN                PipeB;           // Laptop panels need pipe B, and plane A feeds it there
+    ULONG                  PlaneBase;       // Added to the registers of plane A
+    ULONG                  Ports;           // That show it, INTEL_PORT_*
+
+    BOOLEAN                ModeSet;         // Mode is what the pipe runs with
+    BOOLEAN                Unused;          // It does, but Windows has no picture for it
+    ULONG                  WireKHz;         // Pixel clock and size of a pixel, zero while it is off
+    ULONG                  WireBytes;
+    volatile BOOLEAN       PlaneWaits;      // Off until Windows says where the picture is
+    INTEL_DISPLAY_TIMING   Mode;
+    BOOLEAN                ResetMode;       // A reset took the mode away
+    ULONG                  HActive;         // Of the picture. The pointer moves in it.
+    ULONG                  VActive;
+    ULONG                  ScanLines;       // That the pipe sends before vertical blank
+    ULONG                  ScanPitch;       // Of the mode
+    ULONG                  ScanBits;
+    BOOLEAN                Scaled;          // Right now
+    ULONG                  ScreenWidth;     // That the pipe sends. The picture has HActive and VActive.
+    ULONG                  ScreenHeight;
+    ULONG                  PlaceX, PlaceY, PlaceWidth, PlaceHeight; // Of the picture on the screen
+
+    GEN3_FLIP              Flip;            // Offsets in the aperture
+    ULONG                  WouldWaitStart;  // Where the work behind Flip.WouldWait begins in the ring
+    ULONG                  CopySequence;    // Of its last copy
+    LONGLONG               VBlankTicks;     // Length of vertical blank, performance counter
+    LONGLONG               VSyncTime;       // Of the last interrupt
+
+    // Hardware mouse pointer. Positions are of the image's top left corner.
+    ULONG*                 CursorCpuBase;   // Images. NULL if there is no hardware pointer.
+    ULONG                  CursorHwAddress; // Physical, or a GTT offset on G33
+    ULONG                  CursorSlot;      // Image in use
+    ULONG                  CursorMode;      // 0 until Windows sets a shape
+    ULONG                  CursorWidth;     // As the user sees it
+    ULONG                  CursorHeight;
+    ULONG                  CursorTurn;      // Quarter turns of the desktop, counterclockwise
+    ULONG                  CursorImage[INTEL_POINTER_SIDE * INTEL_POINTER_SIDE]; // Not turned
+    LONG                   CursorHotX;      // In the image, as the user sees it
+    LONG                   CursorHotY;
+    LONG                   CursorX;
+    LONG                   CursorY;
+    BOOLEAN                CursorWanted;    // By Windows
+    BOOLEAN                CursorAllowed;   // The pipe is running and not blanked
+    BOOLEAN                CursorShown;
+
+    BOOLEAN                OverlayAllowed;  // The pipe is running and not blanked
+    ULONG                  Gamma[256];      // Palette: red << 16 | green << 8 | blue
+} INTEL_PIPE;
 
 typedef struct _INTEL_HW_DEVICE
 {
@@ -199,14 +279,16 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  ReportedPreempt;
     ULONG                  SubmittedFence;  // Last one that Windows sent, whether or not it ran
     BOOLEAN                VSyncEnabled;
-    ULONG                  SdvoPort;        // SDVOB or SDVOC register when driving DVI, 0 for analog VGA
+    INTEL_PIPE             Pipes[INTEL_MAX_PIPES];
+    ULONG                  PipeCount;       // With one, a second port can only take over from the first
+    ULONG                  MonitorPorts[INTEL_MAX_MONITORS]; // One for each pipe, INTEL_PORT_*
+    volatile ULONG         PortsOn;         // Signal to the monitor
+    ULONG                  SdvoPort;        // SDVOB or SDVOC register of a DVI encoder, 0 without one
     USHORT                 SdvoOutput;
     UCHAR                  SdvoSlave;
     UCHAR                  SdvoDdcBus;
     BOOLEAN                MonitorIrq;      // The chip reports monitors that come and go
     volatile LONG          MonitorEvents;   // That the DPC has not seen yet
-    // Laptop panel. On Gen 3 it needs pipe B, everything else runs on pipe A. Plane A feeds both.
-    BOOLEAN                PipeB;
     BOOLEAN                Panel;           // Drives the internal panel
     BOOLEAN                PanelDither;
     INTEL_DISPLAY_TIMING   PanelTiming;     // The only one it takes
@@ -225,54 +307,26 @@ typedef struct _INTEL_HW_DEVICE
     // Flip tracking, see gen3_flip.hxx. Work that must wait stays in the ring, with all
     // that follows it, until the interrupt moves the tail.
     KSPIN_LOCK             FlipLock;        // Taken at HIGH_LEVEL outside the interrupt handler, after RingLock
-    GEN3_FLIP              Flip;            // Offsets in the aperture
     ULONG                  LateFlips;
     ULONG                  RingReady;       // Tail to write when held work may start
     ULONG                  RingHolds;
-    ULONG                  WouldWaitStart;  // Where the work behind Flip.WouldWait begins in the ring
-    ULONG                  HActive;         // Of the picture. The pointer moves in it.
-    ULONG                  VActive;
-    ULONG                  ScanLines;       // That the pipe sends before vertical blank
-    ULONG                  ScanPitch;       // Of the mode
-    ULONG                  ScanBits;
-    // Private surfaces that fast fullscreen programs are shown from
+    // Private surfaces that fast fullscreen programs are shown from. One pipe can have them.
     FAST_MUTEX             ShadowMutex;
+    ULONG                  ShadowPipe;
     ULONG                  ShadowArea;      // Aperture range kept for them, zero if there is none
     ULONG                  ShadowSize;      // Of each. Zero while there are none.
     PMDL                   ShadowMdl;
     BOOLEAN                ShadowFailed;    // Do not try again in this mode
     // A timing that never changes. Smaller modes are scaled into two private surfaces of its size.
+    // There is one pipe then.
     BOOLEAN                Fixed;
-    BOOLEAN                Scaled;          // Right now
     INTEL_DISPLAY_TIMING   FixedTiming;
     PMDL                   ScaleMdl;        // At ShadowArea, for as long as the driver runs
     PVOID                  ScaleCpuBase;
     ULONG                  ScaleSize;       // Of each
-    ULONG                  ScreenWidth;     // That the pipe sends. The picture has HActive and VActive.
-    ULONG                  ScreenHeight;
-    ULONG                  PlaceX, PlaceY, PlaceWidth, PlaceHeight; // Of the picture on the screen
-    ULONG                  CopySequence;
+    ULONG                  CopySequence;    // Of the last copy for any pipe
     ULONG                  Copies;
-    LONGLONG               VBlankTicks;     // Length of vertical blank, performance counter
-    LONGLONG               VSyncTime;       // Of the last interrupt
-
-    // Hardware mouse pointer. Positions are of the image's top left corner.
-    KSPIN_LOCK             CursorLock;
-    ULONG*                 CursorCpuBase;   // Images. NULL if there is no hardware pointer.
-    ULONG                  CursorHwAddress; // Physical, or a GTT offset on G33
-    ULONG                  CursorSlot;      // Image in use
-    ULONG                  CursorMode;      // 0 until Windows sets a shape
-    ULONG                  CursorWidth;     // As the user sees it
-    ULONG                  CursorHeight;
-    ULONG                  CursorTurn;      // Quarter turns of the desktop, counterclockwise
-    ULONG                  CursorImage[INTEL_POINTER_SIDE * INTEL_POINTER_SIDE]; // Not turned
-    LONG                   CursorHotX;      // In the image, as the user sees it
-    LONG                   CursorHotY;
-    LONG                   CursorX;
-    LONG                   CursorY;
-    BOOLEAN                CursorWanted;    // By Windows
-    BOOLEAN                CursorAllowed;   // The pipe is running and not blanked
-    BOOLEAN                CursorShown;
+    KSPIN_LOCK             CursorLock;      // For the pointers of all pipes
 
     // Hardware overlay. NULL without memory for its settings.
     FAST_MUTEX             OverlayMutex;
@@ -282,20 +336,13 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  OverlaySequence;
     INTEL_OVERLAY          Overlay;         // What Windows wants to show
     BOOLEAN                OverlayWanted;
-    BOOLEAN                OverlayAllowed;  // The pipe is running and not blanked
     BOOLEAN                OverlayOn;
+    ULONG                  OverlayPipe;     // While it is on
     ULONG                  OverlayUnderruns;
-
-    ULONG                  Gamma[256];      // Palette of the pipe: red << 16 | green << 8 | blue
 
     // Power. While Powered is FALSE the registers read as all ones.
     volatile BOOLEAN       Powered;
-    BOOLEAN                OutputOn;        // Signal to the monitor
-    BOOLEAN                ModeSet;         // Mode is what the pipe runs with
-    volatile BOOLEAN       PlaneWaits;      // Off until Windows says where the picture is
-    INTEL_DISPLAY_TIMING   Mode;
-    BOOLEAN                ResetMode;       // A reset took the mode away
-    BOOLEAN                ResetOutput;     // The monitor was on then
+    ULONG                  ResetPorts;      // The monitors that were on before a reset
     ULONG                  Resets;
     ULONG*                 SavedGtt;        // Stands in for the page table during sleep
     ULONG                  SavedPgtblCtl;
@@ -335,8 +382,10 @@ VOID IntelHwCleanup(_Inout_ INTEL_HW_DEVICE* Dev);
 
 VOID IntelHwDumpState(_In_ INTEL_HW_DEVICE* Dev);
 
+// Ports: INTEL_PORT_*, at least one. They leave the pipe that had them before.
 NTSTATUS IntelHwSetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                         _In_    ULONG                       Pipe,
+                        _In_    ULONG                       Ports,
                         _In_    const INTEL_DISPLAY_TIMING* Timing);
 
 // Immediate: Windows will not wait for the switch before it reuses the old surface.
@@ -347,13 +396,13 @@ NTSTATUS IntelHwSetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
                                   _In_    BOOLEAN          Immediate);
 
 // Private surfaces for programs that flip faster than the screen. Reserve them when
-// Dev->Flip.ShadowWanted is set and release them when the program ends, both at PASSIVE_LEVEL.
-VOID IntelHwReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev);
+// Flip.ShadowWanted of the pipe is set and release them when the program ends, both at PASSIVE_LEVEL.
+VOID IntelHwReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
 VOID IntelHwReleaseShadow(_Inout_ INTEL_HW_DEVICE* Dev);
 VOID IntelHwCopyPicture(_Inout_ INTEL_HW_DEVICE* Dev);
 
 // A hidden primary shows black. Its memory belongs to Windows and stays as it is.
-VOID IntelHwShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Visible);
+VOID IntelHwShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ BOOLEAN Visible);
 
 NTSTATUS IntelHwGttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
                             _In_    ULONG            ApertureByteOffset,
@@ -375,22 +424,21 @@ NTSTATUS IntelHwPreempt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG PreemptionFence
 
 // OutEvents bits returned by HandleInterrupt
 #define INTEL_HW_EVENT_FENCE 1u
-#define INTEL_HW_EVENT_VSYNC 2u
+#define INTEL_HW_EVENT_VSYNC 2u // Of the first pipe
 #define INTEL_HW_EVENT_PREEMPT 4u // Dev->ReportedPreempt holds the request that finished
 #define INTEL_HW_EVENT_COPY 8u    // Call IntelHwCopyPicture from the DPC
 #define INTEL_HW_EVENT_MONITOR 16u // A monitor came or went. Dev->MonitorEvents is set until the DPC clears it.
+#define INTEL_HW_EVENT_VSYNC2 32u  // Of the second pipe
 
 BOOLEAN IntelHwHandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* OutEvents, _Out_ ULONG* OutCompletedFence);
 
 VOID IntelHwEnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable);
 
-NTSTATUS IntelHwReadEdid(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
-
-NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
-NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
+NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
+NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
 
 // The desktop is shown with this number of quarter turns, counterclockwise. The pointer has to follow.
-VOID IntelHwTurnPointer(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Turn);
+VOID IntelHwTurnPointer(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Turn);
 VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev); // Before a bug check, at any IRQL
 
 // NULL turns it off. What cannot be shown for now appears as soon as that changes. Fails if
@@ -398,20 +446,23 @@ VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev); // Before a bug check, at an
 NTSTATUS IntelHwSetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay);
 
 // For the picture and the pointer. Stays through mode changes and sleep.
-VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(256) const ULONG* Entries);
+VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_reads_(256) const ULONG* Entries);
 
 // Going down keeps what is needed to come back up. KeepDisplay leaves the screen on, for hibernation.
 VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);
 
-// Signal to the monitor. Setting a mode turns it on.
-VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On);
+// Signal to the monitors at these ports. Setting a mode turns it on.
+VOID IntelHwSetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN On);
+
+// Windows has no picture for this pipe. Its ports go dark.
+VOID IntelHwStopPipe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
 
 // Internal panel backlight brightness (0..100) for DXGK_BRIGHTNESS_INTERFACE.
 BOOLEAN  IntelHwHasBacklight(_In_ const INTEL_HW_DEVICE* Dev);
 NTSTATUS IntelHwGetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ PUCHAR Brightness);
 NTSTATUS IntelHwSetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightness);
 
-// The output always gets this timing, before the mode list is filled. Fails without room for two
+// The output always gets this timing, and there is only one. Before the mode list is filled. Fails without room for two
 // pictures of its size in the aperture.
 NTSTATUS IntelHwFixTiming(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DISPLAY_TIMING* Timing);
 
@@ -423,21 +474,33 @@ const INTEL_DISPLAY_TIMING* IntelHwFindStandardTiming(_In_ ULONG Width, _In_ ULO
 // a new bit in its answer means a new monitor. Call Watch again after sleep.
 BOOLEAN IntelHwWatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev);
 ULONG IntelHwSeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev);
-// Read the EDID, and change to the other output if only that one has a monitor with an EDID. The
-// mode stays. FALSE: none was found, nothing has changed.
-BOOLEAN IntelHwFindMonitor(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
+// Look at all outputs, Monitors goes with Dev->MonitorPorts. With one pipe and two ports it also
+// changes to the port that has a monitor with an EDID, and the mode stays. FALSE: nothing answers
+// anywhere, nothing has changed.
+BOOLEAN IntelHwFindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL_MAX_MONITORS) INTEL_MONITOR* Monitors);
 
 // Fill the mode list. The first detailed timing of a validated EDID becomes the preferred mode.
 // A laptop panel or a fixed output has one timing. Smaller modes are scaled up to it.
-VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_opt_(128) const UCHAR* Edid);
+VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_reads_opt_(128) const UCHAR* Edid, _Out_ INTEL_MODES* Modes);
 BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_TIMING* Timing);
 
+// What two monitors can show together, with the timing of the first
+VOID IntelHwSharedModes(_In_ const INTEL_MODES* First, _In_ const INTEL_MODES* Second, _Out_ INTEL_MODES* Modes);
 ULONG IntelHwReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev);
 
-// Generation-agnostic EDID-less fallback mode table helpers
-const INTEL_DISPLAY_TIMING* IntelHwGetFallbackModes(_Out_ ULONG* Count);
-const INTEL_DISPLAY_TIMING* IntelHwFindFallbackMode(_In_ ULONG Width, _In_ ULONG Height);
-const INTEL_DISPLAY_TIMING* IntelHwGetPreferredFallbackMode(VOID);
+const INTEL_DISPLAY_TIMING* IntelHwFindMode(_In_ const INTEL_MODES* Modes, _In_ ULONG Width, _In_ ULONG Height);
+const INTEL_DISPLAY_TIMING* IntelHwPreferredMode(_In_ const INTEL_MODES* Modes);
+
+// One pipe can feed two ports if the chip repeats the pixels for the encoder by itself
+static __inline bool IntelCanClone(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->PipeCount > 1 && Dev->ChipInfo->HasDpllMultiplier;
+}
+
+static __inline bool IntelIsPanelOn(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return (Dev->PortsOn & INTEL_PORT_PANEL) != 0;
+}
 
 static __inline bool IntelIs945(_In_ const INTEL_HW_DEVICE* Dev)
 {

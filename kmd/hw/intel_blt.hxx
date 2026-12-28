@@ -34,6 +34,7 @@ struct INTEL_BLT_PICTURE
     ULONG OriginalOffset, PrimaryOffset; // Valid with ExecReady
     ULONG Layout;                        // Pitch of the original, and GEN3_TWIN_TILED
     ULONG Width, Height, Pitch, Bits;    // Of the primary
+    ULONG Pipe;                          // That shows it
 };
 
 struct INTEL_BLT

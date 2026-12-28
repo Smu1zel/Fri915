@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../common/igfx_shared.h"
+#include "screen.h"
 
 // What the kernel driver did to keep programs out of the visible picture
 static IGFX_ADAPTER_STATS stats(void)
@@ -30,7 +31,7 @@ static IGFX_ADAPTER_STATS stats(void)
     LONG (WINAPI *query)(QUERY*) = (void*)GetProcAddress(gdi, "D3DKMTQueryAdapterInfo");
     LONG (WINAPI *close)(CLOSE*) = (void*)GetProcAddress(gdi, "D3DKMTCloseAdapter");
     IGFX_ADAPTER_STATS s = {{0}};
-    OPEN o = {GetDC(NULL)};
+    OPEN o = {main_screen()};
     if (open && query && close && !open(&o))
     {
         QUERY q = {o.adapter, 0 /* KMTQAITYPE_UMDRIVERPRIVATE */, &s, sizeof(s)};
@@ -38,7 +39,7 @@ static IGFX_ADAPTER_STATS stats(void)
         query(&q);
         close(&c);
     }
-    ReleaseDC(NULL, o.dc);
+    DeleteDC(o.dc);
     return s;
 }
 static void finish(IDirect3DDevice9* dev, IDirect3DQuery9* query)

@@ -256,7 +256,7 @@ BOOLEAN Gen3PanelLit(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->PanelDither = (IntelRead32(Dev, INTEL_REG_PFIT_CONTROL) & GEN3_PFIT_DITHER) != 0 ||
                        (Port & GEN3_LVDS_24_BITS) != GEN3_LVDS_24_BITS;
     KeepBacklight(Dev);
-    Dev->Panel = Dev->PipeB = TRUE;
+    Dev->Panel = TRUE;
     IGFX_LOG_INFO("Using the internal panel, %lux%lu at %lu kHz, lit by the BIOS", t.HActive, t.VActive, Clock);
     return TRUE;
 }
@@ -277,7 +277,7 @@ BOOLEAN Gen3PanelFromEdid(_Inout_ INTEL_HW_DEVICE* Dev, _In_reads_(128) const UC
     Dev->PanelPort = Port | GEN3_LVDS_ENABLE | GEN3_LVDS_PIPE_B | GEN3_LVDS_CHANNEL_A;
     Dev->PanelDither = (Port & GEN3_LVDS_24_BITS) != GEN3_LVDS_24_BITS;
     KeepBacklight(Dev);
-    Dev->Panel = Dev->PipeB = TRUE;
+    Dev->Panel = TRUE;
     IGFX_LOG_INFO("Using the internal panel, %lux%lu at %lu kHz from its EDID", t.HActive, t.VActive, t.PixelClockKHz);
     return TRUE;
 }
@@ -374,14 +374,14 @@ NTSTATUS Gen3PanelSetBrightness(_Inout_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Brightn
     Dev->BacklightLevel = Level;
 
     // Only write hardware while powered and the panel is lit; otherwise Gen3PanelPower(TRUE) applies it.
-    if (Dev->Powered && Dev->OutputOn)
+    if (Dev->Powered && IntelIsPanelOn(Dev))
     {
         WriteBacklightLevel(Dev, Level);
     }
     const ULONG After = Dev->Powered ? IntelRead32(Dev, INTEL_REG_BLC_PWM_CTL) : 0;
     IGFX_LOG_INFO("SetBrightness(%u%%): duty=%lu/%lu BLC=%08X->%08X LBB=%02X inv=%u leg=%u on=%u pwr=%u",
                   Brightness, Level, PwmMax(Dev, Ctl), Before, After, ReadLbb(Dev),
-                  IsBacklightInverted(Dev, Ctl), IsBacklightLegacy(Ctl), Dev->OutputOn, Dev->Powered);
+                  IsBacklightInverted(Dev, Ctl), IsBacklightLegacy(Ctl), IntelIsPanelOn(Dev), Dev->Powered);
     return STATUS_SUCCESS;
 }
 

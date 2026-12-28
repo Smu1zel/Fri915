@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../common/igfx_shared.h"
+#include "screen.h"
 
 enum { SIDE = 128, PITCH = SIDE * 4, TEX = 64 };
 enum { COLOR = 1, DEPTH, VERTEX, TEXTURE, BUFFERS }; // Allocation list slots
@@ -259,7 +260,7 @@ int main(int argc, char** argv)
     LARGE_INTEGER f, t0, t1;
     int i, x, y, bad;
     setvbuf(stdout, NULL, _IONBF, 0);
-    open.hDc = CreateDCA("DISPLAY", NULL, NULL, NULL);
+    open.hDc = main_screen();
     check("OpenAdapter", D3DKMTOpenAdapterFromHdc(&open));
     cd.hAdapter = open.hAdapter;
     check("CreateDevice", D3DKMTCreateDevice(&cd));

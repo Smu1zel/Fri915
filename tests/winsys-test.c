@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../common/igfx_shared.h"
+#include "screen.h"
 
 typedef struct {
     D3DKMT_HANDLE adapter, device, bo[2];
@@ -27,7 +28,7 @@ static int openAdapter(Session *s)
     D3DKMT_QUERYADAPTERINFO query = {0};
     IGFX_ADAPTER_INFO info = {0};
     NTSTATUS status;
-    open.hDc = CreateDCA("DISPLAY", NULL, NULL, NULL);
+    open.hDc = main_screen();
     if (!open.hDc) { printf("CreateDC failed: %lu\n", GetLastError()); return 0; }
     status = D3DKMTOpenAdapterFromHdc(&open);
     DeleteDC(open.hDc);

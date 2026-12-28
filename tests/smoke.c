@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../common/igfx_shared.h"
+#include "screen.h"
 
 static IGFX_SMOKE result;
 
@@ -90,7 +91,7 @@ int main(int argc, char** argv)
     }
     result.Magic = IGFX_SMOKE_MAGIC;
     result.Operation = !strcmp(argv[1], "fill") ? IGFX_SMOKE_FILL : IGFX_SMOKE_TRIANGLE;
-    open.hDc = CreateDCA("DISPLAY", NULL, NULL, NULL);
+    open.hDc = main_screen();
     if (!open.hDc) return 1;
     status = D3DKMTOpenAdapterFromHdc(&open);
     DeleteDC(open.hDc);
