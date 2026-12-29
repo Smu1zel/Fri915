@@ -46,6 +46,7 @@ With the advent of new artificial intelligence technologies, could a small team 
 * **DirectX 10/OpenGL 3.x**: This hardware can't even draw shaders larger than 64 ALU instructions, nor can it handle textures larger than 2048x2048. It's simply not happening.
 * **GDI acceleration on very large displays**: Due to the aformentioned 2048x2048 limitation, we unfortunately have to kick back down to software GDI on these setups. Most users should not encounter this.
 * **Windows 11 desktops wider than 2048 pixels**: The compositor (`dwm.exe`) sometimes wants the whole desktop, or a window wider than about 1920 pixels, in a single texture. Direct3D refuses that on this hardware and the compositor crashes. Windows restarts it within a few seconds. With two monitors side by side this can happen when one is plugged in or gets a custom resolution.
+* **Hardware acceleration for WinUI 3 programs**: On Windows 11, File Explorer, Notepad, Paint, and other WinUI 3 programs had no text or icons. WinUI 3 needs Direct3D feature level 9_3 and this hardware only reaches 9_1. From build 22000 on, the driver lets Windows draw these programs with the CPU, so they look right. Everything else stays accelerated.
 
 ## Credits
 * [Smu1zel](https://github.com/Smu1zel), for initial KMD bringup, project direction, and code review. Google's Gemini was used for general assistance when needed.
