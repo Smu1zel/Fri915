@@ -4,7 +4,7 @@
   <img src="repo_assets/gma900.png" alt="GMA 900" width="640">
 </p>
 
-Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150). Windows Vista runs it as a WDDM 1.0 driver (experimental, not tested on real hardware yet).
+Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150). Windows Vista runs it as a WDDM 1.0 driver, Aero included (tested with 64-bit Vista SP2 on a GMA 3100; 32-bit Vista is untested).
 
 ## Why?
 Intel's proprietary drivers for this series of hardware are notorious for being pretty poor. The final ones removed whatever OpenGL support they had (GL 1.4), their vertex shader emulation is slow, Windows 10 and 11 have DWM consume half the CPU and crash when opening the Microsoft Store, the GMA 900 is stranded on an even worse XPDM driver, I could go on.

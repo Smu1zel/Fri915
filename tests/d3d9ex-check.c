@@ -125,7 +125,7 @@ static void fullscreen(void)
          }
          const double rate = 90 / (now() - start);
          printf("  %ux%u: %.1f flips per second\n", m.Width, m.Height, rate);
-         expect(rate > 30 && rate < 90, "flips follow the display", (unsigned long)rate);
+         expect(rate > 0.9 * m.RefreshRate && rate < 1.2 * m.RefreshRate, "flips follow the display", (unsigned long)rate);
          front_is(dev, m.Width, m.Height, colors[89 % 3], "front buffer");
          /* The same without waiting for the display, after a Reset */
          pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;

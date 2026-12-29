@@ -103,6 +103,27 @@ static VOID Gen3SleepMs(_In_ ULONG Milliseconds)
     KeDelayExecutionThread(KernelMode, FALSE, &Interval);
 }
 
+// Write-combined pages below 4 GB, all of them or none. Vista turns down MM_ALLOCATE_FULLY_REQUIRED
+// and may return fewer pages than asked for.
+static PMDL Gen3AllocatePages(_In_ SIZE_T Size, _In_ ULONG Flags)
+{
+    PAGED_CODE();
+
+    PHYSICAL_ADDRESS Low, High, Skip;
+    Low.QuadPart = Skip.QuadPart = 0;
+    High.QuadPart = 0xFFFFFFFFULL;
+    PMDL Mdl = MmAllocatePagesForMdlEx(Low, High, Skip, Size, MmWriteCombined, Flags | MM_ALLOCATE_FULLY_REQUIRED);
+    if (Mdl != NULL) return Mdl;
+    Mdl = MmAllocatePagesForMdlEx(Low, High, Skip, Size, MmWriteCombined, Flags);
+    if (Mdl != NULL && MmGetMdlByteCount(Mdl) < Size)
+    {
+        MmFreePagesFromMdl(Mdl);
+        ExFreePool(Mdl);
+        Mdl = NULL;
+    }
+    return Mdl;
+}
+
 static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -127,19 +148,7 @@ static NTSTATUS Gen3InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     }
 
     // Allocate a single 4 KB scratch page below 4 GB for unmapped GTT entries. Windows zeroes it.
-    PHYSICAL_ADDRESS LowAddr;
-    PHYSICAL_ADDRESS HighAddr;
-    PHYSICAL_ADDRESS SkipBytes;
-    LowAddr.QuadPart = 0;
-    HighAddr.QuadPart = 0xFFFFFFFFULL;
-    SkipBytes.QuadPart = 0;
-
-    PMDL Mdl = MmAllocatePagesForMdlEx(LowAddr,
-                                       HighAddr,
-                                       SkipBytes,
-                                       PAGE_SIZE,
-                                       MmWriteCombined,
-                                       MM_ALLOCATE_FULLY_REQUIRED);
+    PMDL Mdl = Gen3AllocatePages(PAGE_SIZE, 0);
     if (Mdl == NULL)
     {
         IGFX_LOG_ERR("Gen3InitVidMmGtt: Failed to allocate 4 KB GTT scratch page");
@@ -225,14 +234,7 @@ static NTSTATUS Gen3InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     }
 
     // 2. Allocate 64 KB PRB0 ringbuffer pages below 4 GB and map into BAR 3 GTT at +8 MB
-    PHYSICAL_ADDRESS SkipBytes;
-    SkipBytes.QuadPart = 0;
-    Dev->RingMdl = MmAllocatePagesForMdlEx(LowAddr,
-                                           HighAddr,
-                                           SkipBytes,
-                                           GEN3_BACKING_SIZE,
-                                           MmWriteCombined,
-                                           MM_ALLOCATE_FULLY_REQUIRED);
+    Dev->RingMdl = Gen3AllocatePages(GEN3_BACKING_SIZE, 0);
     if (Dev->RingMdl == NULL)
     {
         IGFX_LOG_ERR("Gen3InitRingBuffer: Failed to allocate 64 KB ringbuffer pages");
@@ -1424,10 +1426,7 @@ static NTSTATUS Gen3FixTiming(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_DIS
     const ULONG Pitch = IgfxPitch(Timing->HActive * 4);
     const ULONG Size = (ULONG)ROUND_TO_PAGES(Pitch * Timing->VActive);
     if (Dev->Panel || Dev->Fixed || !Dev->ShadowArea || Size > GEN3_SHADOW_MAX) return STATUS_NOT_SUPPORTED;
-    PHYSICAL_ADDRESS Low, High, Skip;
-    Low.QuadPart = Skip.QuadPart = 0;
-    High.QuadPart = 0xFFFFFFFFULL;
-    PMDL Mdl = MmAllocatePagesForMdlEx(Low, High, Skip, 2 * Size, MmWriteCombined, MM_ALLOCATE_FULLY_REQUIRED);
+    PMDL Mdl = Gen3AllocatePages(2 * Size, 0);
     if (Mdl == NULL) return STATUS_INSUFFICIENT_RESOURCES;
     Dev->ScaleCpuBase = MmMapLockedPagesSpecifyCache(Mdl, KernelMode, MmWriteCombined, NULL, FALSE, NormalPagePriority);
     if (Dev->ScaleCpuBase == NULL)
@@ -1463,12 +1462,7 @@ static VOID Gen3ReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
     const ULONG Size = (ULONG)ROUND_TO_PAGES(P->ScanPitch * P->VActive);
     if (Dev->ShadowArea && !Dev->ShadowSize && !Dev->ShadowFailed && Dev->Powered && Size)
     {
-        PHYSICAL_ADDRESS Low, High, Skip;
-        Low.QuadPart = Skip.QuadPart = 0;
-        High.QuadPart = 0xFFFFFFFFULL;
-        PMDL Mdl = Size + Dev->ScaleSize > GEN3_SHADOW_MAX ? NULL :
-                   MmAllocatePagesForMdlEx(Low, High, Skip, 2 * Size, MmWriteCombined,
-                                           MM_ALLOCATE_FULLY_REQUIRED | MM_DONT_ZERO_ALLOCATION);
+        PMDL Mdl = Size + Dev->ScaleSize > GEN3_SHADOW_MAX ? NULL : Gen3AllocatePages(2 * Size, MM_DONT_ZERO_ALLOCATION);
         if (Mdl != NULL)
         {
             Gen3GttMapPages(Dev, Gen3ShadowStart(Dev), Mdl, 0, (2 * Size) >> PAGE_SHIFT, FALSE);
