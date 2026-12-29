@@ -898,7 +898,7 @@ static void ReadColorPage()
     const bool Shown = d && (d->Now.State & IGFX_DISPLAY_SHOWN), Mix = d && CanSaturate();
     SetColorSliders(d ? d->Now.Colors : IGFX_COLOR_SETTINGS{}, SavedSaturation());
     for (int i = 0; i < 4; ++i) for (int Id : { IDC_COLORSLIDER, IDC_COLORVALUE }) Enable(Page, Id + i, i < 3 ? Shown : Mix);
-    Say(Page, IDC_COLORTEXT, !d ? L"" : Mix ? L"Saturation is the same on all monitors. Games that own the whole screen keep theirs." : L"This chip cannot change the saturation, but Windows can with Aero. Aero is off now.");
+    Say(Page, IDC_COLORTEXT, !d ? L"" : Mix ? L"Saturation is the same on all monitors. Games that own the whole screen keep theirs." : !WindowsSaturates() ? L"Saturation is not available on Windows Vista. It needs Windows 7 or later, with Aero turned on." : L"This chip cannot change the saturation, but Windows can with Aero. Aero is off now.");
     ShowColorPage();
 }
 

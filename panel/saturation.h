@@ -1,6 +1,6 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // Saturation of the whole desktop. Windows does it while it puts the desktop together, the way its
-// magnifier inverts colors: it needs Aero on Windows 7, covers all monitors, and leaves programs
+// magnifier inverts colors: it needs Windows 7 with Aero or later, covers all monitors, and leaves programs
 // alone that own the screen. It lasts as long as the process that asked for it, so a second copy
 // of this program waits in the background, started at logon only while the setting is not 100 %.
 #pragma once
@@ -19,8 +19,19 @@ static const wchar_t* const SaturationKey = L"SOFTWARE\\Fri915";
 static const wchar_t* const RunKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const wchar_t* const RunName = L"Fri915 saturation";
 
+// Vista has Aero, but neither of the two functions of SetSaturation.
+inline bool WindowsSaturates()
+{
+    if (GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetMagnificationDesktopColorEffect")) return true;
+    const HMODULE Library = LoadLibraryW(L"magnification.dll");
+    const bool Good = Library && GetProcAddress(Library, "MagSetFullscreenColorEffect");
+    if (Library) FreeLibrary(Library);
+    return Good;
+}
+
 inline bool CanSaturate()
 {
+    if (!WindowsSaturates()) return false;
     BOOL On = FALSE;
     const HMODULE Dwm = LoadLibraryW(L"dwmapi.dll");
     const auto Ask = Dwm ? (HRESULT(WINAPI*)(BOOL*))GetProcAddress(Dwm, "DwmIsCompositionEnabled") : NULL;
