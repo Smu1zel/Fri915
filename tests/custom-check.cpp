@@ -1,7 +1,8 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // What fri915-panel.exe does, on the real chip: another refresh rate, borders, a moved picture, a
-// new size, and that all of it goes back without a confirmation. Needs an administrator. The
-// screens flicker, and everything is as before at the end.
+// new size, and that all of it goes back without a confirmation. Then what follows the sliders: the
+// position inside the borders and the colors. Needs an administrator. The screens flicker, and
+// everything is as before at the end.
 //   custom-check [monitor]         all steps, for one monitor or for all
 //   custom-check show N W H Hz P   shows a mode on monitor N with P % of the signal, until a key or 20 s
 //   custom-check show N W H Hz P "sleep-check 15 1"   runs that instead, and looks at the signal afterwards
@@ -11,6 +12,8 @@
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "advapi32.lib")
 #include "../panel/display.h"
+#include "../panel/colors.h"
+#include <algorithm>
 #include <stdio.h>
 #include <conio.h>
 
@@ -36,6 +39,24 @@ static void Print(const DISPLAY& d)
                    t.ClockKHz, t.HActive, t.HSyncStart, t.HSyncEnd, t.HTotal, t.VActive, t.VSyncStart, t.VSyncEnd, t.VTotal, t.Left, t.Right, t.Top, t.Bottom, RefreshOf(t));
 }
 
+// Finds out whether the whole PC was busy when a picture came late.
+static volatile LONG Watching;
+static double Stood;
+static DWORD WINAPI Watch(void*)
+{
+    LARGE_INTEGER Before, Now, Frequency;
+    QueryPerformanceFrequency(&Frequency);
+    QueryPerformanceCounter(&Before);
+    while (Watching)
+    {
+        Sleep(1);
+        QueryPerformanceCounter(&Now);
+        Stood = std::max(Stood, (Now.QuadPart - Before.QuadPart) * 1000.0 / Frequency.QuadPart);
+        Before = Now;
+    }
+    return 0;
+}
+
 // The rate at which the chip really shows pictures
 static double Measure(const DISPLAY& d)
 {
@@ -48,18 +69,33 @@ static double Measure(const DISPLAY& d)
     D3DKMT_WAITFORVERTICALBLANKEVENT Wait = {};
     Wait.hAdapter = Open.hAdapter;
     Wait.VidPnSourceId = Open.VidPnSourceId;
-    LARGE_INTEGER Start = {}, End = {}, Frequency;
+    LARGE_INTEGER Now, Frequency;
     QueryPerformanceFrequency(&Frequency);
-    int Count = -1;
-    for (int i = 0; i < 61; ++i)
+    std::vector<double> Times;
+    Stood = 0;
+    Watching = TRUE;
+    const HANDLE Watcher = CreateThread(NULL, 0, Watch, NULL, 0, NULL);
+    SetThreadPriority(Watcher, THREAD_PRIORITY_TIME_CRITICAL);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    for (int i = 0; i < 61 && D3DKMTWaitForVerticalBlankEvent(&Wait) >= 0; ++i)
     {
-        if (D3DKMTWaitForVerticalBlankEvent(&Wait) < 0) break;
-        QueryPerformanceCounter(Count < 0 ? &Start : &End);
-        ++Count;
+        QueryPerformanceCounter(&Now);
+        Times.push_back(Now.QuadPart * 1000.0 / Frequency.QuadPart);
     }
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    Watching = FALSE;
+    WaitForSingleObject(Watcher, INFINITE);
+    CloseHandle(Watcher);
     D3DKMT_CLOSEADAPTER Close = { Open.hAdapter };
     D3DKMTCloseAdapter(&Close);
-    return Count > 0 ? Count * (double)Frequency.QuadPart / (End.QuadPart - Start.QuadPart) : 0;
+    if (Times.size() < 2) return 0;
+    std::vector<double> Gaps;
+    for (size_t i = 1; i < Times.size(); ++i) Gaps.push_back(Times[i] - Times[i - 1]);
+    std::vector<double> Sorted = Gaps;
+    std::sort(Sorted.begin(), Sorted.end());
+    for (size_t i = 0; i < Gaps.size(); ++i)
+        if (Gaps[i] > Sorted[Sorted.size() / 2] * 1.5) printf("  picture %zu came after %.1f ms, the PC stood still for %.1f ms at most\n", i + 1, Gaps[i], Stood);
+    return Gaps.size() * 1000 / (Times.back() - Times.front());
 }
 
 struct EXPECTED { IGFX_TIMING Timing; bool Keep, Exact; int Calls; };
@@ -140,10 +176,66 @@ static void Rights(const DISPLAY& d)
     Bad("version", [](IGFX_DISPLAY& q) { q.Settings.Count = 0xFFFFFFFF; q.Version = 1; });
     Bad("power saving that the chip lacks", [](IGFX_DISPLAY& q) { q.Saving.Features = ~q.SavingCan; });
     Bad("strength", [](IGFX_DISPLAY& q) { q.Saving.Dimming = 3; });
+    Bad("brightness", [](IGFX_DISPLAY& q) { q.Colors = MakeColors(50, 0, 100); q.Colors.Brightness = 101; });
+    Bad("contrast", [](IGFX_DISPLAY& q) { q.Colors = MakeColors(0, 50, 100); q.Colors.Contrast = -101; });
+    Bad("gamma", [](IGFX_DISPLAY& q) { q.Colors = MakeColors(0, 0, 200); q.Colors.Gamma = IGFX_GAMMA_MOST + 1; });
     r = d.Now;
     r.Command = IGFX_DISPLAY_GET;
-    Check(AskMonitor(d, &r) >= 0 && !memcmp(&r.Settings, &d.Now.Settings, sizeof(r.Settings)), "nothing changed");
+    Check(AskMonitor(d, &r) >= 0 && !memcmp(&r.Settings, &d.Now.Settings, sizeof(r.Settings)) && !memcmp(&r.Colors, &d.Now.Colors, sizeof(r.Colors)), "nothing changed");
     Check(!memcmp(&r.Saving, &d.Now.Saving, sizeof(r.Saving)) && !(r.Saving.Features & ~r.SavingCan) && !(r.SavingNow & ~r.Saving.Features), "power saving", r.SavingCan, r.SavingNow);
+}
+
+// What the panel does while somebody drags a slider or presses an arrow. The monitor must not lose
+// its signal for that, so none of it may take long.
+static void Follow(const DISPLAY& d)
+{
+    Case = std::to_string(d.Now.Monitor) + " live";
+    const IGFX_TIMING t = d.Now.Timing;
+    const double Hz = Measure(d);
+    LARGE_INTEGER Start, End, Frequency;
+    QueryPerformanceFrequency(&Frequency);
+    double Longest = 0, All = 0;
+    int Count = 0;
+    auto Set = [&](IGFX_DISPLAY* r)
+    {
+        r->Command = IGFX_DISPLAY_SET;
+        QueryPerformanceCounter(&Start);
+        const NTSTATUS s = AskMonitor(d, r);
+        QueryPerformanceCounter(&End);
+        const double Ms = (End.QuadPart - Start.QuadPart) * 1000.0 / Frequency.QuadPart;
+        Longest = std::max(Longest, Ms);
+        All += Ms;
+        ++Count;
+        Check(s >= 0 && !r->Replugged, "set", s, r->Replugged);
+    };
+    for (int i = 0; i < 80; ++i)
+    {
+        IGFX_DISPLAY r = d.Now;
+        const IGFX_TIMING Moved = Adjust(t, 0, 0, i % 4 * 14 - 21, i / 4 % 5 * 6 - 12);
+        Check(PutTiming(&r.Settings, FindTiming(r.Settings, t), Moved), "room");
+        Set(&r);
+        Check(SameTiming(r.Timing, Moved), "signal", r.Timing.Left, r.Timing.Top);
+        Sleep(15);
+    }
+    printf("  %d moves, %.1f ms on average, %.1f at most\n", Count, All / Count, Longest);
+    Check(Longest < 60, "no new signal", Longest);
+    IGFX_DISPLAY r = d.Now;
+    Set(&r);
+    Check(SameTiming(r.Timing, t), "back", r.Timing.Left);
+    Check(fabs(Measure(d) - Hz) < 0.1, "measured refresh rate", Measure(d), Hz);
+
+    Longest = All = Count = 0;
+    for (int i = 0; i <= 80; ++i)
+    {
+        r = d.Now;
+        r.Colors = i == 80 ? d.Now.Colors : MakeColors(i % 9 * 20 - 80, i % 7 * 20 - 60, 60 + i % 5 * 40);
+        const IGFX_COLOR_SETTINGS Wanted = r.Colors;
+        Set(&r);
+        Check(!memcmp(&r.Colors, &Wanted, sizeof(Wanted)) && SameTiming(r.Timing, t), "colors", i);
+        Sleep(5);
+    }
+    printf("  %d colors, %.1f ms on average, %.1f at most\n", Count, All / Count, Longest);
+    Check(Longest < 60, "no new signal", Longest);
 }
 
 static void All(DISPLAY d)
@@ -164,6 +256,7 @@ static void All(DISPLAY d)
     // Kept: smaller, moved in its borders, and then without all that
     Step("smaller picture, kept", &d, Adjust(t, 95, 95, 0, 0), true);
     Step("moved in the borders, kept", &d, Adjust(d.Now.Timing, 0, 0, -400, 400), true);
+    Follow(d);
     Case += ", afterwards";
     Check(d.Now.Settings.Count == Start.Now.Settings.Count + 1, "one own mode", d.Now.Settings.Count);
     Step("other size over it", &d, CvtTiming(1024, 768, 70, false), false);

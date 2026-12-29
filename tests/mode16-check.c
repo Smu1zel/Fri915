@@ -1,7 +1,7 @@
 // MS-PL. 16-bit display modes: GDI, windowed Direct3D 9 and OpenGL on a 16-bit
 // desktop, then Direct3D 9 and DirectDraw in 16-bit full screen modes.
 // mode16-check [show]: "show" holds the pictures for a look at the display.
-// cl /W3 /MT /O2 mode16-check.c d3d9.lib ddraw.lib dxguid.lib opengl32.lib user32.lib gdi32.lib
+// cl /W3 /MT /O2 mode16-check.c d3d9.lib ddraw.lib dxguid.lib opengl32.lib user32.lib gdi32.lib dwmapi.lib
 //    dwmapi.lib
 #define _WIN32_WINNT 0x0601
 #define _CRT_SECURE_NO_WARNINGS
@@ -426,6 +426,10 @@ int main(int argc, char **argv)
       if (m.dmBitsPerPel == 32) count[0]++;
       else if (m.dmBitsPerPel == 16) count[1]++;
    sprintf(more, "%d with 32 bits, %d with 16", count[0], count[1]);
+   if (sizeof(void *) == 8 && !count[1] && always_composed()) {
+      printf("SKIP 16-bit modes: this Windows only offers them to 32-bit programs, 0 failures\n");
+      return 0;
+   }
    report("mode list", count[0] && count[0] == count[1], more);
    const int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN), bits = depth();
 

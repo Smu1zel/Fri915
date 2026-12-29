@@ -511,8 +511,9 @@ private:
     NTSTATUS ChangeDisplay(_Inout_ IGFX_DISPLAY* d);
     NTSTATUS SaveDisplay(_In_ ULONG Child);
     NTSTATUS ShowSettings(_In_ ULONG Child, _In_ BOOLEAN TvChanged);
-    VOID SettingsName(_In_ ULONG Child, _Out_writes_(40) PWSTR Name) const;
+    VOID SettingsName(_In_ PCWSTR Kind, _In_ ULONG Child, _Out_writes_(40) PWSTR Name) const;
     VOID LoadSettings(_In_ ULONG Child);
+    NTSTATUS SaveFor(_In_ HANDLE Key, _In_ PCWSTR Kind, _In_ ULONG Child, _In_reads_bytes_opt_(Size) VOID* Data, _In_ ULONG Size) const;
     VOID LoadTvSettings(VOID);
     VOID MakeModes(_In_ ULONG Child);
     const INTEL_PIPE* PipeOf(_In_ ULONG Child) const; // NULL if this monitor has no picture

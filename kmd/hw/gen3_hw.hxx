@@ -57,7 +57,7 @@ static __forceinline ULONG Gen3PipeEvents(_In_ const INTEL_HW_DEVICE* Dev)
 // Shared with gen3_power.cxx. The ring starts empty, while nothing is submitted.
 VOID Gen3ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev);
 VOID Gen3EnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable);
-// P->Gamma, with brighter colors while the panel is dimmed
+// P->Gamma, then the curve of the monitor, and brighter colors while the panel is dimmed
 VOID Gen3WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P);
 // Memory stays awake from now on. Before anything else needs it quickly, at PASSIVE_LEVEL.
 VOID Gen3StopSelfRefresh(_Inout_ INTEL_HW_DEVICE* Dev);

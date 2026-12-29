@@ -27,8 +27,16 @@ struct CHANGE
     IGFX_MONITOR_SETTINGS Settings;
     IGFX_TV_SETTINGS Tv;
     IGFX_SAVING_SETTINGS Saving;
+    IGFX_COLOR_SETTINGS Colors;
     unsigned Width, Height, Bits; // The mode afterwards. No width: whatever Windows makes of it.
     double   Hz;                  // Zero: any
+};
+
+struct ADAPTER
+{
+    IGFX_ADAPTER_INFO Info;
+    unsigned Wddm;                    // 1100 is 1.1
+    UINT64 Dedicated, System, Shared; // Bytes
 };
 
 enum RESULT { RESULT_KEPT, RESULT_REVERTED, RESULT_NOT_ADMIN, RESULT_REFUSED, RESULT_NO_MODE, RESULT_WINDOWS, RESULT_GONE };
@@ -57,6 +65,39 @@ inline NTSTATUS AskDriver(const std::wstring& Device, IGFX_DISPLAY* d, LUID* Ada
     D3DKMT_CLOSEADAPTER Close = { Open.hAdapter };
     D3DKMTCloseAdapter(&Close);
     return Status;
+}
+
+inline bool AskAdapter(const DISPLAY& d, ADAPTER* a)
+{
+    *a = {};
+    const HDC Dc = CreateDCW(NULL, d.Any.c_str(), NULL, NULL);
+    D3DKMT_OPENADAPTERFROMHDC Open = {};
+    Open.hDc = Dc;
+    const bool Good = Dc && D3DKMTOpenAdapterFromHdc(&Open) >= 0;
+    if (Dc) DeleteDC(Dc);
+    if (!Good) return false;
+    auto Query = [&](KMTQUERYADAPTERINFOTYPE Type, void* Data, UINT Size)
+    {
+        D3DKMT_QUERYADAPTERINFO q = {};
+        q.hAdapter = Open.hAdapter;
+        q.Type = Type;
+        q.pPrivateDriverData = Data;
+        q.PrivateDriverDataSize = Size;
+        return D3DKMTQueryAdapterInfo(&q) >= 0;
+    };
+    D3DKMT_SEGMENTSIZEINFO Size = {};
+    D3DKMT_DRIVERVERSION Version = {};
+    const bool Known = Query(KMTQAITYPE_UMDRIVERPRIVATE, &a->Info, sizeof(a->Info));
+    if (Query(KMTQAITYPE_GETSEGMENTSIZE, &Size, sizeof(Size)))
+    {
+        a->Dedicated = Size.DedicatedVideoMemorySize;
+        a->System = Size.DedicatedSystemMemorySize;
+        a->Shared = Size.SharedSystemMemorySize;
+    }
+    if (Query(KMTQAITYPE_DRIVERVERSION, &Version, sizeof(Version))) a->Wddm = Version;
+    D3DKMT_CLOSEADAPTER Close = { Open.hAdapter };
+    D3DKMTCloseAdapter(&Close);
+    return Known;
 }
 
 // The GDI name of the picture that this monitor shows
@@ -160,6 +201,7 @@ inline LONG SetWindowsMode(const DISPLAY& d, DEVMODEW* m, DWORD Flags) { return 
 
 #else // The build PC has no such chip: demo.h plays the driver.
 std::vector<DISPLAY> ReadDisplays();
+bool AskAdapter(const DISPLAY& d, ADAPTER* a);
 bool ReadAgain(DISPLAY* d);
 std::vector<DEVMODEW> ModesOf(const DISPLAY& d);
 bool CurrentMode(const DISPLAY& d, DEVMODEW* m);
@@ -228,17 +270,20 @@ inline bool SameMode(const DEVMODEW& a, const DEVMODEW& b)
     return a.dmPelsWidth == b.dmPelsWidth && a.dmPelsHeight == b.dmPelsHeight && a.dmBitsPerPel == b.dmBitsPerPel && a.dmDisplayFrequency == b.dmDisplayFrequency;
 }
 
-// Shows the change and calls Confirm. Without its yes everything goes back. d is up to date afterwards.
+// Shows the change and calls Confirm. Without its yes everything goes back to what d has, even if the
+// driver already shows a preview. d is up to date afterwards.
 inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Context, const DISPLAY& d), void* Context)
 {
     IGFX_DISPLAY Request = {};
     Request.Monitor = d->Now.Monitor;
     if (AskMonitor(*d, &Request) < 0) return RESULT_GONE;
-    const IGFX_MONITOR_SETTINGS OldSettings = Request.Settings;
-    const IGFX_TV_SETTINGS OldTv = Request.Tv;
-    const IGFX_SAVING_SETTINGS OldSaving = Request.Saving;
-    const bool Driver = memcmp(&OldSettings, &c.Settings, sizeof(OldSettings)) || (d->Now.Port == IGFX_PORT_TV && memcmp(&OldTv, &c.Tv, sizeof(OldTv))) ||
-                        memcmp(&OldSaving, &c.Saving, sizeof(OldSaving));
+    const IGFX_MONITOR_SETTINGS OldSettings = d->Now.Settings;
+    const IGFX_TV_SETTINGS OldTv = d->Now.Tv;
+    const IGFX_SAVING_SETTINGS OldSaving = d->Now.Saving;
+    const IGFX_COLOR_SETTINGS OldColors = d->Now.Colors;
+    const bool Preview = memcmp(&OldSettings, &Request.Settings, sizeof(OldSettings)) || memcmp(&OldColors, &Request.Colors, sizeof(OldColors));
+    const bool Driver = Preview || memcmp(&OldSettings, &c.Settings, sizeof(OldSettings)) || (d->Now.Port == IGFX_PORT_TV && memcmp(&OldTv, &c.Tv, sizeof(OldTv))) ||
+                        memcmp(&OldSaving, &c.Saving, sizeof(OldSaving)) || memcmp(&OldColors, &c.Colors, sizeof(OldColors));
     DEVMODEW Old, Mode = {};
     const bool HadMode = CurrentMode(*d, &Old);
     bool Replugged = false, ModeChanged = false;
@@ -250,6 +295,7 @@ inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Conte
         Request.Settings = c.Settings;
         Request.Tv = c.Tv;
         Request.Saving = c.Saving;
+        Request.Colors = c.Colors;
         const NTSTATUS Status = AskMonitor(*d, &Request);
         if (Status < 0) return Status == (NTSTATUS)0xC0000022 ? RESULT_NOT_ADMIN : RESULT_REFUSED;
         Replugged = Request.Replugged != 0;
@@ -293,6 +339,7 @@ inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Conte
         Request.Settings = OldSettings;
         Request.Tv = OldTv;
         Request.Saving = OldSaving;
+        Request.Colors = OldColors;
         if (AskMonitor(*d, &Request) >= 0 && Request.Replugged) WaitForModes(d, NULL, NULL);
     }
     if (HadMode && CurrentMode(*d, &Current) && !SameMode(Current, Old))
@@ -312,5 +359,6 @@ inline CHANGE NoChange(const DISPLAY& d)
     c.Settings = d.Now.Settings;
     c.Tv = d.Now.Tv;
     c.Saving = d.Now.Saving;
+    c.Colors = d.Now.Colors;
     return c;
 }

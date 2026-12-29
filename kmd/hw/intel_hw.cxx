@@ -829,6 +829,21 @@ VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_reads_(2
     }
 }
 
+BOOLEAN IntelHwSetColors(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_ const IGFX_COLOR_SETTINGS* Colors)
+{
+    PAGED_CODE();
+
+    if (Monitor >= INTEL_MAX_MONITORS || Colors->Brightness < -100 || Colors->Brightness > 100 || Colors->Contrast < -100 || Colors->Contrast > 100 ||
+        (Colors->Gamma && (Colors->Gamma < IGFX_GAMMA_LEAST || Colors->Gamma > IGFX_GAMMA_MOST))) return FALSE;
+    ExAcquireFastMutex(&Dev->PaletteMutex);
+    Dev->Colors[Monitor] = *Colors;
+    ExReleaseFastMutex(&Dev->PaletteMutex);
+    if (Dev->Initialized && Dev->Ops != NULL && Dev->Ops->ShowColors != NULL)
+        for (ULONG i = 0; i < Dev->PipeCount; ++i)
+            if (Dev->Pipes[i].Ports & Dev->MonitorPorts[Monitor]) Dev->Ops->ShowColors(Dev, i);
+    return TRUE;
+}
+
 VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev)
 {
     if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->KillPointer != NULL))
