@@ -5,6 +5,7 @@
 // that could leave the screen black is shown first, and goes back after 15 seconds without an answer.
 // To look at it without the driver:
 //   rc /dFRI915_PANEL_DEMO panel.rc && cl /DFRI915_PANEL_DEMO /EHsc /MT panel.cpp panel.res /link /manifest:embed
+// "panel 640x400" looks as on a desktop with only that much room.
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "comctl32.lib")
@@ -28,6 +29,7 @@ namespace Gdiplus { using std::min; using std::max; } // display.h turned the ma
 #include "colors.h"
 #include "report.h"
 #include "saturation.h"
+#include "menu.h"
 #include "resource.h"
 #ifdef FRI915_PANEL_DEMO
 #include "demo.h"
@@ -79,6 +81,53 @@ static std::wstring Describe(const IGFX_TIMING& t)
     std::wstring s = Print(L"%u x %u, %.2f Hz, %.2f MHz", WidthOf(t), HeightOf(t), RefreshOf(t), t.ClockKHz / 1000.0);
     if (t.Left | t.Right | t.Top | t.Bottom) s += Print(L", in a signal of %u x %u", t.HActive, t.VActive);
     return s;
+}
+
+// ---- Small screens ----
+
+// Everything in a dialog is measured in the letters of its font. A smaller one makes room, for example
+// when Windows shows everything larger on a netbook.
+static int Points = 9;
+
+static std::vector<BYTE> Template(int Id)
+{
+    const HRSRC Found = FindResourceW(Instance, MAKEINTRESOURCEW(Id), RT_DIALOG);
+    const BYTE* Data = (const BYTE*)LockResource(LoadResource(Instance, Found));
+    std::vector<BYTE> t(Data, Data + SizeofResource(Instance, Found));
+    // The size of the font follows 26 bytes, the menu, the class and the title of a DLGTEMPLATEEX.
+    const WORD* w = (const WORD*)&t[26];
+    for (int i = 0; i < 3; ++i) if (*w == 0xFFFF) w += 2; else while (*w++) {}
+    *(WORD*)w = (WORD)Points;
+    return t;
+}
+
+static bool Fits(SIZE Room)
+{
+    static const wchar_t Letters[] = L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    const std::vector<BYTE> t = Template(IDD_MAIN);
+    const HDC Dc = GetDC(NULL);
+    const HFONT Font = CreateFontW(-MulDiv(Points, GetDeviceCaps(Dc, LOGPIXELSY), 72), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Segoe UI");
+    const HGDIOBJ Before = SelectObject(Dc, Font);
+    TEXTMETRICW m = {};
+    SIZE e = {};
+    GetTextMetricsW(Dc, &m);
+    GetTextExtentPoint32W(Dc, Letters, 52, &e);
+    DeleteObject(SelectObject(Dc, Before));
+    ReleaseDC(NULL, Dc);
+    RECT r = { 0, 0, MulDiv(*(const WORD*)&t[22], (e.cx / 26 + 1) / 2, 4), MulDiv(*(const WORD*)&t[24], m.tmHeight, 8) };
+    AdjustWindowRectEx(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, 0);
+    return r.right - r.left <= Room.cx && r.bottom - r.top <= Room.cy;
+}
+
+// After another resolution
+static void KeepOnScreen(HWND Window)
+{
+    MONITORINFO Info = { sizeof(Info) };
+    RECT r;
+    if (IsIconic(Window) || !GetMonitorInfoW(MonitorFromWindow(Window, MONITOR_DEFAULTTONEAREST), &Info) || !GetWindowRect(Window, &r)) return;
+    const RECT& w = Info.rcWork;
+    const int x = std::max(std::min(r.left, w.right - r.right + r.left), w.left), y = std::max(std::min(r.top, w.bottom - r.bottom + r.top), w.top);
+    if (x != r.left || y != r.top) SetWindowPos(Window, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 // ---- The question ----
@@ -422,7 +471,7 @@ static void EditTiming(int Index, const IGFX_TIMING& Start, METHOD Method)
     const double Hz = RefreshOf(Start);
     EDITOR e = { d, Start, Method, floor(Hz + 0.5) };
     if (Method == METHOD_AUTO && (d->Now.State & IGFX_DISPLAY_FIXED)) e.Hz = 60;
-    if (DialogBoxParamW(Instance, MAKEINTRESOURCEW(IDD_TIMING), Main, TimingProc, (LPARAM)&e) != 1) return;
+    if (DialogBoxIndirectParamW(Instance, (const DLGTEMPLATE*)Template(IDD_TIMING).data(), Main, TimingProc, (LPARAM)&e) != 1) return;
     CHANGE c = NoChange(*d);
     if (!PutTiming(&c.Settings, Index, e.Timing))
     {
@@ -1141,11 +1190,11 @@ static void ShowStatus()
     std::wstring Text;
     if (!d) Text = L"No monitor uses the Fri915 driver, or its version is too old.";
     else if (d->Device.empty() || !(d->Now.State & IGFX_DISPLAY_SHOWN))
-        Text = d->Now.State & IGFX_DISPLAY_CONNECTED ? L"Windows does not use this monitor now. Its own display settings can extend the desktop to it." : L"Nothing is connected here.";
+        Text = d->Now.State & IGFX_DISPLAY_CONNECTED ? L"Not in use. The display settings of Windows can extend the desktop to it." : L"Nothing is connected here.";
     else
     {
         Text = Describe(d->Now.Timing) + Print(L", %.1f kHz", LineRateOf(d->Now.Timing));
-        if (d->Now.State & IGFX_DISPLAY_CLONE) Text += L"\nTwo monitors share this picture.";
+        if (d->Now.State & IGFX_DISPLAY_CLONE) Text += L". Two monitors share this picture.";
     }
     Say(Main, IDC_STATUS, Text);
 }
@@ -1215,7 +1264,7 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
                 TCITEMW Item = { TCIF_TEXT };
                 Item.pszText = (wchar_t*)All[i].Name;
                 TabCtrl_InsertItem(Tabs, i, &Item);
-                Pages[i] = CreateDialogParamW(Instance, MAKEINTRESOURCEW(All[i].Id), Dialog, All[i].Proc, 0);
+                Pages[i] = CreateDialogIndirectParamW(Instance, (const DLGTEMPLATE*)Template(All[i].Id).data(), Dialog, All[i].Proc, 0);
                 EnableThemeDialogTexture(Pages[i], ETDT_ENABLETAB);
             }
             RECT r;
@@ -1237,7 +1286,7 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
             return TRUE;
         case WM_TIMER:
             KillTimer(Dialog, w);
-            if (w == 2) DrawAgain(Dialog);
+            if (w == 2) { KeepOnScreen(Dialog); DrawAgain(Dialog); }
             else if (IsWindowEnabled(Dialog)) { Restore(); Read(); }
             return TRUE;
         case WM_EXITSIZEMOVE: // Maybe to another monitor
@@ -1274,6 +1323,13 @@ int WINAPI wWinMain(_In_ HINSTANCE This, _In_opt_ HINSTANCE, _In_ LPWSTR Line, _
     Instance = This;
 #ifndef FRI915_PANEL_DEMO
     if (!wcsncmp(Line, SATURATION_SWITCH, wcslen(SATURATION_SWITCH))) return ReadDisplays().empty() ? 0 : RunSaturation(This, wcsstr(Line, L"preview") != NULL);
+    if (!wcsncmp(Line, MENU_SWITCH, wcslen(MENU_SWITCH)))
+    {
+        if (wcsstr(Line, L"now")) return InstallMenu();
+        PrepareMenu();
+        return 0;
+    }
+    if (!wcsstr(Line, L"/admin")) PrepareMenu();
     // Once is enough. Without UAC nothing would change.
     if (!IsAdmin() && !wcsstr(Line, L"/admin"))
     {
@@ -1286,12 +1342,18 @@ int WINAPI wWinMain(_In_ HINSTANCE This, _In_opt_ HINSTANCE, _In_ LPWSTR Line, _
         return !ShellExecuteExW(&e);
     }
 #else
-    (void)Line;
 #endif
     // One is enough. They would undo each other's changes.
     if (const HWND Other = FindWindowW(L"#32770", Title)) { SetForegroundWindow(Other); return 0; }
     const INITCOMMONCONTROLSEX Controls = { sizeof(Controls), ICC_TAB_CLASSES | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&Controls);
-    DialogBoxParamW(Instance, MAKEINTRESOURCEW(IDD_MAIN), NULL, MainProc, 0);
+    RECT Work = {};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &Work, 0);
+    SIZE Room = { Work.right - Work.left, Work.bottom - Work.top };
+#ifdef FRI915_PANEL_DEMO
+    swscanf_s(Line, L"%ldx%ld", &Room.cx, &Room.cy);
+#endif
+    while (Points > 7 && !Fits(Room)) --Points;
+    DialogBoxIndirectParamW(Instance, (const DLGTEMPLATE*)Template(IDD_MAIN).data(), NULL, MainProc, 0);
     return 0;
 }

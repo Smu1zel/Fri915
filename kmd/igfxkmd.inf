@@ -27,6 +27,7 @@ IgfxUmd32.Files = 11
 IgfxUmd64.Files = 11
 IgfxUmd32Wow.Files = 16425
 IgfxPanel.Files = 11
+IgfxMenu.Files = 11
 
 [SourceDisksNames]
 0=%DiskName%
@@ -47,6 +48,7 @@ igfxumd32.dll=0
 igfxicd32.dll=0
 fri915-kmt.dll=0
 fri915-panel.exe=0
+fri915-menu.msix=0
 
 [Manufacturer]
 %ManufacturerName%=IntelGfx,NTx86,NTamd64
@@ -100,8 +102,8 @@ AddService = igfxkmd,0x00000002,IgfxKmd_Service_Inst,IgfxKmd_EventLog_Inst
 
 [IgfxKmd_Inst_x64]
 FeatureScore=F6
-CopyFiles = IgfxKmd.Files, IgfxUmd64.Files, IgfxUmd32Wow.Files, IgfxPanel.Files
-AddReg = IgfxKmd_SoftwareDeviceSettings_x64, IgfxPanel_Registry
+CopyFiles = IgfxKmd.Files, IgfxUmd64.Files, IgfxUmd32Wow.Files, IgfxPanel.Files, IgfxMenu.Files
+AddReg = IgfxKmd_SoftwareDeviceSettings_x64, IgfxPanel_Registry, IgfxMenu_Registry
 
 [IgfxKmd_SoftwareDeviceSettings_x64]
 HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, igfxumd64, igfxumd32
@@ -160,6 +162,16 @@ HKCR,"DesktopBackground\Shell\Fri915",,,"%PanelName%"
 HKCR,"DesktopBackground\Shell\Fri915","Icon",%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\fri915-panel.exe,0"
 HKCR,"DesktopBackground\Shell\Fri915","Position",,"Bottom"
 HKCR,"DesktopBackground\Shell\Fri915\Command",,%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\fri915-panel.exe"
+
+; The new menu of the desktop of Windows 11 only takes entries from app packages, and those belong to a
+; user. Active Setup runs the panel once for every user and version (as in panel\menu\AppxManifest.xml).
+[IgfxMenu.Files]
+fri915-menu.msix
+
+[IgfxMenu_Registry]
+HKLM,"SOFTWARE\Microsoft\Active Setup\Installed Components\%PanelClass%",,,"%PanelName%"
+HKLM,"SOFTWARE\Microsoft\Active Setup\Installed Components\%PanelClass%","StubPath",%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\fri915-panel.exe /menu"
+HKLM,"SOFTWARE\Microsoft\Active Setup\Installed Components\%PanelClass%","Version",,"1,0,0,0"
 
 [IgfxKmd_EventLog_Inst]
 AddReg = IgfxKmd_EventLog_Inst.AddReg

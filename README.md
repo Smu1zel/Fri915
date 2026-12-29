@@ -19,7 +19,7 @@ With the advent of new artificial intelligence technologies, could a small team 
 * The GMA 900 has a WDDM driver! No more XPDM, and Windows 8-11 work as well.
 * Full OpenGL 2.1 support, thanks to Mesa's i915g. Proprietary is stuck on 1.4.
 * A complete, custom DirectX 9 UMD, through a fork of the Gallium Nine state tracker that's been ported to Mesa 26.3.
-* A control panel, with resolution, color, TV, and overscan settings on all supported outputs, not just analog television ones.
+* A control panel, with resolution, color, TV, and overscan settings on all supported outputs, not just analog television ones. It fits the small screens of netbooks and is in the new right-click menu of the desktop on Windows 11 (22H2 and later).
 * GDI acceleration, thanks to WDDM 1.1. Proprietary lacks this completely.
 * Hardware cursor.
 * The resolutions and refresh rates that a monitor lists in its EDID, including the 75/85 Hz modes of CRTs.

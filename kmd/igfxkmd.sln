@@ -7,11 +7,14 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "igfxkmd", "igfxkmd.vcxproj"
 	ProjectSection(ProjectDependencies) = postProject
 		{5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332} = {5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332}
 		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861} = {C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}
+		{1E6A9B40-2F7C-4D35-9C81-B7D4F0E915A6} = {1E6A9B40-2F7C-4D35-9C81-B7D4F0E915A6}
 	EndProjectSection
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "mesa (Direct3D and OpenGL)", "..\mesa_winsys\mesa.vcxproj", "{5D0B7C1E-93A4-4C1B-A2F6-0E915C3AD332}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "panel (control panel)", "..\panel\panel.vcxproj", "{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "menu (desktop of Windows 11)", "..\panel\menu\menu.vcxproj", "{1E6A9B40-2F7C-4D35-9C81-B7D4F0E915A6}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -49,6 +52,12 @@ Global
 		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Debug|x64.Build.0 = Debug|x64
 		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Release|x64.ActiveCfg = Release|x64
 		{C3F1A5D2-7E48-4B0F-8D16-52A9E7B4C861}.Release|x64.Build.0 = Release|x64
+		{1E6A9B40-2F7C-4D35-9C81-B7D4F0E915A6}.Debug|Win32.ActiveCfg = Debug|x64
+		{1E6A9B40-2F7C-4D35-9C81-B7D4F0E915A6}.Release|Win32.ActiveCfg = Release|x64
+		{1E6A9B40-2F7C-4D35-9C81-B7D4F0E915A6}.Debug|x64.ActiveCfg = Debug|x64
+		{1E6A9B40-2F7C-4D35-9C81-B7D4F0E915A6}.Debug|x64.Build.0 = Debug|x64
+		{1E6A9B40-2F7C-4D35-9C81-B7D4F0E915A6}.Release|x64.ActiveCfg = Release|x64
+		{1E6A9B40-2F7C-4D35-9C81-B7D4F0E915A6}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
