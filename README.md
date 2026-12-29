@@ -4,7 +4,7 @@
   <img src="repo_assets/gma900.png" alt="GMA 900" width="640">
 </p>
 
-Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150).
+Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150). Windows Vista runs it as a WDDM 1.0 driver (experimental, not tested on real hardware yet).
 
 ## Why?
 Intel's proprietary drivers for this series of hardware are notorious for being pretty poor. The final ones removed whatever OpenGL support they had (GL 1.4), their vertex shader emulation is slow, Windows 10 and 11 have DWM consume half the CPU and crash when opening the Microsoft Store, the GMA 900 is stranded on an even worse XPDM driver, I could go on.
@@ -20,7 +20,7 @@ With the advent of new artificial intelligence technologies, could a small team 
 * Full OpenGL 2.1 support, thanks to Mesa's i915g. Proprietary is stuck on 1.4.
 * A complete, custom DirectX 9 UMD, through a fork of the Gallium Nine state tracker that's been ported to Mesa 26.3.
 * A control panel, with resolution, color, TV, and overscan settings on all supported outputs, not just analog television ones. It fits the small screens of netbooks and is in the new right-click menu of the desktop on Windows 11 (22H2 and later).
-* GDI acceleration, thanks to WDDM 1.1. Proprietary lacks this completely.
+* GDI acceleration on Windows 7 and later, thanks to WDDM 1.1. Proprietary lacks this completely.
 * Hardware cursor.
 * The resolutions and refresh rates that a monitor lists in its EDID, including the 75/85 Hz modes of CRTs.
 * DDC/CI over VGA and DVI, so software can adjust a monitor's brightness, contrast, or input. Not yet tried with a real monitor.

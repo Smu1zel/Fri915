@@ -5,6 +5,7 @@
 //                            stream through the kernel's validator
 //   umd-check threads [dll]  the same, and deletes vertex shaders and devices
 //                            while they are compiled. "exit" ends in the middle.
+// "vista" as the last argument tells the driver that this is Windows Vista.
 // Build with MinGW: g++ -O2 -static -fpermissive -w, with the WDK's um and shared
 // folders as -idirafter.
 #include <cstdarg>
@@ -1214,8 +1215,48 @@ static DWORD WINAPI watchdog(void*)
     ExitProcess(4);
 }
 
+static LONG WINAPI vista_version(OSVERSIONINFOW* v)
+{
+    v->dwMajorVersion = 6;
+    v->dwMinorVersion = 0;
+    v->dwBuildNumber = 6002;
+    v->dwPlatformId = VER_PLATFORM_WIN32_NT;
+    return 0;
+}
+
+// Only in this process
+static bool pretend_vista()
+{
+    BYTE* p = (BYTE*)(void*)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetVersion");
+    BYTE code[12] = { 0x48, 0xB8 }; // mov rax, address; jmp rax
+    size_t bytes = 12;
+    void* to = (void*)vista_version;
+    DWORD old;
+    if (sizeof(void*) == 8) memcpy(code + 2, &to, sizeof(to)), code[10] = 0xFF, code[11] = 0xE0;
+    else // mov eax, address; jmp eax
+    {
+        code[0] = 0xB8;
+        memcpy(code + 1, &to, sizeof(to));
+        code[5] = 0xFF;
+        code[6] = 0xE0;
+        bytes = 7;
+    }
+    if (!p || !VirtualProtect(p, bytes, PAGE_EXECUTE_READWRITE, &old)) return false;
+    memcpy(p, code, bytes);
+    FlushInstructionCache(GetCurrentProcess(), p, bytes);
+    OSVERSIONINFOW v = {};
+    v.dwOSVersionInfoSize = sizeof(v);
+    return VirtualProtect(p, bytes, old, &old) && ((LONG (WINAPI*)(OSVERSIONINFOW*))(void*)p)(&v) == 0 && v.dwBuildNumber == 6002;
+}
+
 int main(int argc, char** argv)
 {
+    const bool vista = argc > 1 && !strcmp(argv[argc - 1], "vista");
+    if (vista && !pretend_vista())
+    {
+        printf("cannot pretend to be Windows Vista\n");
+        return 2;
+    }
     pixels = argc > 1 && !strcmp(argv[1], "pixels");
     raw_caps = argc > 3 && !strcmp(argv[3], "caps");
     tiles = argc <= 3 || strcmp(argv[3], "linear");
@@ -1244,6 +1285,7 @@ int main(int argc, char** argv)
     step = "open";
     OK(open(&oa));
     if (failures) return 1;
+    expect(oa.DriverVersion == (vista ? 0x000C : 0x2003), "driver version %x", oa.DriverVersion);
     adapter = oa.hAdapter;
     adapter_functions = af;
     caps(af);
@@ -1278,7 +1320,17 @@ int main(int argc, char** argv)
         cd.Version = D3D_UMD_INTERFACE_VERSION;
         cd.pCallbacks = &cb;
         cd.pDeviceFuncs = &f;
+        memset(&f, 0xCC, sizeof(f));
         const HRESULT hr = af.pfnCreateDevice(adapter, &cd);
+        // What is behind the table of this Windows belongs to somebody else.
+        const size_t end = vista ? offsetof(D3DDDI_DEVICEFUNCS, pfnCreateVideoProcessor)
+                                 : offsetof(D3DDDI_DEVICEFUNCS, pfnResolveSharedResource) + sizeof(void*);
+        for (size_t i = end; i < sizeof(f); ++i)
+            if (((BYTE*)&f)[i] != 0xCC)
+            {
+                expect(false, "byte %u of the function table is %02x", (unsigned)i, ((BYTE*)&f)[i]);
+                break;
+            }
         expect(SUCCEEDED(hr), "%08lx", (unsigned long)hr);
         if (FAILED(hr)) return 1;
         dev = cd.hDevice;

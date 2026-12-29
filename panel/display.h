@@ -100,16 +100,46 @@ inline bool AskAdapter(const DISPLAY& d, ADAPTER* a)
     return Known;
 }
 
-// The GDI name of the picture that this monitor shows
-inline std::wstring DeviceOf(LUID Adapter, UINT32 Target)
+// The same for Vista. The names of its monitors contain the number that they have in the driver.
+inline std::wstring OldDeviceOf(LUID Adapter, UINT32 Target)
 {
+    std::wstring Only;
+    int Count = 0;
+    DISPLAY_DEVICEW Device = { sizeof(Device) };
+    for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &Device, 0); ++i)
+    {
+        IGFX_DISPLAY Now = {};
+        LUID Owner = {};
+        if (!(Device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || AskDriver(Device.DeviceName, &Now, &Owner) < 0 ||
+            Owner.LowPart != Adapter.LowPart || Owner.HighPart != Adapter.HighPart) continue;
+        Only = Device.DeviceName;
+        ++Count;
+        DISPLAY_DEVICEW Monitor = { sizeof(Monitor) };
+        for (DWORD k = 0; EnumDisplayDevicesW(Device.DeviceName, k, &Monitor, EDD_GET_DEVICE_INTERFACE_NAME); ++k)
+        {
+            const wchar_t* Id = wcsstr(Monitor.DeviceID, L"&UID");
+            if (Id && (Monitor.StateFlags & DISPLAY_DEVICE_ACTIVE) && wcstoul(Id + 4, NULL, 10) == Target) return Device.DeviceName;
+        }
+    }
+    return Count == 1 ? Only : L"";
+}
+
+// The GDI name of the picture that this monitor shows
+inline std::wstring DeviceOf(LUID Adapter, UINT32 Target, bool Shown)
+{
+    // Vista has none of them. The panel must still start there.
+    const HMODULE User = GetModuleHandleW(L"user32.dll");
+    const auto GetSizes = (decltype(&GetDisplayConfigBufferSizes))GetProcAddress(User, "GetDisplayConfigBufferSizes");
+    const auto GetPaths = (decltype(&QueryDisplayConfig))GetProcAddress(User, "QueryDisplayConfig");
+    const auto GetInfo = (decltype(&DisplayConfigGetDeviceInfo))GetProcAddress(User, "DisplayConfigGetDeviceInfo");
+    if (!GetSizes || !GetPaths || !GetInfo) return Shown ? OldDeviceOf(Adapter, Target) : L"";
     UINT32 Paths = 0, Modes = 0;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &Paths, &Modes)) return L"";
+    if (GetSizes(QDC_ONLY_ACTIVE_PATHS, &Paths, &Modes)) return L"";
     std::vector<DISPLAYCONFIG_PATH_INFO> Path(Paths + 4);
     std::vector<DISPLAYCONFIG_MODE_INFO> Mode(Modes + 8);
     Paths += 4;
     Modes += 8;
-    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &Paths, Path.data(), &Modes, Mode.data(), NULL)) return L"";
+    if (GetPaths(QDC_ONLY_ACTIVE_PATHS, &Paths, Path.data(), &Modes, Mode.data(), NULL)) return L"";
     for (UINT32 i = 0; i < Paths; ++i)
     {
         const auto& t = Path[i].targetInfo;
@@ -119,7 +149,7 @@ inline std::wstring DeviceOf(LUID Adapter, UINT32 Target)
         Name.header.size = sizeof(Name);
         Name.header.adapterId = Path[i].sourceInfo.adapterId;
         Name.header.id = Path[i].sourceInfo.id;
-        if (!DisplayConfigGetDeviceInfo(&Name.header)) return Name.viewGdiDeviceName;
+        if (!GetInfo(&Name.header)) return Name.viewGdiDeviceName;
     }
     return L"";
 }
@@ -165,7 +195,7 @@ inline std::vector<DISPLAY> ReadDisplays()
                 Known |= o.Now.Monitor == k && o.Adapter.LowPart == d.Adapter.LowPart && o.Adapter.HighPart == d.Adapter.HighPart;
             if (Known) continue;
             d.Name = NameOf(d.Now);
-            d.Device = DeviceOf(d.Adapter, k);
+            d.Device = DeviceOf(d.Adapter, k, (d.Now.State & IGFX_DISPLAY_SHOWN) != 0);
             List.push_back(d);
         }
     }

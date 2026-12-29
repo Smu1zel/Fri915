@@ -24,6 +24,9 @@
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <Platform Condition="'$(Platform)' == ''">Win32</Platform>
     <WindowsTargetPlatformVersion>10.0.19041.0</WindowsTargetPlatformVersion>
+    <!-- For the catalog. The rest of this WDK knows nothing before Windows 7. -->
+    <Inf2CatWindowsVersionList Condition="'$(Platform)'=='Win32'">Vista_X86,7_X86</Inf2CatWindowsVersionList>
+    <Inf2CatWindowsVersionList Condition="'$(Platform)'=='x64'">Vista_X64,7_X64</Inf2CatWindowsVersionList>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration" Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
@@ -85,6 +88,8 @@
       <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\displib.lib;$(DDK_LIB_PATH)\ntoskrnl.lib</AdditionalDependencies>
       <!-- Only the name of the .pdb file in the driver, not the folder it was built in -->
       <AdditionalOptions>%(AdditionalOptions) /PDBALTPATH:%_PDB%</AdditionalOptions>
+      <!-- Vista does not load a driver for 6.01. See g_IsVista. -->
+      <MinimumRequiredVersion>6.00</MinimumRequiredVersion>
     </Link>
     <ResourceCompile>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH)</AdditionalIncludeDirectories>
@@ -98,7 +103,7 @@
     <Inf>
       <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in common\igfx_version.h. -->
       <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
-      <TimeStamp>8.14.1.52</TimeStamp>
+      <TimeStamp>8.14.1.53</TimeStamp>
     </Inf>
     <DriverSign>
       <!-- Windows 7 x64 only accepts sha256 after an update (KB3033929). The certificate uses sha1 as well. -->

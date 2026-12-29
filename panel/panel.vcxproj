@@ -51,7 +51,8 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <MinimumRequiredVersion>6.01</MinimumRequiredVersion>
+      <!-- Vista. What it lacks is looked up while the program runs, see display.h. -->
+      <MinimumRequiredVersion>6.00</MinimumRequiredVersion>
       <GenerateDebugInformation>false</GenerateDebugInformation>
     </Link>
   </ItemDefinitionGroup>

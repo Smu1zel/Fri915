@@ -35,7 +35,7 @@ $objects = foreach ($source in $sources) {
     $object
 }
 
-& "$bin\link.exe" /nologo /DRIVER /SUBSYSTEM:NATIVE,6.01 /OSVERSION:6.1 /VERSION:6.1 /MACHINE:X86 `
+& "$bin\link.exe" /nologo /DRIVER /SUBSYSTEM:NATIVE,6.00 /OSVERSION:6.1 /VERSION:6.1 /MACHINE:X86 `
     /BASE:0x10000 /ENTRY:GsDriverEntry@8 /NODEFAULTLIB /INCREMENTAL:NO /OPT:REF /OPT:ICF /RELEASE /DEBUG `
     "/PDB:$out\igfxkmd.pdb" "/OUT:$out\igfxkmd.sys" "/MAP:$out\igfxkmd.map" `
     /MERGE:_PAGE=PAGE /MERGE:_TEXT=.text /SECTION:INIT,d `

@@ -37,9 +37,16 @@ static BOOLEAN IsOnBattery(VOID)
 {
     PAGED_CODE();
 
+    // Microsoft does not say whether Vista exports this. The driver would not load without it.
+    typedef NTSTATUS (NTAPI *POWER_INFORMATION)(POWER_INFORMATION_LEVEL, PVOID, ULONG, PVOID, ULONG);
+    UNICODE_STRING Name;
+    RtlInitUnicodeString(&Name, L"ZwPowerInformation");
+    const POWER_INFORMATION PowerInformation = (POWER_INFORMATION)MmGetSystemRoutineAddress(&Name);
+    if (PowerInformation == NULL) return FALSE;
+
     SYSTEM_BATTERY_STATE State;
     RtlZeroMemory(&State, sizeof(State));
-    return NT_SUCCESS(ZwPowerInformation(SystemBatteryState, NULL, 0, &State, sizeof(State))) && State.BatteryPresent && !State.AcOnLine;
+    return NT_SUCCESS(PowerInformation(SystemBatteryState, NULL, 0, &State, sizeof(State))) && State.BatteryPresent && !State.AcOnLine;
 }
 
 VOID BASIC_DISPLAY_DRIVER::LoadSavingSettings(VOID)

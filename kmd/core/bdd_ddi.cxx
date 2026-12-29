@@ -9,6 +9,9 @@
 
 #include "BDD.hxx"
 
+BOOLEAN g_IsVista;
+BOOLEAN g_IsVistaFirst;
+
 
 #pragma code_seg(push)
 #pragma code_seg("INIT")
@@ -27,10 +30,19 @@ DriverEntry(
     PAGED_CODE();
 
 
+    RTL_OSVERSIONINFOW Windows = {sizeof(Windows)};
+    if (NT_SUCCESS(RtlGetVersion(&Windows)) && Windows.dwMajorVersion == 6 && Windows.dwMinorVersion == 0)
+    {
+        g_IsVista = TRUE;
+        g_IsVistaFirst = Windows.dwBuildNumber < 6001;
+    }
+
     // Initialize Full WDDM 1.1 DDI function pointers and register with dxgkrnl
     DRIVER_INITIALIZATION_DATA InitialData = {0};
 
-    InitialData.Version = DXGKDDI_INTERFACE_VERSION;
+    // Vista turns down a version that it does not know.
+    InitialData.Version = g_IsVistaFirst ? DXGKDDI_INTERFACE_VERSION_VISTA :
+                          g_IsVista ? DXGKDDI_INTERFACE_VERSION_VISTA_SP1 : DXGKDDI_INTERFACE_VERSION;
 
     // PnP / Power / Interrupt / Child DDIs
     InitialData.DxgkDdiAddDevice                    = BddDdiAddDevice;
@@ -65,7 +77,7 @@ DriverEntry(
     InitialData.DxgkDdiDestroyContext               = BddDdiDestroyContext;
     InitialData.DxgkDdiPresent                      = BddDdiPresent;
     InitialData.DxgkDdiRender                       = BddDdiRender;
-    InitialData.DxgkDdiRenderKm                     = BddDdiRenderKm;
+    if (!g_IsVista) InitialData.DxgkDdiRenderKm     = BddDdiRenderKm;
     InitialData.DxgkDdiPatch                        = BddDdiPatch;
     InitialData.DxgkDdiSubmitCommand                = BddDdiSubmitCommand;
     InitialData.DxgkDdiPreemptCommand               = BddDdiPreemptCommand;
@@ -98,7 +110,7 @@ DriverEntry(
     InitialData.DxgkDdiGetScanLine                  = BddDdiGetScanLine;
     InitialData.DxgkDdiStopCapture                  = BddDdiStopCapture;
     InitialData.DxgkDdiControlInterrupt             = BddDdiControlInterrupt;
-    InitialData.DxgkDdiQueryVidPnHWCapability       = BddDdiQueryVidPnHWCapability;
+    if (!g_IsVista) InitialData.DxgkDdiQueryVidPnHWCapability = BddDdiQueryVidPnHWCapability;
 
     NTSTATUS Status = DxgkInitialize(pDriverObject, pRegistryPath, &InitialData);
     IGFX_LOG_INFO("DriverEntry: DxgkInitialize(Version=0x%X, Size=%u) returned 0x%08X",

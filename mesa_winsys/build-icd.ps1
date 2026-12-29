@@ -148,7 +148,7 @@ $wddm = "$Mesa\src\gallium\winsys\i915\wddm"
 $vcvars = if ($is64) { 'vcvars64.bat' } else { 'vcvars32.bat' }
 Set-Content "$Build\bridge.cmd" -Encoding ascii -Value @(
     "@call `"$vs\VC\Auxiliary\Build\$vcvars`" 10.0.19041.0 >nul",
-    "@cl /nologo /W4 /WX /MT /O2 /LD `"/I$root\common`" `"/I$wddm`" `"/Fo:$Build\kmt.obj`" `"/Fe:$out\$kmtDll`" `"$wddm\kmt.c`" gdi32.lib user32.lib /link /SUBSYSTEM:WINDOWS,6.01 `"/IMPLIB:$Build\kmt.lib`"")
+    "@cl /nologo /W4 /WX /MT /O2 /LD `"/I$root\common`" `"/I$wddm`" `"/Fo:$Build\kmt.obj`" `"/Fe:$out\$kmtDll`" `"$wddm\kmt.c`" gdi32.lib user32.lib /link /SUBSYSTEM:WINDOWS,6.00 `"/IMPLIB:$Build\kmt.lib`"")
 & "$env:SystemRoot\System32\cmd.exe" /c "$Build\bridge.cmd"
 if ($LASTEXITCODE) { throw 'Bridge build failed' }
 

@@ -632,14 +632,16 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
     {
         case DXGKQAITYPE_DRIVERCAPS:
         {
-            if (pQueryAdapterInfo->OutputDataSize < sizeof(DXGK_DRIVERCAPS))
+            // In Vista the structure ends before WDDMVersion.
+            const UINT CapsSize = g_IsVista ? FIELD_OFFSET(DXGK_DRIVERCAPS, WDDMVersion) : sizeof(DXGK_DRIVERCAPS);
+            if (pQueryAdapterInfo->OutputDataSize < CapsSize)
             {
-                BDD_LOG_ERROR2("pQueryAdapterInfo->OutputDataSize (0x%I64x) is smaller than sizeof(DXGK_DRIVERCAPS) (0x%I64x)", pQueryAdapterInfo->OutputDataSize, sizeof(DXGK_DRIVERCAPS));
+                BDD_LOG_ERROR2("pQueryAdapterInfo->OutputDataSize (0x%I64x) is smaller than DXGK_DRIVERCAPS (0x%I64x)", pQueryAdapterInfo->OutputDataSize, CapsSize);
                 return STATUS_BUFFER_TOO_SMALL;
             }
 
             DXGK_DRIVERCAPS* pDriverCaps = (DXGK_DRIVERCAPS*)pQueryAdapterInfo->pOutputData;
-            RtlZeroMemory(pDriverCaps, sizeof(DXGK_DRIVERCAPS));
+            RtlZeroMemory(pDriverCaps, CapsSize);
 
             pDriverCaps->HighestAcceptableAddress.QuadPart = IntelHighestAddress(&m_HwDevice);
             pDriverCaps->MaxAllocationListSlotId = IGFX_EXEC_MAX_RELOCS;
@@ -662,30 +664,34 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pDriverCaps->PresentationCaps.NoOverlapScreenBlt = 1;
             // GDI hardware acceleration, which is what makes this a WDDM 1.1 driver.
             // The 3D pipeline cannot sample the surface it draws to. The blitter can.
-            pDriverCaps->PresentationCaps.SupportKernelModeCommandBuffer = 1;
-            pDriverCaps->PresentationCaps.SupportAllBltRops = 1;
-            pDriverCaps->PresentationCaps.NoSameBitmapAlphaBlend = 1;
-            pDriverCaps->PresentationCaps.NoSameBitmapStretchBlt = 1;
-            pDriverCaps->PresentationCaps.NoSameBitmapTransparentBlt = 1;
-            pDriverCaps->PresentationCaps.NoSameBitmapOverlappedAlphaBlend = 1;
-            pDriverCaps->PresentationCaps.NoSameBitmapOverlappedStretchBlt = 1;
-            pDriverCaps->PresentationCaps.AlignmentShift = 6;        // 64-byte pitches
-            pDriverCaps->PresentationCaps.MaxTextureWidthShift = 0;  // 2048 texels
-            pDriverCaps->PresentationCaps.MaxTextureHeightShift = 0;
+            // Vista draws GDI with the CPU, and these bits are reserved there.
+            if (!g_IsVista)
+            {
+                pDriverCaps->PresentationCaps.SupportKernelModeCommandBuffer = 1;
+                pDriverCaps->PresentationCaps.SupportAllBltRops = 1;
+                pDriverCaps->PresentationCaps.NoSameBitmapAlphaBlend = 1;
+                pDriverCaps->PresentationCaps.NoSameBitmapStretchBlt = 1;
+                pDriverCaps->PresentationCaps.NoSameBitmapTransparentBlt = 1;
+                pDriverCaps->PresentationCaps.NoSameBitmapOverlappedAlphaBlend = 1;
+                pDriverCaps->PresentationCaps.NoSameBitmapOverlappedStretchBlt = 1;
+                pDriverCaps->PresentationCaps.AlignmentShift = 6;        // 64-byte pitches
+                pDriverCaps->PresentationCaps.MaxTextureWidthShift = 0;  // 2048 texels
+                pDriverCaps->PresentationCaps.MaxTextureHeightShift = 0;
+            }
             pDriverCaps->MaxQueuedFlipOnVSync = 1;
             pDriverCaps->FlipCaps.FlipOnVSyncMmIo = 1;
             pDriverCaps->FlipCaps.FlipImmediateMmIo = 1;
             pDriverCaps->SchedulingCaps.MultiEngineAware = 1;
-            pDriverCaps->SchedulingCaps.VSyncPowerSaveAware = 1; // Windows turns the interrupt off on a still screen
+            pDriverCaps->SchedulingCaps.VSyncPowerSaveAware = !g_IsVistaFirst; // Windows turns the interrupt off on a still screen
             pDriverCaps->MemoryManagementCaps.OutOfOrderLock = 0;
             pDriverCaps->MemoryManagementCaps.DedicatedPagingEngine = 0;
             pDriverCaps->MemoryManagementCaps.PagingEngineCanSwizzle = 0;
             pDriverCaps->MemoryManagementCaps.PagingNode = 0;
             pDriverCaps->GpuEngineTopology.NbAsymetricProcessingNodes = 1;
-            pDriverCaps->WDDMVersion = DXGKDDI_WDDMv1;
+            if (!g_IsVista) pDriverCaps->WDDMVersion = DXGKDDI_WDDMv1;
 
-            IGFX_LOG_INFO("QueryAdapterInfo(DRIVERCAPS) OK: OutputDataSize=%u, sizeof(DXGK_DRIVERCAPS)=%u",
-                          pQueryAdapterInfo->OutputDataSize, (UINT)sizeof(DXGK_DRIVERCAPS));
+            IGFX_LOG_INFO("QueryAdapterInfo(DRIVERCAPS) OK: OutputDataSize=%u, DXGK_DRIVERCAPS=%u",
+                          pQueryAdapterInfo->OutputDataSize, CapsSize);
 
             return STATUS_SUCCESS;
         }
@@ -700,7 +706,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             // Segment 1 is where everything lives. Segment 2 is the memory that the BIOS keeps for
             // graphics. No allocation goes there, but programs learn from it how much there is.
             // The Settings app of Windows 10 sees no graphics card without dedicated memory.
-            const UINT Segments = m_HwDevice.StolenSize ? 2 : 1;
+            // Vista has no use for it.
+            const UINT Segments = m_HwDevice.StolenSize && !g_IsVista ? 2 : 1;
             DXGK_QUERYSEGMENTOUT* pOut = (DXGK_QUERYSEGMENTOUT*)pQueryAdapterInfo->pOutputData;
             if (pOut->pSegmentDescriptor == NULL)
             {

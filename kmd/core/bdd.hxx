@@ -90,6 +90,11 @@ static __forceinline VOID WRITE_REGISTER_ULONG(volatile ULONG* Register, ULONG V
 
 #define EDID_V1_BLOCK_SIZE 128
 
+// Windows Vista is WDDM 1.0. The driver is compiled for WDDM 1.1, so it must not write what the shorter
+// structures of Vista leave out. DriverEntry sets these, and nothing changes them later.
+extern BOOLEAN g_IsVista;      // With any service pack
+extern BOOLEAN g_IsVistaFirst; // Without one, where the vertical sync interrupt has to stay on
+
 #include "BDD_ErrorLog.hxx"
 #include "intel_hw.hxx"
 #include "acpi_brightness.hxx"
