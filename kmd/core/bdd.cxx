@@ -605,12 +605,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryDeviceDescriptor(_In_    ULONG              
         // Report no EDID if a valid one wasn't retrieved
         return STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED;
     }
-    else if (pDeviceDescriptor->DescriptorOffset == 0)
+    // The first block, and the extension that was read with it
+    const IGFX_MONITOR* m = &m_Monitors[ChildUid];
+    const ULONG Size = IntelHwHasExtension(m->Edid) ? INTEL_EDID_SIZE : EDID_V1_BLOCK_SIZE;
+    if (pDeviceDescriptor->DescriptorOffset < Size)
     {
-        // Only the base block is supported
         RtlCopyMemory(pDeviceDescriptor->DescriptorBuffer,
-                      m_Monitors[ChildUid].Edid,
-                      min(pDeviceDescriptor->DescriptorLength, EDID_V1_BLOCK_SIZE));
+                      m->Edid + pDeviceDescriptor->DescriptorOffset,
+                      min(pDeviceDescriptor->DescriptorLength, Size - pDeviceDescriptor->DescriptorOffset));
 
         return STATUS_SUCCESS;
     }
@@ -1066,9 +1068,39 @@ VOID BASIC_DISPLAY_DRIVER::TakeMonitor(_In_ ULONG Child, _In_ const INTEL_MONITO
     IGFX_MONITOR* m = &m_Monitors[Child];
     m->HasEdid = IsEdidGood(Now);
     if (m->HasEdid) RtlCopyMemory(m->Edid, Now->Edid, sizeof(m->Edid));
+    m->Bus = m->HasEdid ? Now->Bus : 0;
     m->Cable = Now->Cable;
     LoadSettings(Child);
     MakeModes(Child);
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::SendToMonitor(_In_ ULONG Child, _In_ ULONG Address, _In_reads_bytes_(Size) const VOID* Data, _In_ ULONG Size)
+{
+    PAGED_CODE();
+
+    if ((Address & ~1u) != INTEL_DDC_CI) return STATUS_GRAPHICS_I2C_DEVICE_DOES_NOT_EXIST;
+    if (Data == NULL || Size == 0 || Size > 64) return STATUS_INVALID_PARAMETER;
+    LockDisplay();
+    const NTSTATUS Status = Child < ChildCount() && m_Monitors[Child].Connected ?
+        IntelHwDdcWrite(&m_HwDevice, m_Monitors[Child].Bus, (const UCHAR*)Data, Size) : STATUS_GRAPHICS_MONITOR_NOT_CONNECTED;
+    UnlockDisplay();
+    IGFX_LOG_INFO("DDC/CI: %lu bytes to monitor %lu: 0x%08X", Size, Child, Status);
+    return Status;
+}
+
+NTSTATUS BASIC_DISPLAY_DRIVER::ReceiveFromMonitor(_In_ ULONG Child, _In_ ULONG Address, _In_ ULONG Flags, _Out_writes_bytes_(Size) VOID* Data, _In_ ULONG Size)
+{
+    PAGED_CODE();
+
+    if ((Address & ~1u) != INTEL_DDC_CI) return STATUS_GRAPHICS_I2C_DEVICE_DOES_NOT_EXIST;
+    if (Data == NULL || Size == 0 || Flags > DXGKMDT_I2C_DEVICE_TRANSMITS_DATA_LENGTH) return STATUS_INVALID_PARAMETER;
+    LockDisplay();
+    const NTSTATUS Status = Child < ChildCount() && m_Monitors[Child].Connected ?
+        IntelHwDdcRead(&m_HwDevice, m_Monitors[Child].Bus, Flags == DXGKMDT_I2C_DEVICE_TRANSMITS_DATA_LENGTH, (UCHAR*)Data, Size) :
+        STATUS_GRAPHICS_MONITOR_NOT_CONNECTED;
+    UnlockDisplay();
+    IGFX_LOG_INFO("DDC/CI: up to %lu bytes from monitor %lu: 0x%08X", Size, Child, Status);
+    return Status;
 }
 
 VOID BASIC_DISPLAY_DRIVER::ReadMonitors(VOID)

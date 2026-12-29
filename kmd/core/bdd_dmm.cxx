@@ -138,9 +138,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RecommendMonitorModes(_In_ CONST DXGKARG_RECOMMEN
     if (!NT_SUCCESS(Status) || !IntelCanClone(&m_HwDevice) || !m_Monitors[1 - Target].Connected) return Status;
 
     // Clones run with one timing, and Windows leaves out every size whose timing is not here for both.
-    INTEL_MODES Shared;
-    ModesOf(3, &Shared);
-    return AddMonitorModes(pRecommendMonitorModes, Shared, TRUE);
+    INTEL_MODES* Shared = ModesOf(3);
+    if (Shared == NULL) return STATUS_NO_MEMORY;
+    const NTSTATUS Added = AddMonitorModes(pRecommendMonitorModes, *Shared, TRUE);
+    ExFreePool(Shared);
+    return Added;
 }
 
 // Tell DMM about all the modes, etc. that are supported
@@ -787,11 +789,14 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     UINT Width  = pSourceMode->Format.Graphics.PrimSurfSize.cx;
     UINT Height = pSourceMode->Format.Graphics.PrimSurfSize.cy;
 
-    INTEL_MODES Modes;
-    ModesOf(Targets, &Modes);
+    INTEL_MODES* Modes = ModesOf(Targets);
+    if (Modes == NULL) return STATUS_NO_MEMORY;
     const INTEL_DISPLAY_TIMING* Mode = pSignal ?
-        IntelHwFindSignal(&Modes, Width, Height, pSignal->TotalSize.cx, pSignal->TotalSize.cy, (ULONG)(pSignal->PixelRate / 1000)) :
-        IntelHwFindMode(&Modes, Width, Height);
+        IntelHwFindSignal(Modes, Width, Height, pSignal->TotalSize.cx, pSignal->TotalSize.cy, (ULONG)(pSignal->PixelRate / 1000)) :
+        IntelHwFindMode(Modes, Width, Height);
+    INTEL_DISPLAY_TIMING Timing = {};
+    if (Mode != NULL) Timing = *Mode;
+    ExFreePool(Modes);
     if (Mode == NULL)
     {
         IGFX_LOG_ERR("SetSourceModeAndPath: Unsupported mode %ux%u", Width, Height);
@@ -799,7 +804,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     }
 
     const D3DDDIFORMAT Format = pSourceMode->Format.Graphics.PixelFormat;
-    INTEL_DISPLAY_TIMING Timing = *Mode;
     Timing.BitsPerPixel = Format == D3DDDIFMT_R5G6B5 ? 16 : 32;
     Timing.Pitch = IgfxPitch(Width * Timing.BitsPerPixel / 8); // Matches GetStandardAllocationDriverData
     Timing.FbOffset = m_HwDevice.VidMmApertureOffset;
@@ -953,12 +957,15 @@ static VOID PopulateVideoSignalInfo(_Out_ D3DKMDT_VIDEO_SIGNAL_INFO* SignalInfo,
 }
 
 // Clones share the timing of one pipe.
-VOID BASIC_DISPLAY_DRIVER::ModesOf(_In_ ULONG Targets, _Out_ INTEL_MODES* Modes) const
+INTEL_MODES* BASIC_DISPLAY_DRIVER::ModesOf(_In_ ULONG Targets) const
 {
     PAGED_CODE();
 
+    INTEL_MODES* Modes = (INTEL_MODES*)ExAllocatePoolWithTag(PagedPool, sizeof(INTEL_MODES), 'dMgI');
+    if (Modes == NULL) return NULL;
     if (Targets == 3) IntelHwSharedModes(&m_Monitors[0].Modes, &m_Monitors[1].Modes, Modes);
     else *Modes = m_Monitors[Targets == 2 ? 1 : 0].Modes;
+    return Modes;
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMODESET_INTERFACE* pVidPnSourceModeSetInterface,
@@ -967,8 +974,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMO
 {
     PAGED_CODE();
 
-    INTEL_MODES Modes;
-    ModesOf(Targets, &Modes);
+    INTEL_MODES* List = ModesOf(Targets);
+    if (List == NULL) return STATUS_NO_MEMORY;
+    const INTEL_MODES& Modes = *List;
 
     for (ULONG ModeIndex = 0; ModeIndex < Modes.Count; ++ModeIndex)
     {
@@ -979,6 +987,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMO
             if (!NT_SUCCESS(Status))
             {
                 BDD_LOG_ERROR2("pfnCreateNewModeInfo failed with Status = 0x%I64x, hVidPnSourceModeSet = 0x%I64x", Status, hVidPnSourceModeSet);
+                ExFreePool(List);
                 return Status;
             }
 
@@ -1007,6 +1016,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleSourceMode(_In_ CONST DXGK_VIDPNSOURCEMO
         }
     }
 
+    ExFreePool(List);
     return STATUS_SUCCESS;
 }
 
@@ -1019,8 +1029,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMO
 {
     PAGED_CODE();
 
-    INTEL_MODES Modes;
-    ModesOf(Targets, &Modes);
+    INTEL_MODES* List = ModesOf(Targets);
+    if (List == NULL) return STATUS_NO_MEMORY;
+    const INTEL_MODES& Modes = *List;
 
     for (ULONG ModeIndex = 0; ModeIndex < Modes.Count; ++ModeIndex)
     {
@@ -1038,6 +1049,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMO
         if (!NT_SUCCESS(Status))
         {
             BDD_LOG_ERROR2("pfnCreateNewModeInfo failed with Status = 0x%I64x, hVidPnTargetModeSet = 0x%I64x", Status, hVidPnTargetModeSet);
+            ExFreePool(List);
             return Status;
         }
 
@@ -1058,6 +1070,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::AddSingleTargetMode(_In_ CONST DXGK_VIDPNTARGETMO
         }
     }
 
+    ExFreePool(List);
     return STATUS_SUCCESS;
 }
 

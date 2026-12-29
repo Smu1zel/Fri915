@@ -12,5 +12,5 @@ cl /nologo /MP4 /W3 /wd4005 /Od /EHsc /DAMD64 /D_AMD64_ /D_WIN64 /DNDEBUG /DWINV
  /DNTDDI_VERSION=0x06010000 /DDXGKDDI_INTERFACE_VERSION=DXGKDDI_INTERFACE_VERSION_WIN7 /FI"%root%\tests\sim.hxx" ^
  /I"%root%\tests" /I"%root%\kmd\core" /I"%hw%" /I"%root%\common" /Fo"%out%\\" /Fe"%out%\tv-test.exe" ^
  "%root%\tests\tv-test.cpp" "%root%\tests\sim.cpp" /Tp"%hw%\gen3_cursor.cxx" /Tp"%hw%\gen3_hw.cxx" /Tp"%hw%\gen3_overlay.cxx" ^
- /Tp"%hw%\gen3_panel.cxx" /Tp"%hw%\gen3_power.cxx" /Tp"%hw%\gen3_sdvo.cxx" /Tp"%hw%\gen3_tv.cxx" /Tp"%hw%\intel_hw.cxx" || exit /b 1
+ /Tp"%hw%\gen3_panel.cxx" /Tp"%hw%\gen3_power.cxx" /Tp"%hw%\gen3_sdvo.cxx" /Tp"%hw%\gen3_tv.cxx" /Tp"%hw%\intel_hw.cxx" /Tp"%hw%\intel_edid.cxx" || exit /b 1
 "%out%\tv-test.exe" %*

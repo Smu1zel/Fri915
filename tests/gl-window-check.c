@@ -146,6 +146,8 @@ int main(int argc, char **argv)
     RegisterClassA(&wc);
     w = CreateWindowExA(WS_EX_TOPMOST, wc.lpszClassName, "OpenGL", WS_OVERLAPPEDWINDOW, 60, 40, 400, 300, NULL, NULL, wc.hInstance, NULL);
     DwmSetWindowAttribute(w, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof(off));
+    const DWORD square = 1; /* DWMWCP_DONOTROUND: Windows 11 rounds the corners that this looks at */
+    DwmSetWindowAttribute(w, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &square, sizeof(square));
     dc = GetDC(w);
     SetPixelFormat(dc, ChoosePixelFormat(dc, &pfd), &pfd);
     rc = wglCreateContext(dc);

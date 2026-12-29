@@ -156,14 +156,17 @@ struct BUS
     bool First, NeedAck, Acked;
     ULONG Offset;
     SIM_SDVO* Encoder;
+    SIM_DDC* Ddc;
     const UCHAR* Rom;
+    LONGLONG Held; // The device pulls the clock low until then
 };
 static BUS Buses[3]; // GPIOA for VGA, GPIOC for the panel, GPIOE for the encoders
 static UCHAR RomOffset;
 
 static UCHAR DeviceRead(BUS& b)
 {
-    if (b.Rom) return b.Rom[RomOffset++ & 127];
+    if (b.Rom) { const UCHAR At = RomOffset++; return b.Rom[b.Rom[126] ? At : At & 127]; }
+    if (b.Ddc) return b.Ddc->Reads < sizeof(b.Ddc->Answer) ? b.Ddc->Answer[b.Ddc->Reads++] : 0xFF;
     SIM_SDVO& e = *b.Encoder;
     const ULONG r = b.Offset++ & 255;
     if ((r == 0x0A || r == 0x0B) && !e.Commands.empty() && e.Commands.back() == 0x0B)
@@ -178,6 +181,7 @@ static UCHAR DeviceRead(BUS& b)
 static void DeviceWrite(BUS& b, UCHAR Value)
 {
     if (b.Rom) RomOffset = Value;
+    else if (b.Ddc) b.Ddc->Got.push_back(Value);
     else if (b.First) b.Offset = Value;
     else
     {
@@ -193,6 +197,8 @@ static bool Select(BUS& b, int Index, UCHAR Address)
     b.Slave = Address;
     b.Encoder = NULL;
     b.Rom = NULL;
+    b.Ddc = NULL;
+    if (Index == 0 && (Address & 0xFE) == 0x6E && Sim.VgaDdc.There) b.Ddc = &Sim.VgaDdc;
     if (Index == 0 && (Address & 0xFE) == 0xA0) b.Rom = Sim.Vga;
     if (Index == 1 && (Address & 0xFE) == 0xA0) b.Rom = Sim.PanelEdid;
     if (Index == 2)
@@ -201,9 +207,11 @@ static bool Select(BUS& b, int Index, UCHAR Address)
             SIM_SDVO& e = Sim.Sdvo[i];
             if (!e.There) continue;
             if (e.Forward && (Address & 0xFE) == 0xA0) b.Rom = e.Edid;
+            if (e.Forward && (Address & 0xFE) == 0x6E && e.Ddc.There) b.Ddc = &e.Ddc;
             if ((Address & 0xFE) == 0x70 + 2 * i) b.Encoder = &e;
         }
-    return b.Rom || b.Encoder;
+    if (b.Ddc) { b.Ddc->Got.push_back(Address); b.Ddc->Reads = 0; }
+    return b.Rom || b.Encoder || b.Ddc;
 }
 
 static void Lines(int Index, bool Clock, bool Data)
@@ -218,9 +226,10 @@ static void Lines(int Index, bool Clock, bool Data)
         b.Bit = 0;
         b.Shift = 0;
         b.State = Data ? BUS::IDLE : BUS::ADDRESS;
-        if (Data) for (SIM_SDVO& e : Sim.Sdvo) if (b.Rom) e.Forward = false;
+        if (Data) for (SIM_SDVO& e : Sim.Sdvo) if (b.Rom || b.Ddc) e.Forward = false;
         return;
     }
+    if (Was && !Clock && Sim.Time < b.Held) Fault("the clock went on while the monitor held it");
     if (Was == Clock || b.State == BUS::IDLE || b.State == BUS::IGNORE) return;
     if (Clock) // The bit is valid now
     {
@@ -244,6 +253,7 @@ static void Lines(int Index, bool Clock, bool Data)
     else if (b.Bit == 9)
     {
         b.Bit = 0;
+        if (b.Ddc) b.Held = Sim.Time + b.Ddc->Hold;
         if (b.State == BUS::ADDRESS)
         {
             b.State = b.Slave & 1 ? BUS::READ : BUS::WRITE;
@@ -290,7 +300,7 @@ ULONG SimRead(volatile ULONG* Address)
     if (g >= 0)
     {
         v &= ~(GEN3_GPIO_CLOCK_VAL_IN | GEN3_GPIO_DATA_VAL_IN);
-        if (Buses[g].Clock) v |= GEN3_GPIO_CLOCK_VAL_IN;
+        if (Buses[g].Clock && Sim.Time >= Buses[g].Held) v |= GEN3_GPIO_CLOCK_VAL_IN;
         if (Buses[g].Data && !Buses[g].Pull) v |= GEN3_GPIO_DATA_VAL_IN;
         return v;
     }
