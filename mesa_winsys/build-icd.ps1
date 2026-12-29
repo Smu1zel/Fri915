@@ -53,6 +53,8 @@ if ($Clean) {
     # Only the results. The compiled files of Mesa stay until the next rebuild.
     $umdDll, $icdDll, $kmtDll | ForEach-Object { Join-Path $here "out\$_" } |
         Where-Object { Test-Path $_ } | Remove-Item
+    $licOut = Join-Path $here 'out\licenses'
+    if (Test-Path $licOut) { Remove-Item -Recurse -Force $licOut }
     return
 }
 & (Join-Path $here 'setup.ps1') -Msys $Msys -Arch $Arch
@@ -148,4 +150,28 @@ Set-Content "$Build\bridge.cmd" -Encoding ascii -Value @(
     "@cl /nologo /W4 /WX /MT /O2 /LD `"/I$root\common`" `"/I$wddm`" `"/Fo:$Build\kmt.obj`" `"/Fe:$out\$kmtDll`" `"$wddm\kmt.c`" gdi32.lib user32.lib /link /SUBSYSTEM:WINDOWS,6.01 `"/IMPLIB:$Build\kmt.lib`"")
 & "$env:SystemRoot\System32\cmd.exe" /c "$Build\bridge.cmd"
 if ($LASTEXITCODE) { throw 'Bridge build failed' }
+
+# Stage Mesa and statically linked MinGW library licenses for the driver package.
+$licOut = Join-Path $out 'licenses'
+New-Item -ItemType Directory -Force $licOut | Out-Null
+$licMap = [ordered]@{
+    'Mesa-MIT.txt'              = @("$Mesa\licenses\MIT")
+    'Mesa-BSL-1.0.txt'          = @("$Mesa\licenses\BSL-1.0")
+    'Mesa-SGI-B-2.0.txt'        = @("$Mesa\licenses\SGI-B-2.0")
+    'Mesa-Apache-2.0.txt'       = @("$Mesa\licenses\Apache-2.0")
+    'zlib.txt'                  = @("$Mingw\share\licenses\zlib\LICENSE")
+    'libtre.txt'                = @("$Mingw\share\licenses\libtre\LICENSE")
+    'libsystre.txt'             = @("$Mingw\share\licenses\libsystre\LICENSE")
+    'libintl-LGPL-2.1.txt'      = @("$Mingw\share\licenses\gettext-runtime\intl\COPYING.LIB", "$Mingw\share\licenses\gettext-runtime\COPYING")
+    'libiconv-LGPL-2.1.txt'     = @("$Mingw\share\licenses\libiconv\COPYING.LIB")
+    'winpthreads.txt'           = @("$Mingw\share\licenses\winpthreads\COPYING", "$Mingw\share\licenses\libwinpthread\COPYING")
+    'gcc-GPL-3.0.txt'           = @("$Mingw\share\licenses\libgcc\COPYING3", "$Mingw\share\licenses\gcc-libs\COPYING3")
+    'gcc-RUNTIME-EXCEPTION.txt' = @("$Mingw\share\licenses\libgcc\COPYING.RUNTIME", "$Mingw\share\licenses\gcc-libs\COPYING.RUNTIME")
+}
+foreach ($name in $licMap.Keys) {
+    $src = $licMap[$name] | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($src) { Copy-Item -Force $src (Join-Path $licOut $name) }
+    else { Write-Host "build-icd.ps1 : warning : missing license file for $name" }
+}
+
 Get-ChildItem $out -Filter *.dll | Select-Object Name, Length

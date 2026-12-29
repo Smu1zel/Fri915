@@ -1,0 +1,45 @@
+Fri915 (OpenIntelWDDM) - Third-Party Notices and Licenses
+=========================================================
+
+This driver package contains components under the licenses below. Complete
+license texts are included in LICENSE (MS-PL) and the licenses\ directory.
+
+1. Kernel-Mode Driver, Control Panel, and D3DKMT Bridge
+   Files: igfxkmd.sys, fri915-panel.exe, fri915-kmt.dll, fri915-kmt64.dll,
+          igfxkmd.inf, igfxfn1.inf
+   - Licensed under the Microsoft Public License (MS-PL); see LICENSE.
+   - Core WDDM scaffold derived from the Microsoft KMDOD sample:
+     Copyright (c) 2010-2015 Microsoft Corporation.
+   - Hardware tables, clock/FIFO formulas, and register/protocol sequences
+     follow Linux 2.6.39 (drivers/gpu/drm/i915) and xf86-video-intel, both
+     licensed under the MIT license (see licenses\Mesa-MIT.txt):
+     Copyright 2003 Tungsten Graphics, Inc., Cedar Park, Texas.
+     Copyright (c) 2006 Dave Airlie <airlied@linux.ie>
+     Copyright (c) 2006-2010 Intel Corporation
+       (Eric Anholt, Jesse Barnes, Chris Wilson)
+
+2. Direct3D 9 Driver (Gallium Nine) and OpenGL ICD (Mesa WGL / i915g / softpipe)
+   Files: igfxumd32.dll, igfxumd64.dll, igfxicd32.dll, igfxicd64.dll
+   Built from mesa-fri915 (Mesa 26.3 branch):
+   - Core Mesa, i915g, softpipe, Gallium Nine, and WGL frontend:
+     MIT license (licenses\Mesa-MIT.txt)
+   - C11 threads emulation for Windows (src/c11/impl/threads_win32.c):
+     Boost Software License 1.0 (licenses\Mesa-BSL-1.0.txt)
+   - OpenGL / GLX headers and components:
+     SGI Free Software License B 2.0 (licenses\Mesa-SGI-B-2.0.txt)
+   - BLAKE3 hashing (src/util/blake3):
+     Apache License 2.0 / CC0-1.0 (licenses\Mesa-Apache-2.0.txt)
+
+   Statically linked libraries from the MinGW-w64 / MSYS2 toolchain:
+   - zlib: zlib license (licenses\zlib.txt)
+   - TRE (libtre) and libsystre: BSD 2-Clause license
+     (licenses\libtre.txt, licenses\libsystre.txt)
+   - GNU gettext-runtime (libintl) and GNU libiconv:
+     LGPL-2.1-or-later (licenses\libintl-LGPL-2.1.txt,
+     licenses\libiconv-LGPL-2.1.txt). Complete source and build scripts
+     (build.cmd) are provided in the fri915 and mesa-fri915 repositories so
+     users may rebuild and relink these DLLs against modified versions.
+   - MinGW-w64 winpthreads: MIT / BSD (licenses\winpthreads.txt)
+   - GCC Runtime Library (libgcc / libstdc++):
+     GPL-3.0 with GCC Runtime Library Exception 3.1
+     (licenses\gcc-GPL-3.0.txt, licenses\gcc-RUNTIME-EXCEPTION.txt)

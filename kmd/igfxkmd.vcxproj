@@ -171,4 +171,13 @@
     <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\fri915-kmt64.dll" Condition="'$(Platform)'=='x64'" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="StageLicenses" AfterTargets="Build">
+    <ItemGroup>
+      <_RootLicenses Include="$(ProjectDir)..\LICENSE" Condition="Exists('$(ProjectDir)..\LICENSE')" />
+      <_RootLicenses Include="$(ProjectDir)..\THIRD_PARTY_NOTICES.txt" Condition="Exists('$(ProjectDir)..\THIRD_PARTY_NOTICES.txt')" />
+      <_ThirdPartyLicenses Include="$(ProjectDir)..\mesa_winsys\out\licenses\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_RootLicenses)" DestinationFolder="$(OutDir)igfxkmd\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_ThirdPartyLicenses)" DestinationFolder="$(OutDir)igfxkmd\licenses\" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
