@@ -5,7 +5,8 @@
 // that could leave the screen black is shown first, and goes back after 15 seconds without an answer.
 // To look at it without the driver:
 //   rc /dFRI915_PANEL_DEMO panel.rc && cl /DFRI915_PANEL_DEMO /EHsc /MT panel.cpp panel.res /link /manifest:embed
-// "panel 640x400" looks as on a desktop with only that much room.
+// "panel 640x400" looks as on a desktop with only that much room, and "panel guides" draws the red
+// lines and arrows of the size page and the black bars on the real screen.
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "comctl32.lib")
@@ -132,6 +133,9 @@ static void KeepOnScreen(HWND Window)
 
 // ---- The question ----
 
+static void ShowGuides(const DISPLAY* d);
+static void HideGuides();
+
 struct QUESTION { const DISPLAY* Display; ULONGLONG End; };
 
 static void CenterOn(HWND Window, const std::wstring& Device)
@@ -173,6 +177,7 @@ static INT_PTR CALLBACK ConfirmProc(HWND Dialog, UINT Message, WPARAM w, LPARAM 
             Say(Dialog, IDC_QUESTION, Text);
             Count();
             CenterOn(Dialog, q->Display->Device);
+            ShowGuides(q->Display); // Does it fit now?
             SetForegroundWindow(Dialog);
             SetTimer(Dialog, 1, 200, NULL);
             // Someone who sees nothing may press Enter in a panic, so cancel.
@@ -180,7 +185,11 @@ static INT_PTR CALLBACK ConfirmProc(HWND Dialog, UINT Message, WPARAM w, LPARAM 
             return FALSE;
         }
         case WM_TIMER: Count(); return TRUE;
-        case WM_DISPLAYCHANGE: CenterOn(Dialog, q->Display->Device); return TRUE;
+        case WM_DISPLAYCHANGE:
+            CenterOn(Dialog, q->Display->Device);
+            ShowGuides(q->Display);
+            return TRUE;
+        case WM_DESTROY: HideGuides(); return TRUE;
         case WM_COMMAND:
             if (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL) EndDialog(Dialog, LOWORD(w) == IDOK);
             return TRUE;
@@ -204,6 +213,9 @@ static void Complain(const wchar_t* Text) { MessageBoxW(Main, Text, Title, MB_OK
 
 static struct { IGFX_MONITOR_SETTINGS Settings; IGFX_COLOR_SETTINGS Colors; IGFX_TIMING Timing; int Saturation; } Live;
 static HWND Edges[4];
+static RECT Inner; // What the edges leave free, in pixels of the desktop
+static HWND Guides[8]; // Four lines, then four arrows
+static bool Away; // The user is in another program
 
 static void ShowLive(const IGFX_MONITOR_SETTINGS& Settings, const IGFX_COLOR_SETTINGS& Colors, int Saturation)
 {
@@ -227,19 +239,49 @@ static void ShowLive(const IGFX_MONITOR_SETTINGS& Settings, const IGFX_COLOR_SET
     else PreviewSaturation(Main, Saturation);
 }
 
+static bool IsShown(const HWND* Windows) { return Windows[0] && IsWindowVisible(Windows[0]); }
+
 static void HideEdges()
 {
-    if (!Edges[0] || !IsWindowVisible(Edges[0])) return;
+    if (!IsShown(Edges)) return;
     for (HWND e : Edges) ShowWindow(e, SW_HIDE);
-    SetWindowPos(Main, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (!IsShown(Guides)) SetWindowPos(Main, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
+
+static void HideGuides()
+{
+    if (!IsShown(Guides)) return;
+    for (HWND g : Guides) ShowWindow(g, SW_HIDE);
+    if (!IsShown(Edges)) SetWindowPos(Main, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+// Windows in one color that the mouse goes through
+static void MakeOverlay(HWND* Windows, int Count, const wchar_t* Class, HBRUSH Color)
+{
+    if (Windows[0]) return;
+    WNDCLASSW c = {};
+    c.lpfnWndProc = DefWindowProcW;
+    c.hInstance = Instance;
+    c.lpszClassName = Class;
+    c.hbrBackground = Color;
+    RegisterClassW(&c);
+    for (int i = 0; i < Count; ++i)
+    {
+        Windows[i] = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, Class, L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL, Instance, NULL);
+        SetLayeredWindowAttributes(Windows[i], 0, 255, LWA_ALPHA);
+    }
+}
+
+#ifdef FRI915_PANEL_DEMO
+static bool DemoGuides() { return wcsstr(GetCommandLineW(), L" guides") != NULL; }
+#endif
 
 // Another size of the desktop has to wait for Windows, so black bars show on the monitor for what will
 // be free around it. FALSE if there is nothing to cover. A picture that grows again has no room for it.
 static bool ShowEdges(const IGFX_TIMING& t)
 {
 #ifdef FRI915_PANEL_DEMO
-    if (t.HTotal) return false; // It must not cover the screen of a PC that has nothing to do with it.
+    if (t.HTotal && !DemoGuides()) return false; // It must not cover the screen of a PC that has nothing to do with it.
 #endif
     const DISPLAY* d = Now();
     DEVMODEW m;
@@ -252,20 +294,8 @@ static bool ShowEdges(const IGFX_TIMING& t)
     const int Right = std::min(x(t) - x(Was) + (int)WidthOf(t), w), Bottom = std::min(y(t) - y(Was) + (int)HeightOf(t), h);
     if (!d || !CurrentMode(*d, &m) || (int)m.dmPelsWidth != w || (int)m.dmPelsHeight != h || m.dmDisplayOrientation != DMDO_DEFAULT ||
         (!Left && !Top && Right == w && Bottom == h) || Right <= Left || Bottom <= Top) { HideEdges(); return false; }
-    if (!Edges[0])
-    {
-        WNDCLASSW c = {};
-        c.lpfnWndProc = DefWindowProcW;
-        c.hInstance = Instance;
-        c.lpszClassName = L"Fri915Edge";
-        c.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-        RegisterClassW(&c);
-        for (HWND& e : Edges)
-        {
-            e = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, c.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL, Instance, NULL);
-            SetLayeredWindowAttributes(e, 0, 255, LWA_ALPHA);
-        }
-    }
+    MakeOverlay(Edges, ARRAYSIZE(Edges), L"Fri915Edge", (HBRUSH)GetStockObject(BLACK_BRUSH));
+    Inner = { m.dmPosition.x + Left, m.dmPosition.y + Top, m.dmPosition.x + Right, m.dmPosition.y + Bottom };
     SetWindowPos(Main, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     const RECT Parts[4] = { { 0, 0, w, Top }, { 0, Bottom, w, h }, { 0, Top, Left, Bottom }, { Right, Top, w, Bottom } };
     for (int i = 0; i < 4; ++i)
@@ -273,8 +303,55 @@ static bool ShowEdges(const IGFX_TIMING& t)
     return true;
 }
 
+static bool CanAdjust();
+
+// A red line around the picture and an arrow into each corner, while the page for its size is open.
+// The size is right when the monitor shows all of them.
+static void ShowGuides(const DISPLAY* d)
+{
+#ifdef FRI915_PANEL_DEMO
+    if (!DemoGuides()) return; // See ShowEdges
+#endif
+    const int Page = TabCtrl_GetCurSel(GetDlgItem(Main, IDC_TABS));
+    const bool Tv = d && d->Now.Port == IGFX_PORT_TV && (d->Now.State & IGFX_DISPLAY_SHOWN);
+    DEVMODEW m;
+    if (Away || IsIconic(Main) || !(Page == PAGE_SIZE ? CanAdjust() : Page == PAGE_TV && Tv) || !CurrentMode(*d, &m)) { HideGuides(); return; }
+    RECT r = { m.dmPosition.x, m.dmPosition.y, m.dmPosition.x + (int)m.dmPelsWidth, m.dmPosition.y + (int)m.dmPelsHeight };
+    if (IsShown(Edges)) r = Inner;
+    static const HBRUSH Red = CreateSolidBrush(RGB(255, 0, 0));
+    MakeOverlay(Guides, ARRAYSIZE(Guides), L"Fri915Guide", Red);
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    const int Line = std::max(h / 270, 3), Size = std::min(w, h) / 8, Gap = 2 * Line;
+    const RECT Places[8] =
+    {
+        { r.left, r.top, w, Line }, { r.left, r.bottom - Line, w, Line }, { r.left, r.top, Line, h }, { r.right - Line, r.top, Line, h },
+        { r.left + Gap, r.top + Gap, Size, Size }, { r.right - Gap - Size, r.top + Gap, Size, Size },
+        { r.left + Gap, r.bottom - Gap - Size, Size, Size }, { r.right - Gap - Size, r.bottom - Gap - Size, Size, Size },
+    };
+    // The panel stays in front of them.
+    SetWindowPos(Main, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    for (int i = 0; i < 8; ++i)
+    {
+        if (i >= 4)
+        {
+            // Into the upper left corner, in percent
+            static const POINT Arrow[] = { { 0, 0 }, { 60, 0 }, { 41, 19 }, { 100, 78 }, { 78, 100 }, { 19, 41 }, { 0, 60 } };
+            POINT p[ARRAYSIZE(Arrow)];
+            for (int k = 0; k < (int)ARRAYSIZE(Arrow); ++k)
+            {
+                p[k] = { Arrow[k].x * Size / 100, Arrow[k].y * Size / 100 };
+                if (i & 1) p[k].x = Size - p[k].x;
+                if (i >= 6) p[k].y = Size - p[k].y;
+            }
+            SetWindowRgn(Guides[i], CreatePolygonRgn(p, ARRAYSIZE(p), WINDING), TRUE); // Belongs to Windows from now on
+        }
+        SetWindowPos(Guides[i], Main, Places[i].left, Places[i].top, Places[i].right, Places[i].bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
 static void Restore()
 {
+    HideGuides();
     HideEdges();
     if (const DISPLAY* d = Now()) ShowLive(d->Now.Settings, d->Now.Colors, SavedSaturation());
 }
@@ -293,6 +370,7 @@ static bool Try(const CHANGE& c, bool Quiet = false, int Saturation = -1)
     DISPLAY* d = Now();
     if (!d || Busy) return false;
     const HWND Focus = GetFocus();
+    HideGuides();
     HideEdges();
     Busy = true;
     const HCURSOR Before = SetCursor(LoadCursorW(NULL, IDC_WAIT));
@@ -1158,6 +1236,7 @@ static void Changed()
     ShowLive(Settings, PickedColors(), PickedSaturation());
     if (New && !SameSize(t, d->Now.Timing)) ShowEdges(t);
     else HideEdges();
+    ShowGuides(d);
     ShowSizePage();
     ShowColorPage();
     CHANGE c;
@@ -1218,6 +1297,7 @@ static void ReadPages()
     ReadPowerPage();
     if (IsWindowVisible(Pages[PAGE_INFO])) ReadInfoPage();
     EnableApply(false);
+    ShowGuides(Now());
     Busy = false;
 }
 
@@ -1244,6 +1324,7 @@ static void ShowPage()
 {
     const int Page = TabCtrl_GetCurSel(GetDlgItem(Main, IDC_TABS));
     for (int i = 0; i < (int)ARRAYSIZE(Pages); ++i) ShowWindow(Pages[i], i == Page ? SW_SHOW : SW_HIDE);
+    ShowGuides(Now());
 }
 
 static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
@@ -1289,6 +1370,13 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
             if (w == 2) { KeepOnScreen(Dialog); DrawAgain(Dialog); }
             else if (IsWindowEnabled(Dialog)) { Restore(); Read(); }
             return TRUE;
+        case WM_ACTIVATEAPP: // The arrows would be in the way of other programs.
+            Away = !w;
+            if (IsWindowEnabled(Dialog)) ShowGuides(Now());
+            return FALSE;
+        case WM_SIZE:
+            if (IsWindowEnabled(Dialog)) ShowGuides(Now());
+            return FALSE;
         case WM_EXITSIZEMOVE: // Maybe to another monitor
             ShowColorPage();
             return TRUE;
