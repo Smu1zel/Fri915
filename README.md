@@ -1,0 +1,58 @@
+# Fri915
+
+<p align="center">
+  <img src="repo_assets/gma900.png" alt="GMA 900" width="640">
+</p>
+
+Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150).
+
+## Why?
+Intel's proprietary drivers for this series of hardware are notorious for being pretty poor. The final ones removed whatever OpenGL support they had (GL 1.4), their vertex shader emulation is slow, Windows 10 and 11 have DWM consume half the CPU and crash when opening the Microsoft Store, the GMA 900 is stranded on an even worse XPDM driver, I could go on.
+
+The community has tried time and time again to "fix" them (Chell/Mobius, Sherry, PHDGD), but they're ultimately patching up a poor base with what's usually INF mods and some registry presets. The aging driver code remains.
+
+With the advent of new artificial intelligence technologies, could a small team of 3 beat paid engineers? That's what Fri915 asks.
+
+## Features
+* The GMA 900 has a WDDM driver! No more XPDM, and Windows 8-11 work as well.
+* Full OpenGL 2.1 support, thanks to Mesa's i915g. Proprietary is stuck on 1.4.
+* A complete, custom DirectX 9 UMD, through a fork of the Gallium Nine state tracker that's been ported to Mesa 26.3.
+* A control panel, with resolution, color, TV, and overscan settings on all supported outputs, not just analog television ones.
+* GDI acceleration, thanks to WDDM 1.1. Proprietary lacks this completely.
+* Hardware cursor.
+* MPEG-2 Motion Compensation.
+* Improved performance and lower CPU usage across the board in video games and applications, such as *Half-Life 2* and the Windows desktop.
+* SSE2-SSE4.1-optimized vertex shader JIT (`draw_vs_sse.c`). Older CPUs gracefully fallback to older SIMDs.
+* Fully open-source. Not a single proprietary blob is needed.
+
+## Current Limitations & Roadmap
+
+### Planned / Open Items
+* **External monitor mode lists:** Only the monitor's preferred mode plus four standard 60 Hz modes are exposed automatically (extra resolutions and 75/85 Hz CRT refresh rates can be added manually in the control panel for now).
+* **Laptop external displays:** Internal LVDS panels and external VGA/DVI outputs cannot be used at the same time yet.
+* **Laptop ACPI & firmware integration:** Display switch hotkeys, lid/dock events, and Intel OpRegion/ASLE firmware brightness requests are not yet handled.
+* **Duplicated (cloned) displays:** Both monitors must share a single timing rather than running independent timings per output.
+* **No DDC/CI:** Software cannot adjust a monitor's built-in brightness, contrast, or input over the cable. ACPI/PWM laptop brightness should work.
+* **No HDMI audio:** HDMI add-in cards are driven as DVI (video works, audio does not).
+* **Uncommon outputs & TV standards:** Secondary SDVO VGA/LVDS cards, dual add-in cards, and PAL-M / PAL-N / NTSC 4.43 TV formats are not supported yet.
+* **Control panel:** Separate R/G/B color controls, video/overlay-specific color adjustments, laptop panel scaling options, saved profiles, interlaced modes, and per-app/global 3D settings (VSync, anisotropic filtering, etc.) are not yet implemented.
+* **Frame Buffer Compression:** Not out-of-scope, but would require extensive refactoring to work.
+* **Hybrid graphics (Optimus / switchable GPUs) & ambient light sensors:** Unable to test, and requires reverse-engineering undocumented Intel-Nvidia interfaces.
+
+### Out of Scope
+* **Content protection (HDCP / OPM):** 99.9% of apps don't require it, and very few Gen 3 systems even had HDMI.
+* **DirectX 10/OpenGL 3.x**: This hardware can't even draw shaders larger than 64 ALU instructions, nor can it handle textures larger than 2048x2048. It's simply not happening.
+* **GDI acceleration on very large displays**: Due to the aformentioned 2048x2048 limitation, we unfortunately have to kick back down to software GDI on these setups. Most users should not encounter this.
+
+## Credits
+* [Smu1zel](https://github.com/Smu1zel), for initial KMD bringup, project direction, and code review. Google's Gemini was used for general assistance when needed.
+
+* [TheBobPony](https://github.com/Smu1zel) & [EAZY BLACK](https://github.com/EAZYBLACK), for contributions assisted with Anthropic's Claude.
+
+## Works Cited & Licenses
+* Linux 2.6.39's i915: MIT.
+* The Mesa Project, for the i915g Gallium driver and interfaces: MIT. Forked code can be found [here](https://github.com/Smu1zel/mesa-fri915).
+* Windows Driver Samples/KMDOD: Microsoft Public License.
+
+## License
+This project is licensed under the Microsoft Public License (MS-PL)—consult the [LICENSE](LICENSE) file for details.
