@@ -1,5 +1,6 @@
 // fri915-panel.exe (MS-PL)
 #define IDI_PANEL        1
+#define IDR_SAMPLE       2
 
 #define IDD_MAIN         100
 #define IDD_MODE         101
@@ -8,6 +9,8 @@
 #define IDD_TIMING       104
 #define IDD_CONFIRM      105
 #define IDD_POWER        106
+#define IDD_COLOR        107
+#define IDD_INFO         108
 
 #define IDC_MONITOR      200
 #define IDC_STATUS       201
@@ -21,7 +24,6 @@
 #define IDC_NEW          214
 #define IDC_EDIT         215
 #define IDC_REMOVE       216
-#define IDC_CHANGE       217
 #define IDC_HINT         218
 
 #define IDC_PREVIEW      230
@@ -37,11 +39,10 @@
 #define IDC_PARTY_TEXT   240
 #define IDC_BOTH         241
 #define IDC_RESULT       242
-#define IDC_ORIGINAL     243
+#define IDC_RESET        243
 
 #define IDC_TVFORMAT     250
 #define IDC_TVCOMPONENT  251
-#define IDC_TVDEFAULTS   252
 #define IDC_TVTEXT       253
 #define IDC_TVLABEL      260 // Ten of each
 #define IDC_TVSLIDER     270
@@ -72,6 +73,14 @@
 #define IDC_BTOP         315
 #define IDC_BBOTTOM      316
 #define IDC_INFO         317
+
+#define IDC_SAMPLE       340
+#define IDC_COLORSLIDER  341 // Four of each
+#define IDC_COLORVALUE   345
+#define IDC_COLORTEXT    349
+
+#define IDC_REPORT       360
+#define IDC_SAVEREPORT   361
 
 #define IDC_QUESTION     330
 #define IDC_COUNTDOWN    331

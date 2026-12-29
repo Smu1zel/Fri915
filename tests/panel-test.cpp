@@ -1,10 +1,12 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // Checks panel/timings.h: the formulas against the numbers of VESA, and that everything the size
-// and position settings make is a signal that the driver takes.
+// and position settings make is a signal that the driver takes. And panel/colors.h: no setting may
+// hide the picture, and grey stays grey whatever the saturation.
 // cl /nologo /W4 /O2 /EHsc panel-test.cpp
 #include <windows.h>
 #include <stdio.h>
 #include "../panel/timings.h"
+#include "../panel/colors.h"
 
 static int Checks, Failures;
 static void Check(bool Ok, const char* What, double a = 0, double b = 0, double c = 0)
@@ -20,8 +22,43 @@ static void Compare(const char* What, const IGFX_TIMING& t, const IGFX_TIMING& e
     if (!Same) printf("  %u: %u %u %u %u, %u %u %u %u, flags %u\n", t.ClockKHz, t.HActive, t.HSyncStart, t.HSyncEnd, t.HTotal, t.VActive, t.VSyncStart, t.VSyncEnd, t.VTotal, t.Flags);
 }
 
+static void Colors()
+{
+    const IGFX_COLOR_SETTINGS None = {}, Usual = MakeColors(0, 0, 100);
+    Check(!memcmp(&None, &Usual, sizeof(None)), "no curve for the usual colors");
+    for (int b = -100; b <= 100; b += 5) for (int k = -100; k <= 100; k += 5) for (int g = 30; g <= 300; g += 10)
+    {
+        const IGFX_COLOR_SETTINGS c = MakeColors(b, k, g);
+        if (!b && !k && g == 100) continue;
+        Check(c.Brightness == b && c.Contrast == k && c.Gamma == (UINT32)g, "values", b, k, g);
+        bool Rises = true;
+        for (int i = 1; i < 256; ++i) Rises = Rises && c.Curve[i] >= c.Curve[i - 1];
+        Check(Rises, "brighter stays brighter", b, k, g);
+        Check(c.Curve[255] - c.Curve[0] >= 85, "still a picture", b, k, g);
+    }
+    Check(MakeColors(0, 0, 220).Curve[64] == 136 && MakeColors(0, 0, 50).Curve[128] == 64, "gamma", MakeColors(0, 0, 220).Curve[64], MakeColors(0, 0, 50).Curve[128]);
+    Check(MakeColors(50, 0, 100).Curve[100] == 151 && MakeColors(-50, 0, 100).Curve[100] == 49, "brightness", MakeColors(50, 0, 100).Curve[100]);
+    Check(MakeColors(0, 50, 100).Curve[64] == 32 && MakeColors(0, -100, 100).Curve[0] == 64 && MakeColors(0, -100, 100).Curve[255] == 191, "contrast", MakeColors(0, 50, 100).Curve[64]);
+    const IGFX_COLOR_SETTINGS Far = MakeColors(-5000, 5000, 100000);
+    Check(Far.Brightness == -100 && Far.Contrast == 100 && Far.Gamma == IGFX_GAMMA_MOST, "limits");
+
+    for (int p = 0; p <= 200; p += 10)
+    {
+        const COLOR_MATRIX m = SaturationMatrix(p);
+        for (int Out = 0; Out < 3; ++Out) Check(fabs(m.m[0][Out] + m.m[1][Out] + m.m[2][Out] - 1) < 1e-5, "grey stays grey", p, Out);
+        for (int i = 0; i < 5; ++i) Check(!m.m[i][3] == (i != 3) && !m.m[i][4] == (i != 4) && !m.m[3][i] == (i != 3) && !m.m[4][i] == (i != 4), "the rest is untouched", p, i);
+        for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k)
+        {
+            if (p == 100) Check(m.m[i][k] == (i == k ? 1.0f : 0.0f), "nothing at 100 %", i, k);
+            if (p == 0) Check(m.m[i][k] == m.m[i][0], "no color at 0 %", i, k);
+        }
+    }
+    Check(StripColor(0) == 0 && StripColor(0.25) == 0x808080 && StripColor(0.4999) == 0xFFFFFF && StripColor(0.5) == 0xFF0000 && StripColor(0.8) == 0xFF00FF && StripColor(1) == 0x808080, "strip");
+}
+
 int main()
 {
+    Colors();
     // From the VESA tables
     Compare("CVT 1920x1080 60", CvtTiming(1920, 1080, 60, false), { 173000, 2, 1920, 2048, 2248, 2576, 1080, 1083, 1088, 1120 });
     Compare("CVT 1024x768 60", CvtTiming(1024, 768, 60, false), { 63500, 2, 1024, 1072, 1176, 1328, 768, 771, 775, 798 });

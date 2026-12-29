@@ -6,8 +6,8 @@ Module Name:
 
 Abstract:
 
-    What fri915-panel.exe changes: the user's own modes for each monitor, the picture on a TV, and
-    power saving.
+    What fri915-panel.exe changes: the user's own modes and colors for each monitor, the picture on
+    a TV, and power saving.
     Changes work at once but only until the driver starts again. A second command keeps them, so
     that a setting which leaves the screen black is gone after a restart. They are values
     in the registry key of the driver, one for each monitor.
@@ -49,13 +49,13 @@ const INTEL_PIPE* BASIC_DISPLAY_DRIVER::PipeOf(_In_ ULONG Child) const
 }
 
 // Another monitor at the same port has its own settings, if it says who it is.
-VOID BASIC_DISPLAY_DRIVER::SettingsName(_In_ ULONG Child, _Out_writes_(40) PWSTR Name) const
+VOID BASIC_DISPLAY_DRIVER::SettingsName(_In_ PCWSTR Kind, _In_ ULONG Child, _Out_writes_(40) PWSTR Name) const
 {
     PAGED_CODE();
 
     ULONG Id[2] = {}; // Vendor, product and serial number
     if (m_Monitors[Child].HasEdid) RtlCopyMemory(Id, m_Monitors[Child].Edid + 8, sizeof(Id));
-    RtlStringCchPrintfW(Name, 40, L"Display_%lu_%08lX%08lX", m_HwDevice.MonitorPorts[Child], Id[0], Id[1]);
+    RtlStringCchPrintfW(Name, 40, L"%s_%lu_%08lX%08lX", Kind, m_HwDevice.MonitorPorts[Child], Id[0], Id[1]);
 }
 
 VOID BASIC_DISPLAY_DRIVER::LoadSettings(_In_ ULONG Child)
@@ -63,8 +63,14 @@ VOID BASIC_DISPLAY_DRIVER::LoadSettings(_In_ ULONG Child)
     PAGED_CODE();
 
     WCHAR Name[40];
-    SettingsName(Child, Name);
+    SettingsName(L"Display", Child, Name);
     ReadValue(Name, REG_BINARY, &m_Monitors[Child].Settings, sizeof(m_Monitors[Child].Settings));
+    SettingsName(L"Colors", Child, Name);
+    IGFX_COLOR_SETTINGS Colors;
+    ReadValue(Name, REG_BINARY, &Colors, sizeof(Colors));
+    if (IntelHwSetColors(&m_HwDevice, Child, &Colors)) return;
+    RtlZeroMemory(&Colors, sizeof(Colors));
+    IntelHwSetColors(&m_HwDevice, Child, &Colors);
 }
 
 VOID BASIC_DISPLAY_DRIVER::LoadTvSettings(VOID)
@@ -108,6 +114,8 @@ VOID BASIC_DISPLAY_DRIVER::DescribeDisplay(_Inout_ IGFX_DISPLAY* d)
     d->SavingCan = IntelHwSavingCan(&m_HwDevice);
     d->SavingNow = IntelHwSavingNow(&m_HwDevice);
     d->Saving = m_HwDevice.Saving;
+    d->Colors = m_HwDevice.Colors[Child];
+    d->CoreClockKHz = m_HwDevice.CoreClockKHz;
     RtlZeroMemory(d->Edid, sizeof(d->Edid));
     if (m->HasEdid) RtlCopyMemory(d->Edid, m->Edid, sizeof(d->Edid));
 
@@ -175,14 +183,21 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ChangeDisplay(_Inout_ IGFX_DISPLAY* d)
         if (!IntelHwCheckTiming(&d->Settings.Modes[i], IntelHwMaxClock(&m_HwDevice))) return STATUS_INVALID_PARAMETER;
     if ((d->Saving.Features & ~IntelHwSavingCan(&m_HwDevice)) || d->Saving.Dimming > 2) return STATUS_INVALID_PARAMETER;
 
-    struct WORK { INTEL_MODES Modes; IGFX_MONITOR_SETTINGS Settings; IGFX_TV_SETTINGS Tv; };
+    struct WORK { INTEL_MODES Modes; IGFX_MONITOR_SETTINGS Settings; IGFX_TV_SETTINGS Tv; IGFX_COLOR_SETTINGS Colors; };
     WORK* Before = (WORK*)ExAllocatePoolWithTag(PagedPool, sizeof(WORK), SETTINGS_TAG);
     if (Before == NULL) return STATUS_NO_MEMORY;
     Before->Modes = m->Modes;
     Before->Settings = m->Settings;
     Before->Tv = m_HwDevice.TvPicture;
+    Before->Colors = m_HwDevice.Colors[Child];
 
     NTSTATUS Status = STATUS_SUCCESS;
+    const BOOLEAN NewColors = RtlCompareMemory(&d->Colors, &Before->Colors, sizeof(d->Colors)) != sizeof(d->Colors);
+    if (NewColors && !IntelHwSetColors(&m_HwDevice, Child, &d->Colors))
+    {
+        ExFreePoolWithTag(Before, SETTINGS_TAG);
+        return STATUS_INVALID_PARAMETER;
+    }
     const BOOLEAN TvChanged = m_HwDevice.MonitorPorts[Child] == INTEL_PORT_TV &&
                               RtlCompareMemory(&d->Tv, &Before->Tv, sizeof(d->Tv)) != sizeof(d->Tv);
     if (TvChanged && !IntelHwSetTv(&m_HwDevice, &d->Tv)) Status = STATUS_INVALID_PARAMETER;
@@ -201,8 +216,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ChangeDisplay(_Inout_ IGFX_DISPLAY* d)
             if (TvChanged) ShowSettings(Child, TRUE);
         }
     }
+    if (!NT_SUCCESS(Status) && NewColors) IntelHwSetColors(&m_HwDevice, Child, &Before->Colors);
     if (NT_SUCCESS(Status))
     {
+        // Monitors with the same picture have the same palette.
+        const INTEL_PIPE* P = PipeOf(Child);
+        for (ULONG i = 0; i < ChildCount() && P != NULL && NewColors; ++i)
+            if (i != Child && (P->Ports & m_HwDevice.MonitorPorts[i])) IntelHwSetColors(&m_HwDevice, i, &d->Colors);
         m_HwDevice.Saving = d->Saving;
         KeSetEvent(&m_SavingEvent, IO_NO_INCREMENT, FALSE);
     }
@@ -216,6 +236,20 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ChangeDisplay(_Inout_ IGFX_DISPLAY* d)
     return Status;
 }
 
+// Without data the value goes away.
+NTSTATUS BASIC_DISPLAY_DRIVER::SaveFor(_In_ HANDLE Key, _In_ PCWSTR Kind, _In_ ULONG Child, _In_reads_bytes_opt_(Size) VOID* Data, _In_ ULONG Size) const
+{
+    PAGED_CODE();
+
+    WCHAR Buffer[40];
+    SettingsName(Kind, Child, Buffer);
+    UNICODE_STRING Name;
+    RtlInitUnicodeString(&Name, Buffer);
+    if (Data != NULL) return ZwSetValueKey(Key, &Name, 0, REG_BINARY, Data, Size);
+    const NTSTATUS Status = ZwDeleteValueKey(Key, &Name);
+    return Status == STATUS_OBJECT_NAME_NOT_FOUND ? STATUS_SUCCESS : Status;
+}
+
 NTSTATUS BASIC_DISPLAY_DRIVER::SaveDisplay(_In_ ULONG Child)
 {
     PAGED_CODE();
@@ -223,13 +257,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SaveDisplay(_In_ ULONG Child)
     HANDLE Key;
     NTSTATUS Status = IoOpenDeviceRegistryKey(m_pPhysicalDevice, PLUGPLAY_REGKEY_DRIVER, KEY_SET_VALUE, &Key);
     if (!NT_SUCCESS(Status)) return Status;
-    WCHAR Buffer[40];
-    SettingsName(Child, Buffer);
     UNICODE_STRING Name;
-    RtlInitUnicodeString(&Name, Buffer);
     IGFX_MONITOR_SETTINGS* Settings = &m_Monitors[Child].Settings;
-    if (Settings->Count) Status = ZwSetValueKey(Key, &Name, 0, REG_BINARY, Settings, sizeof(*Settings));
-    else if ((Status = ZwDeleteValueKey(Key, &Name)) == STATUS_OBJECT_NAME_NOT_FOUND) Status = STATUS_SUCCESS;
+    Status = SaveFor(Key, L"Display", Child, Settings->Count ? Settings : NULL, sizeof(*Settings));
+    const INTEL_PIPE* P = PipeOf(Child);
+    for (ULONG i = 0; i < ChildCount() && NT_SUCCESS(Status); ++i)
+        if (i == Child || (P != NULL && (P->Ports & m_HwDevice.MonitorPorts[i])))
+            Status = SaveFor(Key, L"Colors", i, m_HwDevice.Colors[i].Gamma ? &m_HwDevice.Colors[i] : NULL, sizeof(m_HwDevice.Colors[i]));
     if (NT_SUCCESS(Status) && m_HwDevice.MonitorPorts[Child] == INTEL_PORT_TV)
     {
         IGFX_TV_SETTINGS* Tv = &m_HwDevice.TvPicture;

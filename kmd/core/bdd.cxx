@@ -1019,7 +1019,7 @@ BOOLEAN BASIC_DISPLAY_DRIVER::ReadValue(_In_ PCWSTR Name, _In_ ULONG Type, _Out_
     if (!NT_SUCCESS(IoOpenDeviceRegistryKey(m_pPhysicalDevice, PLUGPLAY_REGKEY_DRIVER, KEY_QUERY_VALUE, &Key))) return FALSE;
     UNICODE_STRING ValueName;
     RtlInitUnicodeString(&ValueName, Name);
-    DECLSPEC_ALIGN(8) UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(IGFX_MONITOR_SETTINGS)];
+    DECLSPEC_ALIGN(8) UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + max(sizeof(IGFX_MONITOR_SETTINGS), sizeof(IGFX_COLOR_SETTINGS))];
     KEY_VALUE_PARTIAL_INFORMATION* Info = (KEY_VALUE_PARTIAL_INFORMATION*)Buffer;
     ULONG Length = 0;
     const BOOLEAN Found = NT_SUCCESS(ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length)) &&

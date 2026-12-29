@@ -9,6 +9,7 @@ static DEVMODEW g_DemoNow[3];
 static IGFX_MONITOR_SETTINGS g_DemoSettings[3];
 static IGFX_TV_SETTINGS g_DemoTv;
 static IGFX_SAVING_SETTINGS g_DemoSaving;
+static IGFX_COLOR_SETTINGS g_DemoColors[3];
 
 static DEVMODEW DemoMode(unsigned w, unsigned h, unsigned Bits, unsigned Hz)
 {
@@ -58,6 +59,8 @@ std::vector<DISPLAY> ReadDisplays()
         n.SavingCan = IGFX_SAVE_SELF_REFRESH | IGFX_SAVE_DIMMING;
         n.SavingNow = g_DemoSaving.Features & IGFX_SAVE_DIMMING; // Three monitors are too many for the other one.
         n.Saving = g_DemoSaving;
+        n.Colors = g_DemoColors[i];
+        n.CoreClockKHz = 400000;
         const DEVMODEW& m = g_DemoNow[i];
         n.Timing = Calculate(METHOD_AUTO, m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency, true);
         for (UINT32 k = 0; k < n.Settings.Count; ++k)
@@ -81,16 +84,24 @@ std::vector<DEVMODEW> ModesOf(const DISPLAY& d)
 NTSTATUS AskMonitor(const DISPLAY& d, IGFX_DISPLAY* Request)
 {
     const UINT32 Command = Request->Command, i = d.Now.Monitor;
+    const bool NewList = memcmp(&g_DemoSettings[i], &Request->Settings, sizeof(Request->Settings)) != 0;
     if (Command == IGFX_DISPLAY_SET)
     {
         g_DemoSettings[i] = Request->Settings;
         if (i == 1) g_DemoTv = Request->Tv;
         g_DemoSaving = Request->Saving;
+        g_DemoColors[i] = Request->Colors;
     }
     *Request = ReadDisplays()[i].Now;
     Request->Command = Command;
-    Request->Replugged = Command == IGFX_DISPLAY_SET && i != 1;
+    Request->Replugged = Command == IGFX_DISPLAY_SET && NewList && i != 1;
     return 0;
+}
+
+bool AskAdapter(const DISPLAY&, ADAPTER* a)
+{
+    *a = { { 0x8086, 0x29B2, 2, 3, 200 << 20, IGFX_FEATURE_TILES | IGFX_FEATURE_VIDEO | IGFX_FEATURE_OVERLAY }, 1100, 0, 0, 800ull << 20 };
+    return true;
 }
 
 LONG SetWindowsMode(const DISPLAY& d, DEVMODEW* m, DWORD)

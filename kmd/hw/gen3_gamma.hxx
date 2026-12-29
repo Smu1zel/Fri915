@@ -65,4 +65,10 @@ static inline void Gen3GammaFromDxgi(const D3DDDI_GAMMA_RAMP_DXGI_1& Ramp, ULONG
     }
 }
 
+// The user's curve comes last, after the ramp from Windows.
+static inline ULONG Gen3CurveEntry(ULONG Entry, const UINT8* Curve)
+{
+    return (ULONG)Curve[Entry >> 16 & 0xFF] << 16 | (ULONG)Curve[Entry >> 8 & 0xFF] << 8 | Curve[Entry & 0xFF];
+}
+
 #endif // _GEN3_GAMMA_HXX_

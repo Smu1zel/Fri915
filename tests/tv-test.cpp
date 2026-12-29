@@ -6,6 +6,7 @@
 #include "sim.h"
 #include "gen3_tv.hxx"
 #include "gen3_dimming.hxx"
+#include "gen3_gamma.hxx"
 #include <math.h>
 
 static INTEL_HW_DEVICE Dev;
@@ -687,6 +688,38 @@ static void CustomModes()
         Check(NT_SUCCESS(IntelHwRetime(&Dev, Child, &Moved)), "retime");
         Whole("size after the move");
         Check((P(0x60004) & 0xFFFF) + 1 == 1920 && (P(0x60010) & 0xFFFF) + 1 == 1027, "borders after the move");
+
+        // For a monitor all of this is the same signal, so it stays on. A new mode would clear the mark.
+        const ULONG Mark = b ? 0x61020 : 0x60020;
+        auto Lights = [&](const INTEL_DISPLAY_TIMING& t, bool On, const char* What)
+        {
+            Sim.Regs[Mark / 4] = 0x123456;
+            Sim.Trace.clear();
+            Sim.Tracing = true;
+            Check(NT_SUCCESS(IntelHwRetime(&Dev, Child, &t)), What);
+            Sim.Tracing = false;
+            // A running pipe only takes the new numbers with a write to its control register.
+            if (On) Check(Sim.Trace.size() > 15 && !Sim.Trace.compare(Sim.Trace.size() - 15, 6, b ? "71008 " : "70008 "), "the pipe takes the new timing");
+            Check((Reg(Mark) == 0x123456) == On, What, Reg(Mark));
+            Sim.Regs[Mark / 4] = 0;
+            Whole(What);
+            Check((P(0x60008) & 0xFFFF) + 1 == t.HSyncStart && (P(0x60008) >> 16) + 1 == t.HSyncEnd, What, P(0x60008));
+            Check((P(0x60014) & 0xFFFF) + 1 == t.VSyncStart && (P(0x60014) >> 16) + 1 == t.VSyncEnd, What, P(0x60014));
+            Check((P(0x60004) & 0xFFFF) + 1 == 1820u + t.Right && (P(0x60010) & 0xFFFF) + 1 == 1027u + t.Bottom, What);
+            Check(IntelHwSameMode(&Dev.Pipes[Child].Mode, &t) && Dev.Pipes[Child].Mode.HSyncStart == t.HSyncStart && Dev.Pipes[Child].Mode.Left == t.Left, What);
+            Check(Dev.Pipes[Child].ScanLines == 1027u + t.Bottom, "vertical blank", Dev.Pipes[Child].ScanLines);
+        };
+        INTEL_DISPLAY_TIMING In = Moved; // From the edge into the middle. The sync counts from the picture.
+        In.Left = 50; In.Right = 50; In.Top = 27; In.Bottom = 26;
+        In.HSyncStart -= 50; In.HSyncEnd -= 50; In.VSyncStart += 26; In.VSyncEnd += 26;
+        Lights(In, true, "moved in the borders");
+        INTEL_DISPLAY_TIMING Shifted = In;
+        Shifted.HSyncStart -= 6; Shifted.HSyncEnd -= 6; Shifted.VSyncStart += 1; Shifted.VSyncEnd += 1;
+        Lights(Shifted, !Dvi, "moved with the sync");
+        INTEL_DISPLAY_TIMING Faster = Shifted;
+        Faster.PixelClockKHz += 500;
+        Lights(Faster, false, "another clock");
+        Lights(Moved, false, "and back");
         INTEL_DISPLAY_TIMING Wrong = Moved;
         Wrong.HActive -= 2;
         Check(!NT_SUCCESS(IntelHwRetime(&Dev, Child, &Wrong)), "another size needs Windows");
@@ -714,6 +747,52 @@ static void CustomModes()
         Modes = Usual;
         IntelHwAddCustomModes(&Dev, Child, &Own, &Modes);
         Check(Modes.Count == Usual.Count + 8 && Modes.Count <= INTEL_MAX_MODES, "full list", Modes.Count);
+
+        Case += ", colors";
+        auto Shows = [&](ULONG Pipe, const UINT8* Curve, const char* What)
+        {
+            const ULONG Base = INTEL_REG_PALETTE_A + (Dev.Pipes[Pipe].PipeB ? 0x800 : 0);
+            bool Right = true;
+            for (ULONG i = 0; i < 256; ++i) Right = Right && Reg(Base + i * 4) == (Curve ? Gen3CurveEntry(Dev.Pipes[Pipe].Gamma[i], Curve) : Dev.Pipes[Pipe].Gamma[i]);
+            Check(Right, What, Reg(Base + 4), Reg(Base + 255 * 4));
+        };
+        IGFX_COLOR_SETTINGS Colors = { 10, -20, 150 }, None = {};
+        for (int i = 0; i < 256; ++i) Colors.Curve[i] = (UINT8)(20 + i * 3 / 4);
+        Shows(Child, NULL, "plain");
+        Check(IntelHwSetColors(&Dev, Child, &Colors), "colors");
+        Shows(Child, Colors.Curve, "curve");
+        ULONG Ramp[256];
+        for (ULONG i = 0; i < 256; ++i) Ramp[i] = (255 - i) << 16 | i / 2 << 8 | i;
+        IntelHwSetGamma(&Dev, Child, Ramp);
+        Shows(Child, Colors.Curve, "after the ramp of Windows");
+        Check(Reg(INTEL_REG_PALETTE_A + (b ? 0x800 : 0)) == (211u << 16 | 20 << 8 | 20), "first entry", Reg(INTEL_REG_PALETTE_A + (b ? 0x800 : 0)));
+        Check(Set(Child, Port, *m), "mode with colors");
+        Shows(Child, Colors.Curve, "after another mode");
+        const INTEL_DISPLAY_TIMING* Small = IntelHwFindMode(&Usual, 1024, 768);
+        const ULONG OtherPort = Dev.MonitorPorts[1 - Child];
+        Check(Set(1 - Child, OtherPort, *Small), "second monitor");
+        Shows(1 - Child, NULL, "the other monitor stays plain");
+        Shows(Child, Colors.Curve, "and this one keeps its own");
+        for (int i = 0; i < 5; ++i)
+        {
+            IGFX_COLOR_SETTINGS Bad = Colors;
+            if (i == 0) Bad.Brightness = 101; else if (i == 1) Bad.Contrast = -101; else if (i == 2) Bad.Gamma = 29; else if (i == 3) Bad.Gamma = 301;
+            Bad.Curve[7] = 99;
+            Check(!IntelHwSetColors(&Dev, i == 4 ? INTEL_MAX_MONITORS : Child, &Bad), "wrong colors", i);
+        }
+        Shows(Child, Colors.Curve, "wrong colors change nothing");
+        // Two monitors with one picture, and then on their own again
+        Check(Set(1 - Child, Port | OtherPort, *Small), "clones");
+        Shows(1 - Child, Colors.Curve, "the curve comes along");
+        Check(Set(Child, Port, *Small), "alone again");
+        Shows(Child, Colors.Curve, "own curve");
+        Shows(1 - Child, NULL, "plain again");
+        IntelHwSetPower(&Dev, FALSE, FALSE);
+        IntelHwSetPower(&Dev, TRUE, FALSE);
+        Check(Set(Child, Port, *Small), "after sleep");
+        Shows(Child, Colors.Curve, "after sleep");
+        Check(IntelHwSetColors(&Dev, Child, &None), "no colors");
+        Shows(Child, NULL, "plain at the end");
         NoFaults();
     }
 

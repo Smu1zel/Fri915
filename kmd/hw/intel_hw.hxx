@@ -169,6 +169,7 @@ typedef struct _INTEL_HW_OPS
     VOID     (*TurnPointer)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Turn);
     VOID     (*KillPointer)(_In_ INTEL_HW_DEVICE* Dev);
     VOID     (*SetGamma)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_reads_(256) const ULONG* Entries);
+    VOID     (*ShowColors)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
     VOID     (*SetPower)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);
     VOID     (*SetOutput)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN On);
     VOID     (*StopPipe)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
@@ -340,6 +341,8 @@ typedef struct _INTEL_HW_DEVICE
     BOOLEAN                BrightnessSet;   // TRUE once initialized or set by Windows
     BOOLEAN                BacklightUnsure; // The firmware sets the brightness, maybe without this chip
 
+    IGFX_COLOR_SETTINGS    Colors[INTEL_MAX_MONITORS]; // What the user wants, see IntelHwSetColors
+
     // Power saving while the display is on, see IntelHwSavePower
     IGFX_SAVING_SETTINGS   Saving;          // What the user wants
     BOOLEAN                SelfRefresh;     // Memory may sleep between the lines of the picture
@@ -499,6 +502,10 @@ NTSTATUS IntelHwSetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OV
 
 // For the picture and the pointer. Stays through mode changes and sleep.
 VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_reads_(256) const ULONG* Entries);
+
+// The user's own curve for a monitor, on top of that. Works at once and stays as well. FALSE if it
+// makes no sense.
+BOOLEAN IntelHwSetColors(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_ const IGFX_COLOR_SETTINGS* Colors);
 
 // Going down keeps what is needed to come back up. KeepDisplay leaves the screen on, for hibernation.
 VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);

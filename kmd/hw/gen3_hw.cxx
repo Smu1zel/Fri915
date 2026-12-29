@@ -701,6 +701,23 @@ static VOID Gen3SetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_read
     Gen3WritePalette(Dev, P);
 }
 
+// Two monitors with one picture share the palette too. The first one with a curve decides.
+static const UINT8* Gen3CurveOf(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
+{
+    PAGED_CODE();
+
+    for (ULONG i = 0; i < INTEL_MAX_MONITORS; ++i)
+        if ((P->Ports & Dev->MonitorPorts[i]) && Dev->Colors[i].Gamma) return Dev->Colors[i].Curve;
+    return NULL;
+}
+
+static VOID Gen3ShowColors(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
+{
+    PAGED_CODE();
+
+    if (Dev->Pipes[Pipe].ModeSet) Gen3WritePalette(Dev, &Dev->Pipes[Pipe]);
+}
+
 VOID Gen3WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
 {
     PAGED_CODE();
@@ -709,8 +726,12 @@ VOID Gen3WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
     if (Dev->MmioBase == NULL || !Dev->Powered || !Gen3PipeRuns(Dev, P)) return;
     ExAcquireFastMutex(&Dev->PaletteMutex);
     const ULONG Step = Dev->Panel && P->PipeB ? Dev->DimStep : 0;
+    const UINT8* Curve = Gen3CurveOf(Dev, P);
     for (ULONG i = 0; i < GEN3_GAMMA_ENTRIES; ++i)
-        IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PALETTE_A) + i * 4, Step ? Gen3DimEntry(P->Gamma[i], Step) : P->Gamma[i]);
+    {
+        const ULONG Entry = Curve ? Gen3CurveEntry(P->Gamma[i], Curve) : P->Gamma[i];
+        IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PALETTE_A) + i * 4, Step ? Gen3DimEntry(Entry, Step) : Entry);
+    }
     IntelPostingRead32(Dev, Gen3PipeReg(P, INTEL_REG_PALETTE_A));
     ExReleaseFastMutex(&Dev->PaletteMutex);
 }
@@ -1131,7 +1152,6 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                  GEN3_PIPECONF_ENABLE | (DoubleWide ? GEN3_PIPECONF_DOUBLE_WIDE : 0));
     IntelPostingRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF));
     Gen3SleepMs(5);
-    Gen3SetGamma(Dev, Pipe, P->Gamma);
 
     // 8. Program the analog port with mode sync polarities, unless the other picture is there.
     ULONG AdpaVal = (Ports & INTEL_PORT_VGA ? GEN3_ADPA_DAC_ENABLE : 0) |
@@ -1197,6 +1217,8 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     P->Mode = *Timing;
     P->ModeSet = TRUE;
     P->PlaneWaits = TRUE;
+    Gen3WritePalette(Dev, P); // While the plane is still black
+    if (OtherPorts) Gen3WritePalette(Dev, Other); // It may have lost a monitor.
     Gen3CursorAllow(Dev, P, TRUE);
     Gen3OverlayAllow(Dev, P, TRUE);
     Gen3DumpState(Dev);
@@ -1247,6 +1269,53 @@ static NTSTATUS Gen3SetAgain(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_
     return Status;
 }
 
+// Moves the picture without a new signal, so that the monitor stays on while the user looks for the
+// right place. FALSE if this change needs more than that.
+static BOOLEAN Gen3MovePicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ const INTEL_DISPLAY_TIMING* Timing)
+{
+    PAGED_CODE();
+
+    if (Dev->Fixed || (P->Ports & ~(INTEL_PORT_VGA | INTEL_PORT_DVI))) return FALSE;
+    const INTEL_DISPLAY_TIMING Was = Gen3WholeTiming(P->Mode), Whole = Gen3WholeTiming(*Timing);
+    INTEL_DISPLAY_TIMING Same = P->Mode;
+    Same.Left = Timing->Left;
+    Same.Right = Timing->Right;
+    Same.Top = Timing->Top;
+    Same.Bottom = Timing->Bottom;
+    Same.HSyncStart = Timing->HSyncStart;
+    Same.HSyncEnd = Timing->HSyncEnd;
+    Same.VSyncStart = Timing->VSyncStart;
+    Same.VSyncEnd = Timing->VSyncEnd;
+    if (!Gen3HasMode(Dev, P, &P->Mode) || Whole.HActive != Was.HActive || Whole.VActive != Was.VActive) return FALSE;
+    // The encoder for DVI knows where the sync is in the whole signal.
+    if ((P->Ports & INTEL_PORT_DVI) && (Whole.HSyncStart != Was.HSyncStart || Whole.HSyncEnd != Was.HSyncEnd ||
+                                        Whole.VSyncStart != Was.VSyncStart || Whole.VSyncEnd != Was.VSyncEnd)) return FALSE;
+    const INTEL_DISPLAY_TIMING Before = P->Mode;
+    P->Mode = Same;
+    const BOOLEAN Enough = Gen3HasMode(Dev, P, Timing);
+    P->Mode = Before;
+    if (!Enough) return FALSE;
+
+    // In the upper half of the picture, so that no pulse is lost
+    const GEN3_PIPE_TIMING Wire = Gen3PipeTiming(Same);
+    for (ULONG Waited = 0; Waited < 50000; Waited += 50)
+    {
+        if ((IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK) < Same.VActive / 2) break;
+        KeStallExecutionProcessor(50);
+    }
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VBLANK_A), ((Wire.VBlankEnd - 1) << 16) | (Wire.VBlankStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VSYNC_A),  ((Wire.VSyncEnd - 1) << 16) | (Wire.VSyncStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_HBLANK_A), ((Wire.HBlankEnd - 1) << 16) | (Wire.HBlankStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_HSYNC_A),  ((Wire.HSyncEnd - 1) << 16) | (Wire.HSyncStart - 1));
+    // The pipe keeps its old timing until somebody writes this register, even with the same value.
+    const ULONG Conf = Gen3PipeReg(P, INTEL_REG_PIPEACONF);
+    IntelWrite32(Dev, Conf, IntelRead32(Dev, Conf));
+    IntelPostingRead32(Dev, Conf);
+    P->ScanLines = Wire.VBlankStart;
+    P->Mode = Same;
+    return TRUE;
+}
+
 static NTSTATUS Gen3Retime(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const INTEL_DISPLAY_TIMING* Timing)
 {
     PAGED_CODE();
@@ -1261,6 +1330,7 @@ static NTSTATUS Gen3Retime(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ c
     Next.Pitch = Before.Pitch;
     Next.BitsPerPixel = Before.BitsPerPixel;
     Next.FbOffset = Before.FbOffset;
+    if (Gen3MovePicture(Dev, P, &Next)) return STATUS_SUCCESS;
     const NTSTATUS Status = Gen3SetAgain(Dev, Pipe, Ports, &Next);
     if (!NT_SUCCESS(Status) && !NT_SUCCESS(Gen3SetAgain(Dev, Pipe, Ports, &Before))) return Status;
     P->Unused = Unused;
@@ -2340,6 +2410,7 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3CursorTurn,
     Gen3KillPointer,
     Gen3SetGamma,
+    Gen3ShowColors,
     Gen3SetPower,
     Gen3SetOutput,
     Gen3StopPipe,

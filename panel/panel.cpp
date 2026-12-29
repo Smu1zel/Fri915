@@ -1,18 +1,33 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // fri915-panel.exe: resolutions, refresh rates and timings of the user's own, size and position of
-// the picture, the settings of a TV, and power saving. Each change is shown first, and goes back
-// after 15 seconds if nobody presses OK.
+// the picture, its colors, the settings of a TV, power saving, and a report about the hardware.
+// Position and colors change while the user moves them, and go back without OK or Apply. Everything
+// that could leave the screen black is shown first, and goes back after 15 seconds without an answer.
 // To look at it without the driver:
 //   rc /dFRI915_PANEL_DEMO panel.rc && cl /DFRI915_PANEL_DEMO /EHsc /MT panel.cpp panel.res /link /manifest:embed
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "uxtheme.lib")
+#pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "shlwapi.lib")
 #include "display.h"
 #include <windowsx.h>
 #include <commctrl.h>
 #include <uxtheme.h>
+#include <commdlg.h>
+#include <objidl.h>
+#include <shlwapi.h>
 #include <algorithm>
+namespace Gdiplus { using std::min; using std::max; } // display.h turned the macros off.
+#pragma warning(push)
+#pragma warning(disable: 4458)
+#include <gdiplus.h>
+#pragma warning(pop)
+#include "colors.h"
+#include "report.h"
+#include "saturation.h"
 #include "resource.h"
 #ifdef FRI915_PANEL_DEMO
 #include "demo.h"
@@ -22,12 +37,14 @@
 #define CONFIRM_SECONDS 15
 
 static HINSTANCE Instance;
-static HWND Main, Pages[4];
+enum { PAGE_MODE, PAGE_SIZE, PAGE_COLOR, PAGE_TV, PAGE_POWER, PAGE_INFO, PAGE_COUNT };
+static HWND Main, Pages[PAGE_COUNT];
 static std::vector<DISPLAY> Displays;
 static int Chosen = -1;
 static bool Busy; // A change is on its way, or the controls are being filled
 static const wchar_t* const Title = L"Fri915 display settings";
 
+// What is saved. Previews do not change it.
 static DISPLAY* Now() { return Chosen >= 0 && Chosen < (int)Displays.size() ? &Displays[Chosen] : NULL; }
 
 static std::wstring Print(const wchar_t* Format, ...)
@@ -130,20 +147,113 @@ static bool Ask(void*, const DISPLAY& d)
 }
 
 static void Read();
+static void Changed();
 
 static void Complain(const wchar_t* Text) { MessageBoxW(Main, Text, Title, MB_OK | MB_ICONWARNING); }
 
-static bool Try(const CHANGE& c)
+// ---- What is on the screen before anybody pressed Apply ----
+
+static struct { IGFX_MONITOR_SETTINGS Settings; IGFX_COLOR_SETTINGS Colors; IGFX_TIMING Timing; int Saturation; } Live;
+static HWND Edges[4];
+
+static void ShowLive(const IGFX_MONITOR_SETTINGS& Settings, const IGFX_COLOR_SETTINGS& Colors, int Saturation)
+{
+    const DISPLAY* d = Now();
+    if (d && (memcmp(&Settings, &Live.Settings, sizeof(Settings)) || memcmp(&Colors, &Live.Colors, sizeof(Colors))))
+    {
+        IGFX_DISPLAY r = d->Now;
+        r.Command = IGFX_DISPLAY_SET;
+        r.Settings = Settings;
+        r.Colors = Colors;
+        if (AskMonitor(*d, &r) >= 0)
+        {
+            Live.Settings = Settings;
+            Live.Colors = Colors;
+            Live.Timing = r.Timing;
+        }
+    }
+    if (Saturation == Live.Saturation) return;
+    Live.Saturation = Saturation;
+    if (Saturation == SavedSaturation()) ForgetSaturation();
+    else PreviewSaturation(Main, Saturation);
+}
+
+static void HideEdges()
+{
+    if (!Edges[0] || !IsWindowVisible(Edges[0])) return;
+    for (HWND e : Edges) ShowWindow(e, SW_HIDE);
+    SetWindowPos(Main, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+// Another size of the desktop has to wait for Windows, so black bars show on the monitor what will
+// be free around it. FALSE if there is nothing to cover. A picture that grows again has no room for it.
+static bool ShowEdges(const IGFX_TIMING& t)
+{
+#ifdef FRI915_PANEL_DEMO
+    if (t.HTotal) return false; // It must not cover the screen of a PC that has nothing to do with it.
+#endif
+    const DISPLAY* d = Now();
+    DEVMODEW m;
+    // From the sync, which stays where it is for the monitor
+    auto x = [](const IGFX_TIMING& a) { return a.Left - a.HSyncStart; };
+    auto y = [](const IGFX_TIMING& a) { return a.Top - a.VSyncStart; };
+    const IGFX_TIMING& Was = Live.Timing;
+    const int w = WidthOf(Was), h = HeightOf(Was);
+    const int Left = std::max(x(t) - x(Was), 0), Top = std::max(y(t) - y(Was), 0);
+    const int Right = std::min(x(t) - x(Was) + (int)WidthOf(t), w), Bottom = std::min(y(t) - y(Was) + (int)HeightOf(t), h);
+    if (!d || !CurrentMode(*d, &m) || (int)m.dmPelsWidth != w || (int)m.dmPelsHeight != h || m.dmDisplayOrientation != DMDO_DEFAULT ||
+        (!Left && !Top && Right == w && Bottom == h) || Right <= Left || Bottom <= Top) { HideEdges(); return false; }
+    if (!Edges[0])
+    {
+        WNDCLASSW c = {};
+        c.lpfnWndProc = DefWindowProcW;
+        c.hInstance = Instance;
+        c.lpszClassName = L"Fri915Edge";
+        c.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+        RegisterClassW(&c);
+        for (HWND& e : Edges)
+        {
+            e = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, c.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL, Instance, NULL);
+            SetLayeredWindowAttributes(e, 0, 255, LWA_ALPHA);
+        }
+    }
+    SetWindowPos(Main, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    const RECT Parts[4] = { { 0, 0, w, Top }, { 0, Bottom, w, h }, { 0, Top, Left, Bottom }, { Right, Top, w, Bottom } };
+    for (int i = 0; i < 4; ++i)
+        SetWindowPos(Edges[i], Main, m.dmPosition.x + Parts[i].left, m.dmPosition.y + Parts[i].top, Parts[i].right - Parts[i].left, Parts[i].bottom - Parts[i].top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    return true;
+}
+
+static void Restore()
+{
+    HideEdges();
+    if (const DISPLAY* d = Now()) ShowLive(d->Now.Settings, d->Now.Colors, SavedSaturation());
+}
+
+// Buttons fade from one look to the next, in bitmaps that they share with those of the question. When
+// the screen changes meanwhile, a button may keep the picture of another one, or a black one.
+static void DrawAgain(HWND Window)
+{
+    EnumChildWindows(Window, [](HWND Child, LPARAM) -> BOOL { BufferedPaintStopAllAnimations(Child); return TRUE; }, 0);
+    RedrawWindow(Window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+// Quiet: nothing can go wrong, so there is no question. Saturation: in percent, or -1 for the saved one
+static bool Try(const CHANGE& c, bool Quiet = false, int Saturation = -1)
 {
     DISPLAY* d = Now();
     if (!d || Busy) return false;
+    const HWND Focus = GetFocus();
+    HideEdges();
     Busy = true;
     const HCURSOR Before = SetCursor(LoadCursorW(NULL, IDC_WAIT));
     EnableWindow(Main, FALSE);
     DISPLAY Changed = *d;
     RECT Place;
     GetWindowRect(Main, &Place);
-    const RESULT r = TryChange(&Changed, c, Ask, NULL);
+    const RESULT r = TryChange(&Changed, c, Quiet ? [](void*, const DISPLAY&) { return true; } : Ask, NULL);
+    if (r == RESULT_KEPT && Saturation >= 0) SaveSaturation(Saturation);
+    else if (Live.Saturation != SavedSaturation()) ForgetSaturation();
     EnableWindow(Main, TRUE);
     SetCursor(Before);
     // Windows moves all windows away from a monitor that it reads again.
@@ -153,6 +263,10 @@ static bool Try(const CHANGE& c)
     SetForegroundWindow(Main);
     Busy = false;
     Read();
+    // A disabled window loses the keyboard, and Windows does not give it back.
+    if (!IsChild(Main, GetFocus()))
+        SendMessageW(Main, WM_NEXTDLGCTL, (WPARAM)(IsChild(Main, Focus) && IsWindowEnabled(Focus) && IsWindowVisible(Focus) ? Focus : GetDlgItem(Main, IDOK)), TRUE);
+    SetTimer(Main, 2, 400, NULL);
     switch (r)
     {
         case RESULT_NOT_ADMIN: Complain(L"Only an administrator can change this."); break;
@@ -252,6 +366,11 @@ static void ReadTiming(HWND Dialog, EDITOR* e, int Changed)
         e->Timing = MakeTiming(std::min(Decimal(Dialog, IDC_CLOCK), 1000.0) * 1000, w, Number(IDC_HFRONT), Number(IDC_HSYNC), Number(IDC_HBACK),
                                h, Number(IDC_VFRONT), Number(IDC_VSYNC), Number(IDC_VBACK),
                                IsDlgButtonChecked(Dialog, IDC_HPOSITIVE) != 0, IsDlgButtonChecked(Dialog, IDC_VPOSITIVE) != 0);
+    else
+    {
+        const IGFX_TIMING& t = e->Display->Now.Timing; // Or with the exact signal of now, if it is for the same picture
+        if ((int)t.HActive == w && (int)t.VActive == h && t.Left == Left && t.Right == Right && t.Top == Top && t.Bottom == Bottom && fabs(RefreshOf(t) - e->Hz) < 0.6) e->Timing = t;
+    }
     e->Method = Method;
     e->Timing.HActive = (UINT16)w;
     e->Timing.VActive = (UINT16)h;
@@ -343,7 +462,7 @@ static void FillRates(HWND Page, DWORD Wanted)
 
 static void ReadModePage()
 {
-    const HWND Page = Pages[0], Sizes = GetDlgItem(Page, IDC_RESOLUTION), Bits = GetDlgItem(Page, IDC_BITS), Own = GetDlgItem(Page, IDC_OWN);
+    const HWND Page = Pages[PAGE_MODE], Sizes = GetDlgItem(Page, IDC_RESOLUTION), Bits = GetDlgItem(Page, IDC_BITS), Own = GetDlgItem(Page, IDC_OWN);
     const DISPLAY* d = Now();
     DEVMODEW Current = {};
     const bool Shown = d && CurrentMode(*d, &Current);
@@ -368,13 +487,26 @@ static void ReadModePage()
     const bool Tv = d && d->Now.Port == IGFX_PORT_TV;
     for (UINT32 i = 0; d && i < d->Now.Settings.Count; ++i) ListBox_AddString(Own, Describe(d->Now.Settings.Modes[i]).c_str());
     if (d) ListBox_SetCurSel(Own, FindTiming(d->Now.Settings, d->Now.Timing));
-    for (int Id : { IDC_RESOLUTION, IDC_RATE, IDC_BITS, IDC_APPLY }) Enable(Page, Id, Shown);
+    for (int Id : { IDC_RESOLUTION, IDC_RATE, IDC_BITS }) Enable(Page, Id, Shown);
     Enable(Page, IDC_NEW, Shown && !Tv);
     Enable(Page, IDC_OWN, Shown && !Tv);
-    Enable(Page, IDC_CHANGE, Shown && !Tv && !(d->Now.State & IGFX_DISPLAY_FIXED));
+
     for (int Id : { IDC_EDIT, IDC_REMOVE }) Enable(Page, Id, Shown && !Tv && ListBox_GetCurSel(Own) >= 0);
     Say(Page, IDC_HINT, Tv ? L"The signal of a TV follows its standard. See the TV page." :
         d && d->Now.State & IGFX_DISPLAY_FIXED ? L"This screen always gets the same signal, and other resolutions are scaled to it." : L"Windows lists them together with the others.");
+}
+
+static void ReadSizePage();
+
+// Is something else chosen than what Windows has now?
+static bool PickedMode(DEVMODEW* m)
+{
+    const HWND Page = Pages[PAGE_MODE];
+    const DISPLAY* d = Now();
+    if (!d || !CurrentMode(*d, m)) return false;
+    const LPARAM Size = ChoiceData(Page, IDC_RESOLUTION);
+    const DWORD Hz = (DWORD)ChoiceData(Page, IDC_RATE);
+    return Size && Hz && (LOWORD(Size) != m->dmPelsWidth || HIWORD(Size) != m->dmPelsHeight || Hz != m->dmDisplayFrequency);
 }
 
 static INT_PTR CALLBACK ModeProc(HWND Page, UINT Message, WPARAM w, LPARAM)
@@ -388,37 +520,31 @@ static INT_PTR CALLBACK ModeProc(HWND Page, UINT Message, WPARAM w, LPARAM)
     {
         case IDC_RESOLUTION:
         case IDC_BITS:
-            if (HIWORD(w) == CBN_SELCHANGE) FillRates(Page, (DWORD)ChoiceData(Page, IDC_RATE));
+        case IDC_RATE:
+        {
+            if (HIWORD(w) != CBN_SELCHANGE) return TRUE;
+            if (LOWORD(w) != IDC_RATE) FillRates(Page, (DWORD)ChoiceData(Page, IDC_RATE));
+            DEVMODEW m;
+            if (PickedMode(&m)) ReadSizePage(); // The other page changes the resolution too. The last one counts.
+            Changed();
             return TRUE;
+        }
         case IDC_OWN:
             if (HIWORD(w) == LBN_SELCHANGE) for (int Id : { IDC_EDIT, IDC_REMOVE }) Enable(Page, Id, Index >= 0);
             if (HIWORD(w) == LBN_DBLCLK && Index >= 0) EditTiming(Index, d->Now.Settings.Modes[Index], METHOD_MANUAL);
             return TRUE;
-        case IDC_APPLY:
-        {
-            CHANGE c = NoChange(*d);
-            const LPARAM Size = ChoiceData(Page, IDC_RESOLUTION);
-            c.Width = LOWORD(Size);
-            c.Height = HIWORD(Size);
-            c.Bits = (unsigned)ChoiceData(Page, IDC_BITS);
-            c.Hz = (double)ChoiceData(Page, IDC_RATE);
-            DEVMODEW m;
-            if (!CurrentMode(*d, &m) || m.dmPelsWidth != c.Width || m.dmPelsHeight != c.Height || m.dmBitsPerPel != c.Bits || m.dmDisplayFrequency != c.Hz) Try(c);
-            return TRUE;
-        }
         case IDC_NEW:
         {
             DEVMODEW m;
             if (!CurrentMode(*d, &m)) return TRUE;
-            EditTiming(-1, Calculate(METHOD_AUTO, m.dmPelsWidth, m.dmPelsHeight, 60, d->Now.Port != IGFX_PORT_VGA), METHOD_AUTO);
+            const double Hz = d->Now.State & IGFX_DISPLAY_FIXED ? 60 : floor(RefreshOf(d->Now.Timing) + 0.5);
+            EditTiming(-1, Calculate(METHOD_AUTO, m.dmPelsWidth, m.dmPelsHeight, Hz, d->Now.Port != IGFX_PORT_VGA), METHOD_AUTO);
             return TRUE;
         }
         case IDC_EDIT:
             if (Index >= 0) EditTiming(Index, d->Now.Settings.Modes[Index], METHOD_MANUAL);
             return TRUE;
-        case IDC_CHANGE:
-            EditTiming(FindTiming(d->Now.Settings, d->Now.Timing), d->Now.Timing, METHOD_MANUAL);
-            return TRUE;
+
         case IDC_REMOVE:
         {
             if (Index < 0 || !CanChangeSignal()) return TRUE;
@@ -434,6 +560,7 @@ static INT_PTR CALLBACK ModeProc(HWND Page, UINT Message, WPARAM w, LPARAM)
 // ---- Second page: size and position ----
 
 static int OffsetX, OffsetY, FirstX, FirstY; // Asked for, and the sizes at the start in percent
+static bool Original; // Without the borders and without the own signal behind them
 
 static int PartOf(unsigned Desktop, unsigned Active) { return Active ? (int)((Desktop * 100 + Active / 2) / Active) : 100; }
 
@@ -441,10 +568,26 @@ static IGFX_TIMING Adjusted()
 {
     const DISPLAY* d = Now();
     if (!d) return {};
+    const IGFX_TIMING& Was = d->Now.Timing;
+    IGFX_TIMING t = Was;
+    if (Original)
+    {
+        t.Left = t.Right = t.Top = t.Bottom = 0;
+        return t;
+    }
     // Without a move of the slider the size stays, whatever it is.
-    const int x = Slider(Pages[1], IDC_PARTX), y = Slider(Pages[1], IDC_PARTY);
-    return Adjust(d->Now.Timing, x == FirstX ? 0 : x, y == FirstY ? 0 : y, OffsetX, OffsetY);
+    const int x = Slider(Pages[PAGE_SIZE], IDC_PARTX), y = Slider(Pages[PAGE_SIZE], IDC_PARTY);
+    t = Adjust(Was, x == FirstX ? 0 : x, y == FirstY ? 0 : y, OffsetX, OffsetY);
+    if (d->Now.Port != IGFX_PORT_DVI) return t;
+    // Digital monitors know where the picture starts, whatever the sync says.
+    t.HSyncStart = Was.HSyncStart;
+    t.HSyncEnd = Was.HSyncEnd;
+    t.VSyncStart = Was.VSyncStart;
+    t.VSyncEnd = Was.VSyncEnd;
+    return t;
 }
+
+static bool SameSize(const IGFX_TIMING& a, const IGFX_TIMING& b) { return WidthOf(a) == WidthOf(b) && HeightOf(a) == HeightOf(b); }
 
 static bool CanAdjust()
 {
@@ -454,13 +597,12 @@ static bool CanAdjust()
 
 static void ShowSizePage()
 {
-    const HWND Page = Pages[1];
+    const HWND Page = Pages[PAGE_SIZE];
     const DISPLAY* d = Now();
     const bool Can = CanAdjust();
     const IGFX_TIMING t = Adjusted();
     for (int Id : { IDC_LEFT, IDC_RIGHT, IDC_UP, IDC_DOWN, IDC_CENTER, IDC_PARTX, IDC_PARTY, IDC_BOTH }) Enable(Page, Id, Can);
-    Enable(Page, IDC_APPLY, Can && !SameTiming(t, d->Now.Timing));
-    Enable(Page, IDC_ORIGINAL, Can && FindTiming(d->Now.Settings, d->Now.Timing) >= 0);
+    Enable(Page, IDC_RESET, Can && !Original && (!SameTiming(t, d->Now.Timing) || FindTiming(d->Now.Settings, d->Now.Timing) >= 0));
     Say(Page, IDC_PARTX_TEXT, Print(L"%d %%", Slider(Page, IDC_PARTX)));
     Say(Page, IDC_PARTY_TEXT, Print(L"%d %%", Slider(Page, IDC_PARTY)));
     if (!Can)
@@ -471,18 +613,22 @@ static void ShowSizePage()
     else
     {
         std::wstring Text = Print(L"%d pixels, %d lines", OffsetX, OffsetY);
-        // Digital monitors know where the picture starts, whatever the sync says.
         if (d->Now.Port == IGFX_PORT_DVI && !(t.Left | t.Right | t.Top | t.Bottom)) Text = L"DVI: moves only a picture with borders, so make it smaller first.";
         Say(Page, IDC_OFFSET, Text);
-        Say(Page, IDC_RESULT, Print(L"Desktop: %u x %u, %.2f Hz", WidthOf(t), HeightOf(t), RefreshOf(t)));
+        const bool Same = SameSize(t, d->Now.Timing);
+        Text = Print(Same ? L"Desktop: %u x %u, %.2f Hz" : L"Desktop after Apply: %u x %u, %.2f Hz", WidthOf(t), HeightOf(t), RefreshOf(t));
+        if (Original) Text += L"\nThe monitor gets its usual signal again.";
+        else if (!Same && Edges[0] && IsWindowVisible(Edges[0])) Text += L"\nThe black bars show what stays free around it.";
+        Say(Page, IDC_RESULT, Text);
     }
     InvalidateRect(GetDlgItem(Page, IDC_PREVIEW), NULL, FALSE);
 }
 
 static void ReadSizePage()
 {
-    const HWND Page = Pages[1];
+    const HWND Page = Pages[PAGE_SIZE];
     const DISPLAY* d = Now();
+    Original = false;
     OffsetX = OffsetY = 0;
     FirstX = d && CanAdjust() ? PartOf(WidthOf(d->Now.Timing), d->Now.Timing.HActive) : 100;
     FirstY = d && CanAdjust() ? PartOf(HeightOf(d->Now.Timing), d->Now.Timing.VActive) : 100;
@@ -520,6 +666,19 @@ static void DrawPreview(const DRAWITEMSTRUCT& i)
     DrawTextW(i.hDC, Print(L"%u x %u", WidthOf(t), HeightOf(t)).c_str(), -1, &Picture, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
+static void SizeChanged()
+{
+    // Not both at once, see ModeProc
+    DEVMODEW m;
+    if (PickedMode(&m))
+    {
+        const int Bits = Choice(Pages[PAGE_MODE], IDC_BITS);
+        ReadModePage();
+        ComboBox_SetCurSel(GetDlgItem(Pages[PAGE_MODE], IDC_BITS), Bits);
+    }
+    Changed();
+}
+
 static INT_PTR CALLBACK SizeProc(HWND Page, UINT Message, WPARAM w, LPARAM l)
 {
     if (Message == WM_INITDIALOG) return TRUE;
@@ -529,16 +688,13 @@ static INT_PTR CALLBACK SizeProc(HWND Page, UINT Message, WPARAM w, LPARAM l)
     {
         const int Id = GetDlgCtrlID((HWND)l), Other = Id == IDC_PARTX ? IDC_PARTY : IDC_PARTX;
         if (IsDlgButtonChecked(Page, IDC_BOTH)) SendDlgItemMessageW(Page, Other, TBM_SETPOS, TRUE, Slider(Page, Id));
-        ShowSizePage();
+        Original = false;
+        SizeChanged();
         return TRUE;
     }
     if (Message != WM_COMMAND) return FALSE;
     const DISPLAY& d = *Now();
-    const int Index = FindTiming(d.Now.Settings, d.Now.Timing);
     const int Before[] = { OffsetX, OffsetY };
-    CHANGE c = NoChange(d);
-    DEVMODEW m;
-    c.Bits = CurrentMode(d, &m) ? m.dmBitsPerPel : 32;
     switch (LOWORD(w))
     {
         case IDC_LEFT:  OffsetX -= 4; break;
@@ -546,32 +702,20 @@ static INT_PTR CALLBACK SizeProc(HWND Page, UINT Message, WPARAM w, LPARAM l)
         case IDC_UP:    OffsetY -= 2; break;
         case IDC_DOWN:  OffsetY += 2; break;
         case IDC_CENTER: OffsetX = OffsetY = 0; break;
-        case IDC_APPLY:
+        case IDC_RESET:
         {
-            if (!CanChangeSignal()) return TRUE;
-            const IGFX_TIMING t = Adjusted();
-            if (const wchar_t* Why = WhyNot(t, d.Now.MaxClockKHz)) { Complain(Why); return TRUE; }
-            if (!PutTiming(&c.Settings, Index, t)) { Complain(L"There is room for eight resolutions of your own. Remove one first."); return TRUE; }
-            c.Width = WidthOf(t);
-            c.Height = HeightOf(t);
-            c.Hz = RefreshOf(t);
-            Try(c);
+            const bool Own = FindTiming(d.Now.Settings, d.Now.Timing) >= 0;
+            Busy = true;
+            ReadSizePage();
+            if (Own) for (int Id : { IDC_PARTX, IDC_PARTY }) SendDlgItemMessageW(Page, Id, TBM_SETPOS, TRUE, 100);
+            Original = Own;
+            Busy = false;
+            SizeChanged();
             return TRUE;
-        }
-        case IDC_ORIGINAL:
-        {
-            if (Index < 0 || !CanChangeSignal()) return TRUE;
-            RemoveTiming(&c.Settings, Index);
-            // The full signal, if the monitor has it in its list
-            DEVMODEW Full;
-            const IGFX_TIMING& t = d.Now.Timing;
-            if (FindWindowsMode(d, t.HActive, t.VActive, c.Bits, RefreshOf(t), &Full)) { c.Width = t.HActive; c.Height = t.VActive; c.Hz = RefreshOf(t); }
-            Try(c);
-            return TRUE;
-        }
-        case IDC_BOTH: break;
+        }        case IDC_BOTH: break;
         default: return FALSE;
     }
+    Original = false;
     // Not further than it goes
     const IGFX_TIMING t = Adjusted();
     const int x = OffsetX, y = OffsetY;
@@ -580,11 +724,129 @@ static INT_PTR CALLBACK SizeProc(HWND Page, UINT Message, WPARAM w, LPARAM l)
     const IGFX_TIMING Was = Adjusted();
     if (t.Left != Was.Left || t.HSyncStart != Was.HSyncStart || !x) OffsetX = x;
     if (t.Top != Was.Top || t.VSyncStart != Was.VSyncStart || !y) OffsetY = y;
-    ShowSizePage();
+    SizeChanged();
     return TRUE;
 }
 
-// ---- Third page: TV ----
+// ---- Third page: colors ----
+
+static IGFX_COLOR_SETTINGS PickedColors()
+{
+    const HWND Page = Pages[PAGE_COLOR];
+    const IGFX_COLOR_SETTINGS c = MakeColors(Slider(Page, IDC_COLORSLIDER), Slider(Page, IDC_COLORSLIDER + 1), Slider(Page, IDC_COLORSLIDER + 2));
+    // What an older panel saved may have been calculated differently, but nobody changed it.
+    const DISPLAY* d = Now();
+    return d && d->Now.Colors.Brightness == c.Brightness && d->Now.Colors.Contrast == c.Contrast && d->Now.Colors.Gamma == c.Gamma ? d->Now.Colors : c;
+}
+static int PickedSaturation() { return Slider(Pages[PAGE_COLOR], IDC_COLORSLIDER + 3); }
+
+static void ShowColorPage()
+{
+    const HWND Page = Pages[PAGE_COLOR];
+    Say(Page, IDC_COLORVALUE, Print(L"%d", Slider(Page, IDC_COLORSLIDER)));
+    Say(Page, IDC_COLORVALUE + 1, Print(L"%d", Slider(Page, IDC_COLORSLIDER + 1)));
+    Say(Page, IDC_COLORVALUE + 2, Print(L"%.2f", Slider(Page, IDC_COLORSLIDER + 2) / 100.0));
+    Say(Page, IDC_COLORVALUE + 3, Print(L"%d %%", PickedSaturation()));
+    Enable(Page, IDC_RESET, PickedColors().Gamma || PickedSaturation() != 100);
+    InvalidateRect(GetDlgItem(Page, IDC_SAMPLE), NULL, FALSE);
+}
+
+static void SetColorSliders(const IGFX_COLOR_SETTINGS& c, int Saturation)
+{
+    static const int Ranges[4][3] = { { -100, 100, 10 }, { -100, 100, 10 }, { IGFX_GAMMA_LEAST, IGFX_GAMMA_MOST, 10 }, { 0, 200, 10 } };
+    const int Values[4] = { c.Brightness, c.Contrast, c.Gamma ? (int)c.Gamma : 100, Saturation };
+    for (int i = 0; i < 4; ++i)
+    {
+        SendDlgItemMessageW(Pages[PAGE_COLOR], IDC_COLORSLIDER + i, TBM_SETRANGEMIN, FALSE, Ranges[i][0]);
+        SendDlgItemMessageW(Pages[PAGE_COLOR], IDC_COLORSLIDER + i, TBM_SETRANGEMAX, TRUE, Ranges[i][1]);
+        SendDlgItemMessageW(Pages[PAGE_COLOR], IDC_COLORSLIDER + i, TBM_SETPAGESIZE, 0, Ranges[i][2]);
+        SendDlgItemMessageW(Pages[PAGE_COLOR], IDC_COLORSLIDER + i, TBM_SETPOS, TRUE, Values[i]);
+    }
+}
+
+static void ReadColorPage()
+{
+    const HWND Page = Pages[PAGE_COLOR];
+    const DISPLAY* d = Now();
+    const bool Shown = d && (d->Now.State & IGFX_DISPLAY_SHOWN), Mix = d && CanSaturate();
+    SetColorSliders(d ? d->Now.Colors : IGFX_COLOR_SETTINGS{}, SavedSaturation());
+    for (int i = 0; i < 4; ++i) for (int Id : { IDC_COLORSLIDER, IDC_COLORVALUE }) Enable(Page, Id + i, i < 3 ? Shown : Mix);
+    Say(Page, IDC_COLORTEXT, !d ? L"" : Mix ? L"Saturation is the same on all monitors. Games that own the whole screen keep theirs." : L"This chip cannot change the saturation, but Windows can with Aero. Aero is off now.");
+    ShowColorPage();
+}
+
+// The photo and the strip, as large as they fit without another shape
+static std::vector<UINT32> LoadSample(int w, int h)
+{
+    std::vector<UINT32> Pixels(w * h);
+    const int Photo = h * 1000 / 1125, Gap = std::max(h / 160, 1); // White, between the two
+    for (int y = Photo; y < h; ++y) for (int x = 0; x < w; ++x) Pixels[y * w + x] = y < Photo + Gap ? 0xFFFFFF : StripColor((x + 0.5) / w);
+    ULONG_PTR Token = 0;
+    const Gdiplus::GdiplusStartupInput Input;
+    const HRSRC Found = FindResourceW(Instance, MAKEINTRESOURCEW(IDR_SAMPLE), RT_RCDATA);
+    IStream* Stream = Found ? SHCreateMemStream((const BYTE*)LockResource(LoadResource(Instance, Found)), SizeofResource(Instance, Found)) : NULL;
+    if (Stream && Gdiplus::GdiplusStartup(&Token, &Input, NULL) == Gdiplus::Ok)
+    {
+        {
+            Gdiplus::Bitmap Picture(Stream), Target(w, Photo, w * 4, PixelFormat32bppRGB, (BYTE*)Pixels.data());
+            Gdiplus::Graphics g(&Target);
+            Gdiplus::ImageAttributes Edge;
+            Edge.SetWrapMode(Gdiplus::WrapModeTileFlipXY); // Or the edges mix with black.
+            g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            g.DrawImage(&Picture, Gdiplus::Rect(0, 0, w, Photo), 0, 0, Picture.GetWidth(), Picture.GetHeight(), Gdiplus::UnitPixel, &Edge);
+        }
+        Gdiplus::GdiplusShutdown(Token);
+    }
+    if (Stream) Stream->Release();
+    return Pixels;
+}
+
+// The monitor changes the sample like everything else on it. Only on another one it has to be drawn
+// the way it will look.
+static void DrawSample(const DRAWITEMSTRUCT& i)
+{
+    const int Room = i.rcItem.right - i.rcItem.left, w = std::min(Room, (int)(i.rcItem.bottom - i.rcItem.top) * 16 / 9), h = w * 9 / 16;
+    static std::vector<UINT32> Plain;
+    static int PlainWidth;
+    if (w < 16) return;
+    if (PlainWidth != w)
+    {
+        PlainWidth = w;
+        Plain = LoadSample(w, h);
+    }    std::vector<UINT32> Drawn = Plain;
+    const IGFX_COLOR_SETTINGS c = PickedColors();
+#ifdef FRI915_PANEL_DEMO
+    const bool Here = false;
+#else
+    MONITORINFOEXW Info = {};
+    Info.cbSize = sizeof(Info);
+    GetMonitorInfoW(MonitorFromWindow(i.hwndItem, MONITOR_DEFAULTTONEAREST), &Info);
+    const bool Here = Now() && Now()->Device == Info.szDevice;
+#endif
+    if (!Here && c.Gamma) for (UINT32& v : Drawn) v = c.Curve[v >> 16 & 255] << 16 | c.Curve[v >> 8 & 255] << 8 | c.Curve[v & 255];
+    BITMAPINFO b = {};
+    b.bmiHeader.biSize = sizeof(b.bmiHeader);
+    b.bmiHeader.biWidth = w;
+    b.bmiHeader.biHeight = -h;
+    b.bmiHeader.biPlanes = 1;
+    b.bmiHeader.biBitCount = 32;
+    SetDIBitsToDevice(i.hDC, i.rcItem.left, i.rcItem.top, w, h, 0, 0, 0, h, Drawn.data(), &b, DIB_RGB_COLORS);
+}
+
+static INT_PTR CALLBACK ColorProc(HWND Page, UINT Message, WPARAM w, LPARAM l)
+{
+    if (Message == WM_INITDIALOG) return TRUE;
+    if (Message == WM_DRAWITEM) { DrawSample(*(const DRAWITEMSTRUCT*)l); return TRUE; }
+    if (Busy || !Now()) return FALSE;
+    if (Message == WM_HSCROLL) { Changed(); return TRUE; }
+    if (Message != WM_COMMAND || LOWORD(w) != IDC_RESET) return FALSE;
+    SetColorSliders({}, IsWindowEnabled(GetDlgItem(Page, IDC_COLORSLIDER + 3)) ? 100 : PickedSaturation());
+    Changed();
+    return TRUE;
+}
+
+// ---- Fourth page: TV ----
 
 static const struct { const wchar_t* Name; INT32 IGFX_TV_SETTINGS::*Value; UINT32 Control; } Tunes[] =
 {
@@ -605,12 +867,12 @@ static bool IsPart(int i) { return Tunes[i].Control == IGFX_TV_SIZE; }
 static void ShowTvValues()
 {
     for (int i = 0; i < (int)ARRAYSIZE(Tunes); ++i)
-        Say(Pages[2], IDC_TVVALUE + i, Print(IsPart(i) ? L"%d %%" : L"%d", Slider(Pages[2], IDC_TVSLIDER + i)));
+        Say(Pages[PAGE_TV], IDC_TVVALUE + i, Print(IsPart(i) ? L"%d %%" : L"%d", Slider(Pages[PAGE_TV], IDC_TVSLIDER + i)));
 }
 
 static void ReadTvPage()
 {
-    const HWND Page = Pages[2];
+    const HWND Page = Pages[PAGE_TV];
     const DISPLAY* d = Now();
     const bool Tv = d && d->Now.Port == IGFX_PORT_TV;
     const IGFX_TV_SETTINGS s = Tv ? d->Now.Tv : IGFX_TV_SETTINGS{};
@@ -628,8 +890,7 @@ static void ReadTvPage()
         SendDlgItemMessageW(Page, IDC_TVSLIDER + i, TBM_SETPOS, TRUE, IsPart(i) && !v ? 87 : v);
         for (int Id : { IDC_TVLABEL, IDC_TVSLIDER, IDC_TVVALUE }) Enable(Page, Id + i, On);
     }
-    Enable(Page, IDC_TVDEFAULTS, Tv);
-    Enable(Page, IDC_APPLY, Tv);
+    Enable(Page, IDC_RESET, Tv);
     bool Any = false;
     for (const DISPLAY& o : Displays) Any |= o.Now.Port == IGFX_PORT_TV;
     Say(Page, IDC_TVTEXT, Tv ? L"Component video with 720p or 1080i needs a TV that knows it. The standard decides between 60 Hz (NTSC) and 50 Hz (PAL, SECAM)." :
@@ -648,32 +909,36 @@ static INT_PTR CALLBACK TvProc(HWND Page, UINT Message, WPARAM w, LPARAM)
     }
     const DISPLAY* d = Now();
     if (Busy || !d || d->Now.Port != IGFX_PORT_TV) return FALSE;
-    if (Message == WM_HSCROLL) { ShowTvValues(); return TRUE; }
+    if (Message == WM_HSCROLL) { ShowTvValues(); Changed(); return TRUE; }
     if (Message != WM_COMMAND) return FALSE;
-    if (LOWORD(w) == IDC_TVDEFAULTS)
+    if (LOWORD(w) == IDC_RESET)
     {
         for (int i = 0; i < (int)ARRAYSIZE(Tunes); ++i) SendDlgItemMessageW(Page, IDC_TVSLIDER + i, TBM_SETPOS, TRUE, IsPart(i) ? 87 : 0);
         ShowTvValues();
-        return TRUE;
     }
-    if (LOWORD(w) != IDC_APPLY) return FALSE;
-    CHANGE c = NoChange(*d);
-    c.Tv.Format = Choice(Page, IDC_TVFORMAT);
-    c.Tv.Component = Choice(Page, IDC_TVCOMPONENT);
-    for (int i = 0; i < (int)ARRAYSIZE(Tunes); ++i)
-    {
-        const int v = Slider(Page, IDC_TVSLIDER + i);
-        c.Tv.*Tunes[i].Value = IsPart(i) && v == 87 ? 0 : v;
-    }
-    if (memcmp(&c.Tv, &d->Now.Tv, sizeof(c.Tv))) Try(c);
+    else if (HIWORD(w) != CBN_SELCHANGE) return FALSE;
+    Changed();
     return TRUE;
 }
 
-// ---- Fourth page: power saving, for the whole adapter ----
+static IGFX_TV_SETTINGS PickedTv()
+{
+    const HWND Page = Pages[PAGE_TV];
+    IGFX_TV_SETTINGS s = Now()->Now.Tv;
+    s.Format = Choice(Page, IDC_TVFORMAT);
+    s.Component = Choice(Page, IDC_TVCOMPONENT);
+    for (int i = 0; i < (int)ARRAYSIZE(Tunes); ++i)
+    {
+        const int v = Slider(Page, IDC_TVSLIDER + i);
+        s.*Tunes[i].Value = IsPart(i) && v == 87 && s.*Tunes[i].Value != 87 ? 0 : v;
+    }
+    return s;
+}
+// ---- Fifth page: power saving, for the whole adapter ----
 
 static void ShowPowerState()
 {
-    const HWND Page = Pages[3];
+    const HWND Page = Pages[PAGE_POWER];
     const DISPLAY* d = Now();
     const UINT32 Can = d ? d->Now.SavingCan : 0, On = d ? d->Now.Saving.Features : 0, Works = d ? d->Now.SavingNow : 0;
     auto State = [&](UINT32 Feature, const wchar_t* Text, const wchar_t* Waits)
@@ -688,7 +953,7 @@ static void ShowPowerState()
 
 static void ReadPowerPage()
 {
-    const HWND Page = Pages[3];
+    const HWND Page = Pages[PAGE_POWER];
     const DISPLAY* d = Now();
     const UINT32 Can = d ? d->Now.SavingCan : 0;
     const IGFX_SAVING_SETTINGS s = d ? d->Now.Saving : IGFX_SAVING_SETTINGS{};
@@ -698,8 +963,7 @@ static void ReadPowerPage()
     Enable(Page, IDC_SLEEP, (Can & IGFX_SAVE_SELF_REFRESH) != 0);
     Enable(Page, IDC_DIM, (Can & IGFX_SAVE_DIMMING) != 0);
     Enable(Page, IDC_STRENGTH, (Can & IGFX_SAVE_DIMMING) != 0);
-    Enable(Page, IDC_APPLY, Can != 0);
-    Say(Page, IDC_POWER_TEXT, Can ? L"This is new and was not tried on many laptops yet. Apply shows it and then asks whether to keep it. If the picture flickers or has stripes, choose Revert or wait 15 seconds." :
+    Say(Page, IDC_POWER_TEXT, Can ? L"This is new and was not tried on many laptops yet. After OK or Apply it works, and a question asks whether to keep it. If the picture flickers or has stripes, choose Revert or wait 15 seconds." :
         d ? L"These are for laptops with a mobile 945 chipset and for Atom processors with GMA 3150." : L"");
     ShowPowerState();
 }
@@ -727,14 +991,147 @@ static INT_PTR CALLBACK PowerProc(HWND Page, UINT Message, WPARAM w, LPARAM)
         ShowPowerState();
         return TRUE;
     }
-    if (Message != WM_COMMAND || LOWORD(w) != IDC_APPLY) return FALSE;
-    CHANGE c = NoChange(*d);
-    c.Saving.Features = (IsDlgButtonChecked(Page, IDC_SLEEP) ? IGFX_SAVE_SELF_REFRESH : 0) | (IsDlgButtonChecked(Page, IDC_DIM) ? IGFX_SAVE_DIMMING : 0);
-    c.Saving.Dimming = std::max(Choice(Page, IDC_STRENGTH), 0);
-    if (memcmp(&c.Saving, &d->Now.Saving, sizeof(c.Saving))) Try(c);
+    if (Message != WM_COMMAND) return FALSE;
+    Changed();
     return TRUE;
 }
 
+static IGFX_SAVING_SETTINGS PickedSaving()
+{
+    const HWND Page = Pages[PAGE_POWER];
+    IGFX_SAVING_SETTINGS s = Now()->Now.Saving;
+    if (!Now()->Now.SavingCan) return s;
+    s.Features = (IsDlgButtonChecked(Page, IDC_SLEEP) ? IGFX_SAVE_SELF_REFRESH : 0) | (IsDlgButtonChecked(Page, IDC_DIM) ? IGFX_SAVE_DIMMING : 0);
+    s.Dimming = std::max(Choice(Page, IDC_STRENGTH), 0);
+    return s;
+}
+
+// ---- Sixth page: information ----
+
+static void ReadInfoPage()
+{
+    const HCURSOR Before = SetCursor(LoadCursorW(NULL, IDC_WAIT)); // For OpenGL
+    Say(Pages[PAGE_INFO], IDC_REPORT, MakeReport(Displays, SavedSaturation()));
+    SetCursor(Before);
+}
+
+static INT_PTR CALLBACK InfoProc(HWND Page, UINT Message, WPARAM w, LPARAM)
+{
+    if (Message == WM_INITDIALOG)
+    {
+        const HDC Dc = GetDC(Page);
+        const HFONT Font = CreateFontW(-MulDiv(8, GetDeviceCaps(Dc, LOGPIXELSY), 72), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
+        ReleaseDC(Page, Dc);
+        SendDlgItemMessageW(Page, IDC_REPORT, WM_SETFONT, (WPARAM)Font, FALSE);
+        return TRUE;
+    }
+    if (Message == WM_SHOWWINDOW && w) ReadInfoPage();
+    if (Message != WM_COMMAND || LOWORD(w) != IDC_SAVEREPORT) return FALSE;
+    std::wstring Text(GetWindowTextLengthW(GetDlgItem(Page, IDC_REPORT)) + 1, 0);
+    Text.resize(GetDlgItemTextW(Page, IDC_REPORT, &Text[0], (int)Text.size()));
+    wchar_t Path[MAX_PATH] = L"Fri915 report.txt";
+    OPENFILENAMEW o = { sizeof(o) };
+    o.hwndOwner = Main;
+    o.lpstrFilter = L"Text files (*.txt)\0*.txt\0All files\0*.*\0";
+    o.lpstrFile = Path;
+    o.nMaxFile = ARRAYSIZE(Path);
+    o.lpstrDefExt = L"txt";
+    o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (GetSaveFileNameW(&o) && !SaveReport(Path, Text)) Complain(L"The report could not be saved there.");
+    return TRUE;
+}
+
+// ---- All pages together ----
+
+enum WHAT { WHAT_NOTHING, WHAT_COLORS, WHAT_SIGNAL }; // Only the last one needs the question.
+
+// What Apply would do. Why: it cannot
+static WHAT Collect(CHANGE* c, const wchar_t** Why)
+{
+    const DISPLAY& d = *Now();
+    *c = NoChange(d);
+    *Why = NULL;
+    WHAT What = WHAT_NOTHING;
+    c->Colors = PickedColors();
+    if (memcmp(&c->Colors, &d.Now.Colors, sizeof(c->Colors))) What = WHAT_COLORS;
+
+    DEVMODEW m;
+    const bool Picked = PickedMode(&m);
+    if (CurrentMode(d, &m))
+    {
+        const unsigned Bits = (unsigned)ChoiceData(Pages[PAGE_MODE], IDC_BITS);
+        const IGFX_TIMING t = Adjusted();
+        const int Index = FindTiming(d.Now.Settings, d.Now.Timing);
+        if (CanAdjust() && (Original || !SameTiming(t, d.Now.Timing)))
+        {
+            What = WHAT_SIGNAL;
+            c->Bits = Bits;
+            if (Original) RemoveTiming(&c->Settings, Index);
+            else if (*Why = WhyNot(t, d.Now.MaxClockKHz), !*Why && !PutTiming(&c->Settings, Index, t)) *Why = L"There is room for eight resolutions of your own. Remove one first.";
+            if (d.Now.State & IGFX_DISPLAY_CLONE) *Why = L"Two monitors share this picture and its signal. Extend the desktop or use only one of them first.";
+            // Without the own signal only a mode from the list of the monitor is left.
+            DEVMODEW Full;
+            if (!Original || FindWindowsMode(d, WidthOf(t), HeightOf(t), Bits, RefreshOf(t), &Full)) { c->Width = WidthOf(t); c->Height = HeightOf(t); c->Hz = RefreshOf(t); }
+        }
+        else if (Picked || Bits != m.dmBitsPerPel)
+        {
+            What = WHAT_SIGNAL;
+            const LPARAM Size = ChoiceData(Pages[PAGE_MODE], IDC_RESOLUTION);
+            c->Width = LOWORD(Size);
+            c->Height = HIWORD(Size);
+            c->Bits = Bits;
+            c->Hz = (double)ChoiceData(Pages[PAGE_MODE], IDC_RATE);
+        }
+    }
+    if (d.Now.Port == IGFX_PORT_TV) c->Tv = PickedTv();
+    c->Saving = PickedSaving();
+    if (memcmp(&c->Tv, &d.Now.Tv, sizeof(c->Tv)) || memcmp(&c->Saving, &d.Now.Saving, sizeof(c->Saving))) What = WHAT_SIGNAL;
+    return What;
+}
+
+static void EnableApply(bool On)
+{
+    const HWND Button = GetDlgItem(Main, IDC_APPLY);
+    if (!On && GetFocus() == Button) SendMessageW(Main, WM_NEXTDLGCTL, (WPARAM)GetDlgItem(Main, IDOK), TRUE); // The keyboard would be lost.
+    EnableWindow(Button, On);
+}
+
+// The user moved something. The monitor follows at once if that needs no new resolution.
+static void Changed()
+{
+    const DISPLAY* d = Now();
+    if (Busy || !d) return;
+    const IGFX_TIMING t = Adjusted();
+    const bool New = CanAdjust() && !(d->Now.State & IGFX_DISPLAY_CLONE) && !SameTiming(t, d->Now.Timing);
+    IGFX_MONITOR_SETTINGS Settings = d->Now.Settings;
+    if (New && !Original && SameSize(t, d->Now.Timing) && !WhyNot(t, d->Now.MaxClockKHz) && !PutTiming(&Settings, FindTiming(Settings, d->Now.Timing), t)) Settings = d->Now.Settings;
+    ShowLive(Settings, PickedColors(), PickedSaturation());
+    if (New && !SameSize(t, d->Now.Timing)) ShowEdges(t);
+    else HideEdges();
+    ShowSizePage();
+    ShowColorPage();
+    CHANGE c;
+    const wchar_t* Why;
+    EnableApply(Collect(&c, &Why) != WHAT_NOTHING || PickedSaturation() != SavedSaturation());
+}
+
+// FALSE if the user does not want it after all, or it did not work
+static bool Apply()
+{
+    if (Busy) return false;
+    if (!Now()) return true;
+    CHANGE c;
+    const wchar_t* Why;
+    const WHAT What = Collect(&c, &Why);
+    const int Saturation = PickedSaturation() != SavedSaturation() ? PickedSaturation() : -1;
+    if (Why) { Complain(Why); return false; }
+    if (What != WHAT_NOTHING) return Try(c, What == WHAT_COLORS, Saturation);
+    if (Saturation < 0) return true;
+    const bool Good = SaveSaturation(Saturation);
+    Read();
+    if (!Good) Complain(L"The saturation could not be saved.");
+    return Good;
+}
 // ---- Main window ----
 
 static void ShowStatus()
@@ -755,11 +1152,22 @@ static void ShowStatus()
 static void ReadPages()
 {
     Busy = true;
+    HideEdges();
+    if (const DISPLAY* d = Now())
+    {
+        Live.Settings = d->Now.Settings;
+        Live.Colors = d->Now.Colors;
+        Live.Timing = d->Now.Timing;
+    }
+    Live.Saturation = SavedSaturation();
     ShowStatus();
     ReadModePage();
     ReadSizePage();
+    ReadColorPage();
     ReadTvPage();
     ReadPowerPage();
+    if (IsWindowVisible(Pages[PAGE_INFO])) ReadInfoPage();
+    EnableApply(false);
     Busy = false;
 }
 
@@ -798,7 +1206,8 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
             SendMessageW(Dialog, WM_SETICON, ICON_BIG, (LPARAM)LoadImageW(Instance, MAKEINTRESOURCEW(IDI_PANEL), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
             SendMessageW(Dialog, WM_SETICON, ICON_SMALL, (LPARAM)LoadImageW(Instance, MAKEINTRESOURCEW(IDI_PANEL), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
             static const struct { const wchar_t* Name; int Id; DLGPROC Proc; } All[] =
-                { { L"Resolution", IDD_MODE, ModeProc }, { L"Size and position", IDD_SIZE, SizeProc }, { L"TV", IDD_TV, TvProc }, { L"Power", IDD_POWER, PowerProc } };
+                { { L"Resolution", IDD_MODE, ModeProc }, { L"Size and position", IDD_SIZE, SizeProc }, { L"Color", IDD_COLOR, ColorProc },
+                  { L"TV", IDD_TV, TvProc }, { L"Power", IDD_POWER, PowerProc }, { L"Information", IDD_INFO, InfoProc } };
             const HWND Tabs = GetDlgItem(Dialog, IDC_TABS);
             for (int i = 0; i < (int)ARRAYSIZE(Pages); ++i)
             {
@@ -823,22 +1232,61 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
         case WM_DISPLAYCHANGE:
             // Windows sends several while it is not finished.
             if (!Busy) SetTimer(Dialog, 1, 1000, NULL);
+            SetTimer(Dialog, 2, 400, NULL);
             return TRUE;
         case WM_TIMER:
-            KillTimer(Dialog, 1);
-            if (IsWindowEnabled(Dialog)) Read();
+            KillTimer(Dialog, w);
+            if (w == 2) DrawAgain(Dialog);
+            else if (IsWindowEnabled(Dialog)) { Restore(); Read(); }
+            return TRUE;
+        case WM_EXITSIZEMOVE: // Maybe to another monitor
+            ShowColorPage();
+            return TRUE;
+        case WM_ENDSESSION:
+            if (w) Restore();
             return TRUE;
         case WM_COMMAND:
-            if (LOWORD(w) == IDC_MONITOR && HIWORD(w) == CBN_SELCHANGE && !Busy) { Chosen = Choice(Dialog, IDC_MONITOR); ReadPages(); }
-            else if (LOWORD(w) == IDCANCEL && !Busy) EndDialog(Dialog, 0);
+            if (LOWORD(w) == IDC_MONITOR && HIWORD(w) == CBN_SELCHANGE && !Busy) { Restore(); Chosen = Choice(Dialog, IDC_MONITOR); ReadPages(); }
+            else if (LOWORD(w) == IDC_APPLY) Apply();
+            else if (LOWORD(w) == IDOK && Apply()) EndDialog(Dialog, 1);
+            else if (LOWORD(w) == IDCANCEL && !Busy) { Restore(); EndDialog(Dialog, 0); }
             return TRUE;
     }
     return FALSE;
 }
 
-int WINAPI wWinMain(_In_ HINSTANCE This, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int)
+#ifndef FRI915_PANEL_DEMO
+static bool IsAdmin()
+{
+    HANDLE Token;
+    TOKEN_ELEVATION e = {};
+    DWORD Size = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token)) return false;
+    const bool Good = GetTokenInformation(Token, TokenElevation, &e, sizeof(e), &Size) && e.TokenIsElevated;
+    CloseHandle(Token);
+    return Good;
+}
+#endif
+
+int WINAPI wWinMain(_In_ HINSTANCE This, _In_opt_ HINSTANCE, _In_ LPWSTR Line, _In_ int)
 {
     Instance = This;
+#ifndef FRI915_PANEL_DEMO
+    if (!wcsncmp(Line, SATURATION_SWITCH, wcslen(SATURATION_SWITCH))) return ReadDisplays().empty() ? 0 : RunSaturation(This, wcsstr(Line, L"preview") != NULL);
+    // Once is enough. Without UAC nothing would change.
+    if (!IsAdmin() && !wcsstr(Line, L"/admin"))
+    {
+        const std::wstring Path = OwnPath();
+        SHELLEXECUTEINFOW e = { sizeof(e) };
+        e.lpVerb = L"runas";
+        e.lpFile = Path.c_str();
+        e.lpParameters = L"/admin";
+        e.nShow = SW_SHOWNORMAL;
+        return !ShellExecuteExW(&e);
+    }
+#else
+    (void)Line;
+#endif
     // One is enough. They would undo each other's changes.
     if (const HWND Other = FindWindowW(L"#32770", Title)) { SetForegroundWindow(Other); return 0; }
     const INITCOMMONCONTROLSEX Controls = { sizeof(Controls), ICC_TAB_CLASSES | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };

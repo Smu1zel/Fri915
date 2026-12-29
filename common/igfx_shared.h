@@ -202,9 +202,9 @@ typedef struct _IGFX_OVERLAY
 
 // Settings of a monitor, for fri915-panel.exe. Private data of D3DKMTEscape, both ways.
 #define IGFX_DISPLAY_MAGIC 0x44464658u
-#define IGFX_DISPLAY_VERSION 2u
+#define IGFX_DISPLAY_VERSION 3u
 #define IGFX_DISPLAY_GET 0u
-#define IGFX_DISPLAY_SET 1u  // Settings, Tv and Saving, until the driver starts again. Only for administrators.
+#define IGFX_DISPLAY_SET 1u  // Settings, Tv, Saving and Colors, until the driver starts again. Only for administrators.
 #define IGFX_DISPLAY_SAVE 2u // Keeps what is set now. Only for administrators.
 
 // A signal and the desktop in it. The active part of the signal includes the black borders, which
@@ -247,6 +247,17 @@ typedef struct _IGFX_SAVING_SETTINGS
     UINT32 Dimming;       // 0 to 2, how much the picture may change for it
 } IGFX_SAVING_SETTINGS;
 
+// Colors of a monitor, behind what Windows and programs do with its gamma ramp. The driver only knows
+// the curve. The rest is for the sliders of the panel. All zero is a plain picture.
+typedef struct _IGFX_COLOR_SETTINGS
+{
+    INT32  Brightness, Contrast; // -100 to 100
+    UINT32 Gamma;                // In hundredths. Zero: there is no curve.
+    UINT8  Curve[256];           // For red, green and blue
+} IGFX_COLOR_SETTINGS;
+#define IGFX_GAMMA_LEAST 30u
+#define IGFX_GAMMA_MOST 300u
+
 #define IGFX_PORT_VGA 1u
 #define IGFX_PORT_DVI 2u
 #define IGFX_PORT_PANEL 4u
@@ -271,7 +282,7 @@ typedef struct _IGFX_SAVING_SETTINGS
 typedef struct _IGFX_DISPLAY
 {
     UINT32 Magic, Version, Command;
-    UINT32 Monitor;     // VidPn target. The rest comes back, but Settings, Tv and Saving also go in.
+    UINT32 Monitor;     // VidPn target. The rest comes back, but Settings, Tv, Saving and Colors also go in.
     UINT32 Monitors;
     UINT32 Port, State;
     UINT32 Cable;       // Of the TV: 0 none, 1 composite video, 2 S-Video, 3 component video
@@ -284,6 +295,8 @@ typedef struct _IGFX_DISPLAY
     UINT32 SavingCan;   // IGFX_SAVE_*: what this chip has, and what works right now
     UINT32 SavingNow;
     IGFX_SAVING_SETTINGS Saving;
+    IGFX_COLOR_SETTINGS Colors;
+    UINT32 CoreClockKHz; // Of the display engine
     UINT8 Edid[128];
 } IGFX_DISPLAY;
 
