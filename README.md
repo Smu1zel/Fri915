@@ -22,6 +22,8 @@ With the advent of new artificial intelligence technologies, could a small team 
 * A control panel, with resolution, color, TV, and overscan settings on all supported outputs, not just analog television ones.
 * GDI acceleration, thanks to WDDM 1.1. Proprietary lacks this completely.
 * Hardware cursor.
+* The resolutions and refresh rates that a monitor lists in its EDID, including the 75/85 Hz modes of CRTs.
+* DDC/CI over VGA and DVI, so software can adjust a monitor's brightness, contrast, or input. Not yet tried with a real monitor.
 * MPEG-2 Motion Compensation.
 * Improved performance and lower CPU usage across the board in video games and applications, such as *Half-Life 2* and the Windows desktop.
 * SSE2-SSE4.1-optimized vertex shader JIT (`draw_vs_sse.c`). Older CPUs gracefully fallback to older SIMDs.
@@ -30,11 +32,9 @@ With the advent of new artificial intelligence technologies, could a small team 
 ## Current Limitations & Roadmap
 
 ### Planned / Open Items
-* **External monitor mode lists:** Only the monitor's preferred mode plus four standard 60 Hz modes are exposed automatically (extra resolutions and 75/85 Hz CRT refresh rates can be added manually in the control panel for now).
 * **Laptop external displays:** Internal LVDS panels and external VGA/DVI outputs cannot be used at the same time yet.
 * **Laptop ACPI & firmware integration:** Display switch hotkeys, lid/dock events, and Intel OpRegion/ASLE firmware brightness requests are not yet handled.
 * **Duplicated (cloned) displays:** Both monitors must share a single timing rather than running independent timings per output.
-* **No DDC/CI:** Software cannot adjust a monitor's built-in brightness, contrast, or input over the cable. ACPI/PWM laptop brightness should work.
 * **No HDMI audio:** HDMI add-in cards are driven as DVI (video works, audio does not).
 * **Uncommon outputs & TV standards:** Secondary SDVO VGA/LVDS cards, dual add-in cards, and PAL-M / PAL-N / NTSC 4.43 TV formats are not supported yet.
 * **Control panel:** Separate R/G/B color controls, video/overlay-specific color adjustments, laptop panel scaling options, saved profiles, interlaced modes, and per-app/global 3D settings (VSync, anisotropic filtering, etc.) are not yet implemented.
