@@ -11,6 +11,8 @@ Intel's proprietary drivers for this series of hardware are notorious for being 
 
 The community has tried time and time again to "fix" them (Chell/Mobius, Sherry, PHDGD), but they're ultimately patching up a poor base with what's usually INF mods and some registry presets. The aging driver code remains.
 
+I also maintain WinPOPBit, a project with the main focus of putting modern Windows on older hardware. Since these graphics chips were extremely common and the drivers were, equally, extremely outdated, something had to be done.
+
 With the advent of new artificial intelligence technologies, could a small team of 3 beat paid engineers? That's what Fri915 asks.
 
 ## Features
