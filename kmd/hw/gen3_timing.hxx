@@ -1,6 +1,34 @@
 // MS-PL. Display clocks, laptop panel scaling and FIFO levels of Gen 3. No hardware access
 // and no floating point, so tests/timing-test.cpp can check every chip on the build PC.
-// The limits and formulas are those of Linux 2.6.39.
+// The limits and formulas are those of intel_display.c and intel_lvds.c of Linux 2.6.39,
+// which have this license:
+//
+// Copyright (c) 2006-2007 Intel Corporation
+// Copyright (c) 2006 Dave Airlie <airlied@linux.ie>
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the "Software"),
+// to deal in the Software without restriction, including without limitation
+// the rights to use, copy, modify, merge, publish, distribute, sublicense,
+// and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice (including the next
+// paragraph) shall be included in all copies or substantial portions of the
+// Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+// THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+//
+// Authors:
+//    Eric Anholt <eric@anholt.net>
+//    Dave Airlie <airlied@linux.ie>
+//    Jesse Barnes <jesse.barnes@intel.com>
 #pragma once
 
 #define GEN3_REFCLK_KHZ 96000u
