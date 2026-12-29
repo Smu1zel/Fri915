@@ -45,6 +45,7 @@ With the advent of new artificial intelligence technologies, could a small team 
 * **Content protection (HDCP / OPM):** 99.9% of apps don't require it, and very few Gen 3 systems even had HDMI.
 * **DirectX 10/OpenGL 3.x**: This hardware can't even draw shaders larger than 64 ALU instructions, nor can it handle textures larger than 2048x2048. It's simply not happening.
 * **GDI acceleration on very large displays**: Due to the aformentioned 2048x2048 limitation, we unfortunately have to kick back down to software GDI on these setups. Most users should not encounter this.
+* **Windows 11 desktops wider than 2048 pixels**: The compositor (`dwm.exe`) sometimes wants the whole desktop, or a window wider than about 1920 pixels, in a single texture. Direct3D refuses that on this hardware and the compositor crashes. Windows restarts it within a few seconds. With two monitors side by side this can happen when one is plugged in or gets a custom resolution.
 
 ## Credits
 * [Smu1zel](https://github.com/Smu1zel), for initial KMD bringup, project direction, and code review. Google's Gemini was used for general assistance when needed.

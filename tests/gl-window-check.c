@@ -173,7 +173,12 @@ int main(int argc, char **argv)
         interval(1);
         r = rate(w, dc, 2);
         printf("900x500 with vsync: %.1f frames/s\n", r);
-        check(r > 50 && r < 70, "vsync rate");
+        /* What the monitor does. Windows rounds: 59 can be 59.94. */
+        DEVMODEA mode = {0};
+        mode.dmSize = sizeof(mode);
+        EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &mode);
+        const double hz = mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : 60;
+        check(r > hz * 0.95 && r < hz * 1.05 + 1, "vsync rate");
         interval(0);
         r = rate(w, dc, 2);
         printf("900x500 without: %.1f frames/s\n", r);
