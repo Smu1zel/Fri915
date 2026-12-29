@@ -110,7 +110,7 @@ static INT_PTR CALLBACK ConfirmProc(HWND Dialog, UINT Message, WPARAM w, LPARAM 
         const ULONGLONG t = GetTickCount64();
         const int Left = q->End > t ? (int)((q->End - t + 999) / 1000) : 0;
         if (!Left) { EndDialog(Dialog, 0); return; }
-        Say(Dialog, IDC_COUNTDOWN, Print(Left == 1 ? L"Without OK the previous settings come back in %d second." : L"Without OK the previous settings come back in %d seconds.", Left));
+        Say(Dialog, IDC_COUNTDOWN, Print(Left == 1 ? L"Previous settings will be restored in %d second." : L"Previous settings will be restored in %d seconds.", Left));
     };
     switch (Message)
     {
@@ -126,7 +126,7 @@ static INT_PTR CALLBACK ConfirmProc(HWND Dialog, UINT Message, WPARAM w, LPARAM 
             CenterOn(Dialog, q->Display->Device);
             SetForegroundWindow(Dialog);
             SetTimer(Dialog, 1, 200, NULL);
-            // Who sees nothing may press Enter, so that does not keep it.
+            // Someone who sees nothing may press Enter in a panic, so cancel.
             SetFocus(GetDlgItem(Dialog, IDCANCEL));
             return FALSE;
         }
@@ -185,7 +185,7 @@ static void HideEdges()
     SetWindowPos(Main, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
-// Another size of the desktop has to wait for Windows, so black bars show on the monitor what will
+// Another size of the desktop has to wait for Windows, so black bars show on the monitor for what will
 // be free around it. FALSE if there is nothing to cover. A picture that grows again has no room for it.
 static bool ShowEdges(const IGFX_TIMING& t)
 {
@@ -943,11 +943,11 @@ static void ShowPowerState()
     const UINT32 Can = d ? d->Now.SavingCan : 0, On = d ? d->Now.Saving.Features : 0, Works = d ? d->Now.SavingNow : 0;
     auto State = [&](UINT32 Feature, const wchar_t* Text, const wchar_t* Waits)
     {
-        if (!(Can & Feature)) return std::wstring(d ? L"This computer cannot do it." : L"");
+        if (!(Can & Feature)) return std::wstring(d ? L"Your system does not support this option." : L"");
         return std::wstring(Text) + (!(On & Feature) ? L"" : Works & Feature ? L"\nWorking now." : Waits);
     };
-    Say(Page, IDC_SLEEP_TEXT, State(IGFX_SAVE_SELF_REFRESH, L"The picture stays the same. Only with one screen, and not while a film plays.", L"\nNot possible right now."));
-    Say(Page, IDC_DIM_TEXT, State(IGFX_SAVE_DIMMING, L"Less light behind the screen, and brighter colors make up for it. Very bright spots lose some detail.",
+    Say(Page, IDC_SLEEP_TEXT, State(IGFX_SAVE_SELF_REFRESH, L"The picture stays the same. Only with one screen, and not while a film plays.", L"\nCurrently inactive."));
+    Say(Page, IDC_DIM_TEXT, State(IGFX_SAVE_DIMMING, L"Less light behind the screen, and brighter colors make up for it. Very bright spots can lose some detail.",
                                   L"\nWaiting: only on battery, and not while a film plays."));
 }
 
@@ -963,8 +963,8 @@ static void ReadPowerPage()
     Enable(Page, IDC_SLEEP, (Can & IGFX_SAVE_SELF_REFRESH) != 0);
     Enable(Page, IDC_DIM, (Can & IGFX_SAVE_DIMMING) != 0);
     Enable(Page, IDC_STRENGTH, (Can & IGFX_SAVE_DIMMING) != 0);
-    Say(Page, IDC_POWER_TEXT, Can ? L"This is new and was not tried on many laptops yet. After OK or Apply it works, and a question asks whether to keep it. If the picture flickers or has stripes, choose Revert or wait 15 seconds." :
-        d ? L"These are for laptops with a mobile 945 chipset and for Atom processors with GMA 3150." : L"");
+    Say(Page, IDC_POWER_TEXT, Can ? L"These options are experimental. After clicking OK or Apply, confirm to keep the change. If the display flickers or shows artifacts, click Revert or wait 15 seconds." :
+        d ? L"These options require a mobile 945 chipset or an Atom processor with GMA 3150." : L"");
     ShowPowerState();
 }
 
@@ -1043,10 +1043,10 @@ static INT_PTR CALLBACK InfoProc(HWND Page, UINT Message, WPARAM w, LPARAM)
 
 // ---- All pages together ----
 
-enum WHAT { WHAT_NOTHING, WHAT_COLORS, WHAT_SIGNAL }; // Only the last one needs the question.
+enum WHAT { WHAT_NOTHING, WHAT_COLORS, WHAT_SIGNAL }; // Only WHAT_SIGNAL requires the confirmation prompt.
 
-// What Apply would do. Why: it cannot
-static WHAT Collect(CHANGE* c, const wchar_t** Why)
+// Gathers pending changes from all tabs into *c. Sets *Why to an error message if the
+// changes cannot be applied (or NULL if valid), and returns the type of change to apply.static WHAT Collect(CHANGE* c, const wchar_t** Why)
 {
     const DISPLAY& d = *Now();
     *c = NoChange(d);
@@ -1069,7 +1069,7 @@ static WHAT Collect(CHANGE* c, const wchar_t** Why)
             if (Original) RemoveTiming(&c->Settings, Index);
             else if (*Why = WhyNot(t, d.Now.MaxClockKHz), !*Why && !PutTiming(&c->Settings, Index, t)) *Why = L"There is room for eight resolutions of your own. Remove one first.";
             if (d.Now.State & IGFX_DISPLAY_CLONE) *Why = L"Two monitors share this picture and its signal. Extend the desktop or use only one of them first.";
-            // Without the own signal only a mode from the list of the monitor is left.
+            // Without the own signal, only a mode from the list of the monitor is left.
             DEVMODEW Full;
             if (!Original || FindWindowsMode(d, WidthOf(t), HeightOf(t), Bits, RefreshOf(t), &Full)) { c->Width = WidthOf(t); c->Height = HeightOf(t); c->Hz = RefreshOf(t); }
         }
