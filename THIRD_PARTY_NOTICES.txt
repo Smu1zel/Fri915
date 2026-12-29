@@ -6,7 +6,7 @@ license texts are included in LICENSE (MS-PL) and the licenses\ directory.
 
 1. Kernel-Mode Driver, Control Panel, and D3DKMT Bridge
    Files: igfxkmd.sys, fri915-panel.exe, fri915-kmt.dll, fri915-kmt64.dll,
-          igfxkmd.inf, igfxfn1.inf
+          fri915-vista.dll, igfxkmd.inf, igfxfn1.inf
    - Licensed under the Microsoft Public License (MS-PL); see LICENSE.
    - Core WDDM scaffold derived from the Microsoft KMDOD sample:
      Copyright (c) 2010-2015 Microsoft Corporation.

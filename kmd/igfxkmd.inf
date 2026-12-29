@@ -28,6 +28,7 @@ IgfxUmd64.Files = 11
 IgfxUmd32Wow.Files = 16425
 IgfxPanel.Files = 11
 IgfxMenu.Files = 11
+IgfxVista.Files = 11
 
 [SourceDisksNames]
 0=%DiskName%
@@ -38,6 +39,7 @@ igfxumd32.dll=0
 igfxicd32.dll=0
 fri915-kmt.dll=0
 fri915-panel.exe=0
+fri915-vista.dll=0
 
 [SourceDisksFiles.amd64]
 igfxkmd.sys=0
@@ -48,15 +50,17 @@ igfxumd32.dll=0
 igfxicd32.dll=0
 fri915-kmt.dll=0
 fri915-panel.exe=0
+fri915-vista.dll=0
 fri915-menu.msix=0
 
 [Manufacturer]
-%ManufacturerName%=IntelGfx,NTx86,NTamd64
+%ManufacturerName%=IntelGfx,NTx86,NTamd64,NTx86.6.1,NTamd64.6.1
 
 ;
 ; Intel Gen 3 Graphics Controllers (Function 0 display adapters)
+; Windows 7 and later take the sections with 6.1, Windows Vista the others. Only the menu of the desktop differs.
 ;
-[IntelGfx.NTx86]
+[IntelGfx.NTx86.6.1]
 %GMA900_915G%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_2582
 %GMA900_E7221%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_258A
 %GMA900_915GM%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_2592
@@ -69,7 +73,7 @@ fri915-menu.msix=0
 %GMA3150_D%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A001
 %GMA3150_M%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A011
 
-[IntelGfx.NTamd64]
+[IntelGfx.NTamd64.6.1]
 %GMA900_915G%   = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2582
 %GMA900_E7221%  = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_258A
 %GMA900_915GM%  = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2592
@@ -82,10 +86,41 @@ fri915-menu.msix=0
 %GMA3150_D%     = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_A001
 %GMA3150_M%     = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_A011
 
+[IntelGfx.NTx86]
+%GMA900_915G%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2582
+%GMA900_E7221%  = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_258A
+%GMA900_915GM%  = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2592
+%GMA950_945G%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2772
+%GMA950_945GM%  = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_27A2
+%GMA950_945GME% = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_27AE
+%GMA3100_G33%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_29C2
+%GMA3100_Q35%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_29B2
+%GMA3100_Q33%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_29D2
+%GMA3150_D%     = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_A001
+%GMA3150_M%     = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_A011
+
+[IntelGfx.NTamd64]
+%GMA900_915G%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2582
+%GMA900_E7221%  = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_258A
+%GMA900_915GM%  = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2592
+%GMA950_945G%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2772
+%GMA950_945GM%  = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_27A2
+%GMA950_945GME% = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_27AE
+%GMA3100_G33%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_29C2
+%GMA3100_Q35%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_29B2
+%GMA3100_Q33%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_29D2
+%GMA3150_D%     = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_A001
+%GMA3150_M%     = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_A011
+
 [IgfxKmd_Inst]
 FeatureScore=F6
 CopyFiles = IgfxKmd.Files, IgfxUmd32.Files, IgfxPanel.Files
 AddReg = IgfxKmd_SoftwareDeviceSettings, IgfxPanel_Registry
+
+[IgfxKmd_Inst_Vista]
+FeatureScore=F6
+CopyFiles = IgfxKmd.Files, IgfxUmd32.Files, IgfxPanel.Files, IgfxVista.Files
+AddReg = IgfxKmd_SoftwareDeviceSettings, IgfxPanel_Registry, IgfxVista_Registry
 
 [IgfxKmd_SoftwareDeviceSettings]
 HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, igfxumd32
@@ -100,10 +135,18 @@ HKR,, OpenGLFlags,             %REG_DWORD%,    3
 [IgfxKmd_Inst.Services]
 AddService = igfxkmd,0x00000002,IgfxKmd_Service_Inst,IgfxKmd_EventLog_Inst
 
+[IgfxKmd_Inst_Vista.Services]
+AddService = igfxkmd,0x00000002,IgfxKmd_Service_Inst,IgfxKmd_EventLog_Inst
+
 [IgfxKmd_Inst_x64]
 FeatureScore=F6
 CopyFiles = IgfxKmd.Files, IgfxUmd64.Files, IgfxUmd32Wow.Files, IgfxPanel.Files, IgfxMenu.Files
 AddReg = IgfxKmd_SoftwareDeviceSettings_x64, IgfxPanel_Registry, IgfxMenu_Registry
+
+[IgfxKmd_Inst_x64_Vista]
+FeatureScore=F6
+CopyFiles = IgfxKmd.Files, IgfxUmd64.Files, IgfxUmd32Wow.Files, IgfxPanel.Files, IgfxVista.Files
+AddReg = IgfxKmd_SoftwareDeviceSettings_x64, IgfxPanel_Registry, IgfxVista_Registry
 
 [IgfxKmd_SoftwareDeviceSettings_x64]
 HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, igfxumd64, igfxumd32
@@ -120,6 +163,9 @@ HKR,, OpenGLFlags,             %REG_DWORD%,    3
 HKR,, OpenGLFlagsWow,          %REG_DWORD%,    3
 
 [IgfxKmd_Inst_x64.Services]
+AddService = igfxkmd,0x00000002,IgfxKmd_Service_Inst,IgfxKmd_EventLog_Inst
+
+[IgfxKmd_Inst_x64_Vista.Services]
 AddService = igfxkmd,0x00000002,IgfxKmd_Service_Inst,IgfxKmd_EventLog_Inst
 
 [IgfxKmd_Service_Inst]
@@ -163,6 +209,17 @@ HKCR,"DesktopBackground\Shell\Fri915","Icon",%REG_EXPAND_SZ%,"%%SystemRoot%%\Sys
 HKCR,"DesktopBackground\Shell\Fri915","Position",,"Bottom"
 HKCR,"DesktopBackground\Shell\Fri915\Command",,%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\fri915-panel.exe"
 
+; Windows Vista does not know DesktopBackground, but asks this library, see panel\vista\menu.cpp. Later
+; versions would ask it as well and show the entry twice.
+[IgfxVista.Files]
+fri915-vista.dll
+
+[IgfxVista_Registry]
+HKCR,"CLSID\%VistaClass%",,,"%PanelName%"
+HKCR,"CLSID\%VistaClass%\InprocServer32",,%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\fri915-vista.dll"
+HKCR,"CLSID\%VistaClass%\InprocServer32","ThreadingModel",,"Apartment"
+HKCR,"Directory\Background\shellex\ContextMenuHandlers\Fri915",,,"%VistaClass%"
+
 ; The new menu of the desktop of Windows 11 only takes entries from app packages, and those belong to a
 ; user. Active Setup runs the panel once for every user and version (as in panel\menu\AppxManifest.xml).
 [IgfxMenu.Files]
@@ -187,6 +244,7 @@ DiskName         = "Open-Source Intel WDDM 1.1 Driver Disk"
 PanelName        = "Fri915 display settings"
 PanelTip         = "Resolutions, timings, size, position and colors of the picture, TV settings, and a hardware report"
 PanelClass       = "{8E2B6C94-1D3A-4F57-A0B8-F19155D0C3E7}"
+VistaClass       = "{2D94C7B1-6E3F-4A08-B51C-83F915E0A762}"
 GMA900_915G      = "Intel(R) GMA 900 (915G/GV) - Open WDDM 1.1"
 GMA900_E7221     = "Intel(R) GMA 900 (E7221) - Open WDDM 1.1"
 GMA900_915GM     = "Intel(R) GMA 900 (915GM) - Open WDDM 1.1"
