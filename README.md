@@ -4,7 +4,7 @@
   <img src="repo_assets/gma900.png" alt="GMA 900" width="640">
 </p>
 
-Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150). Windows Vista runs it as a WDDM 1.0 driver, Aero included (tested with 64-bit Vista SP2 on a GMA 3100; 32-bit Vista is untested).
+Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 (1.0 on Vista) graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150).
 
 ## Why?
 Intel's proprietary drivers for this series of hardware are notorious for being pretty poor. The final ones removed whatever OpenGL support they had (GL 1.4), their vertex shader emulation is slow, Windows 10 and 11 have DWM consume half the CPU and crash when opening the Microsoft Store, the GMA 900 is stranded on an even worse XPDM driver, I could go on.
@@ -19,7 +19,7 @@ With the advent of new artificial intelligence technologies, could a small team 
 * The GMA 900 has a WDDM driver! No more XPDM, and Windows 8-11 work as well.
 * Full OpenGL 2.1 support, thanks to Mesa's i915g. Proprietary is stuck on 1.4.
 * A complete, custom DirectX 9 UMD, through a fork of the Gallium Nine state tracker that's been ported to Mesa 26.3.
-* A control panel, with resolution, color, TV, and overscan settings on all supported outputs, not just analog television ones. Red lines and arrows mark the edges of the picture while its size is adjusted. It fits the small screens of netbooks and is in the new right-click menu of the desktop on Windows 11 (22H2 and later).
+* A control panel, with resolution, color, TV, and overscan settings on all supported outputs, not just analog television ones. Red lines and arrows mark the edges of the picture while its size is adjusted. It fits the small screens of netbooks and appears in the modern right-click menu of the desktop on Windows 11 (22H2 and later).
 * GDI acceleration on Windows 7 and later, thanks to WDDM 1.1. Proprietary lacks this completely.
 * Hardware cursor.
 * The resolutions and refresh rates that a monitor lists in its EDID, including the 75/85 Hz modes of CRTs.
@@ -47,7 +47,7 @@ With the advent of new artificial intelligence technologies, could a small team 
 * **GDI acceleration on very large displays**: Due to the aformentioned 2048x2048 limitation, we unfortunately have to kick back down to software GDI on these setups. Most users should not encounter this.
 * **Windows 11 desktops wider than 2048 pixels**: The compositor (`dwm.exe`) sometimes wants the whole desktop, or a window wider than about 1920 pixels, in a single texture. Direct3D refuses that on this hardware and the compositor crashes. Windows restarts it within a few seconds. With two monitors side by side this can happen when one is plugged in or gets a custom resolution.
 * **Hardware acceleration for WinUI 3 programs**: On Windows 11, File Explorer, Notepad, Paint, and other WinUI 3 programs had no text or icons. WinUI 3 needs Direct3D feature level 9_3 and this hardware only reaches 9_1. From build 22000 on, the driver lets Windows draw these programs with the CPU, so they look right. Everything else stays accelerated.
-* **Transparency and effects in Windows 11**: The compositor only draws effects from Direct3D feature level 9_3 on, which this hardware does not reach. Transparent surfaces such as the taskbar are solid, and icons made with effects miss parts: the search icon lacks its ring and handle, and the task view icon its overlap.
+* **Transparency and effects in Windows 11**: We use a hack to use WARP on WinUI 3 to resolve most graphical issues, but 11 simply lacks a codepath for modern transparency on DirectX 9, and ForceEffectMode set to 1 (simpler transparency on 10) just disables it on 11.
 
 ## Building
 GitHub builds the packages for 32-bit and 64-bit Windows after every change. They are under *Artifacts* on the page of each run in [Actions](https://github.com/Smu1zel/Fri915/actions) (needs a GitHub login). The packages are only test-signed: Windows needs test signing on, and the enclosed certificate `igfxkmd.cer` in *Trusted Root Certification Authorities* and *Trusted Publishers* of the computer.
