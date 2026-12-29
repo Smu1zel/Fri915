@@ -1046,7 +1046,8 @@ static INT_PTR CALLBACK InfoProc(HWND Page, UINT Message, WPARAM w, LPARAM)
 enum WHAT { WHAT_NOTHING, WHAT_COLORS, WHAT_SIGNAL }; // Only WHAT_SIGNAL requires the confirmation prompt.
 
 // Gathers pending changes from all tabs into *c. Sets *Why to an error message if the
-// changes cannot be applied (or NULL if valid), and returns the type of change to apply.static WHAT Collect(CHANGE* c, const wchar_t** Why)
+// changes cannot be applied (or NULL if valid), and returns the type of change to apply.
+static WHAT Collect(CHANGE* c, const wchar_t** Why)
 {
     const DISPLAY& d = *Now();
     *c = NoChange(d);

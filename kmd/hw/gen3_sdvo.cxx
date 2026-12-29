@@ -111,8 +111,9 @@ static VOID I2cSet(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Gpio, _In_ BOOLEAN Cloc
     IntelWrite32(Dev, Gpio, v);
     IntelPostingRead32(Dev, Gpio);
     KeStallExecutionProcessor(8);
-    // Honor clock stretching for a bounded time.
-    for (ULONG i = 0; Clock && i < 50 && !(IntelRead32(Dev, Gpio) & GEN3_GPIO_CLOCK_VAL_IN); ++i)
+    // Honor clock stretching for a bounded time. The processor of a monitor needs more of it than its EDID.
+    const ULONG Patience = Dev->DdcSlow ? 250 : 50;
+    for (ULONG i = 0; Clock && i < Patience && !(IntelRead32(Dev, Gpio) & GEN3_GPIO_CLOCK_VAL_IN); ++i)
     {
         KeStallExecutionProcessor(10);
     }
@@ -333,24 +334,110 @@ static BOOLEAN SdvoProbe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ UCH
     return TRUE;
 }
 
-// An EDID over one of the pin pairs. The encoder uses GPIOE for the monitor behind it.
+// The encoder uses GPIOE for the monitor behind it. It forwards only the next transaction, so this
+// must come right before that, with no status read between.
+static BOOLEAN SwitchToMonitor(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Gpio)
+{
+    return Gpio != INTEL_REG_GPIOE || SdvoSend(Dev, SDVO_SET_CONTROL_BUS_SWITCH, &Dev->SdvoDdcBus, 1);
+}
+
+static BOOLEAN IsBlockGood(_In_reads_(128) const UCHAR* Block)
+{
+    UCHAR Sum = 0;
+    for (ULONG i = 0; i < 128; ++i) Sum = (UCHAR)(Sum + Block[i]);
+    return Sum == 0;
+}
+
+// An EDID over one of the pin pairs
 static BOOLEAN ReadEdidOver(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Gpio, _Out_writes_(128) UCHAR* Edid)
 {
     static const UCHAR Header[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
-    const BOOLEAN Sdvo = Gpio == INTEL_REG_GPIOE;
     const ULONG Saved = IntelRead32(Dev, Gpio) & GEN3_GPIO_PULLUP_DISABLE;
     BOOLEAN Ok = FALSE;
     for (ULONG Retry = 0; Retry < 4 && !Ok; ++Retry)
-    {
-        // The encoder forwards only the next transaction to the monitor, so the
-        // switch command must come right before it with no status read between.
-        if (Sdvo && !SdvoSend(Dev, SDVO_SET_CONTROL_BUS_SWITCH, &Dev->SdvoDdcBus, 1)) continue;
-        Ok = I2cReadBlock(Dev, Gpio, 0xA0, 0, Edid, 128) &&
+        Ok = SwitchToMonitor(Dev, Gpio) && I2cReadBlock(Dev, Gpio, 0xA0, 0, Edid, 128) &&
              RtlCompareMemory(Edid, Header, sizeof(Header)) == sizeof(Header);
-    }
     IntelWrite32(Dev, Gpio, Saved);
     IntelPostingRead32(Dev, Gpio);
     return Ok;
+}
+
+// The monitor whose EDID came from these pins. Its extension follows, if it has one.
+static VOID AdoptEdid(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Gpio, _In_reads_(128) const UCHAR* Edid, _Inout_ INTEL_MONITOR* Monitor)
+{
+    PAGED_CODE();
+
+    Monitor->HasEdid = TRUE;
+    Monitor->Bus = Gpio;
+    RtlCopyMemory(Monitor->Edid, Edid, 128);
+    if (Edid[126] == 0) return;
+    UCHAR* const Extension = Monitor->Edid + 128;
+    const ULONG Saved = IntelRead32(Dev, Gpio) & GEN3_GPIO_PULLUP_DISABLE;
+    BOOLEAN Ok = FALSE;
+    for (ULONG Retry = 0; Retry < 4 && !Ok; ++Retry)
+        Ok = SwitchToMonitor(Dev, Gpio) && I2cReadBlock(Dev, Gpio, 0xA0, 128, Extension, 128) && IsBlockGood(Extension);
+    IntelWrite32(Dev, Gpio, Saved);
+    IntelPostingRead32(Dev, Gpio);
+    if (!Ok) RtlZeroMemory(Extension, 128);
+}
+
+// The processor of a monitor (DDC/CI). It keeps the pace, and a new command needs a pause that the
+// caller makes.
+NTSTATUS Gen3DdcWrite(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Bus, _In_reads_(Size) const UCHAR* Data, _In_ ULONG Size)
+{
+    PAGED_CODE();
+
+    const ULONG Saved = IntelRead32(Dev, Bus) & GEN3_GPIO_PULLUP_DISABLE;
+    NTSTATUS Status = STATUS_GRAPHICS_I2C_DEVICE_DOES_NOT_EXIST;
+    Dev->DdcSlow = TRUE;
+    if (SwitchToMonitor(Dev, Bus))
+    {
+        I2cStart(Dev, Bus);
+        if (I2cWrite(Dev, Bus, INTEL_DDC_CI)) Status = STATUS_SUCCESS;
+        for (ULONG i = 0; i < Size && NT_SUCCESS(Status); ++i)
+            if (!I2cWrite(Dev, Bus, Data[i])) Status = STATUS_GRAPHICS_I2C_ERROR_TRANSMITTING_DATA;
+        I2cStop(Dev, Bus);
+    }
+    Dev->DdcSlow = FALSE;
+    IntelWrite32(Dev, Bus, Saved);
+    IntelPostingRead32(Dev, Bus);
+    return Status;
+}
+
+// With Counted the second byte tells how many follow it, less one. Size is the room in Data then.
+NTSTATUS Gen3DdcRead(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Bus, _In_ BOOLEAN Counted, _Out_writes_(Size) UCHAR* Data, _In_ ULONG Size)
+{
+    PAGED_CODE();
+
+    if (Counted && Size < 3) return STATUS_BUFFER_TOO_SMALL;
+    RtlZeroMemory(Data, Size);
+    const ULONG Saved = IntelRead32(Dev, Bus) & GEN3_GPIO_PULLUP_DISABLE;
+    NTSTATUS Status = STATUS_GRAPHICS_I2C_DEVICE_DOES_NOT_EXIST;
+    Dev->DdcSlow = TRUE;
+    if (SwitchToMonitor(Dev, Bus))
+    {
+        I2cStart(Dev, Bus);
+        if (I2cWrite(Dev, Bus, INTEL_DDC_CI | 1))
+        {
+            Status = STATUS_SUCCESS;
+            ULONG Count = Size;
+            for (ULONG i = 0; i < Count; ++i)
+            {
+                Data[i] = I2cRead(Dev, Bus, i != Count - 1);
+                if (!Counted || i != 1) continue;
+                Count = 3 + (Data[1] & 127u);
+                if (Count <= Size) continue;
+                Status = STATUS_BUFFER_TOO_SMALL;
+                I2cRead(Dev, Bus, FALSE); // Ends it
+                break;
+            }
+        }
+        I2cStop(Dev, Bus);
+    }
+    Dev->DdcSlow = FALSE;
+    IntelWrite32(Dev, Bus, Saved);
+    IntelPostingRead32(Dev, Bus);
+    return Status;
 }
 
 static __inline BOOLEAN EdidIsDigital(_In_reads_(128) const UCHAR* Edid)
@@ -362,10 +449,7 @@ NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* E
 {
     PAGED_CODE();
 
-    UCHAR Sum = 0;
-    const BOOLEAN Read = ReadEdidOver(Dev, INTEL_REG_GPIOC, Edid);
-    for (ULONG i = 0; Read && i < 128; ++i) Sum = (UCHAR)(Sum + Edid[i]);
-    if (Read && !Sum) return STATUS_SUCCESS;
+    if (ReadEdidOver(Dev, INTEL_REG_GPIOC, Edid) && IsBlockGood(Edid)) return STATUS_SUCCESS;
     RtlZeroMemory(Edid, 128);
     return STATUS_NO_SUCH_DEVICE;
 }
@@ -375,7 +459,7 @@ static VOID LogEdid(_In_ PCSTR Name, _In_ const INTEL_MONITOR* Monitor)
     PAGED_CODE();
 
     IGFX_LOG_INFO("%s: %s", Name, Monitor->HasEdid ? "monitor with an EDID" : Monitor->Connected ? "monitor without an EDID" : "nothing");
-    for (ULONG i = 0; Monitor->HasEdid && i < 128; i += 16)
+    for (ULONG i = 0; Monitor->HasEdid && i < (IntelHwHasExtension(Monitor->Edid) ? 256u : 128u); i += 16)
     {
         const UCHAR* e = Monitor->Edid + i;
         IGFX_LOG_INFO("  %02X: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", i,
@@ -447,8 +531,7 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
     if (OnLink)
     {
         INTEL_MONITOR* Owner = EdidIsDigital(Link) ? Dvi : Vga;
-        Owner->HasEdid = TRUE;
-        RtlCopyMemory(Owner->Edid, Link, 128);
+        AdoptEdid(Dev, INTEL_REG_GPIOE, Link, Owner);
         // The other half of the same socket, or the same pins twice
         if (OnAnalog && RtlCompareMemory(Link, Analog, 128) == 128) OnAnalog = FALSE;
     }
@@ -457,8 +540,7 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
         // A digital EDID on the analog pins is a DVI monitor, or a converter behind VGA.
         const BOOLEAN IsDvi = EdidIsDigital(Analog) && IntelHasDvi(Dev) && !Dvi->HasEdid && (Attached || !Sensed);
         INTEL_MONITOR* Owner = IsDvi ? Dvi : Vga;
-        Owner->HasEdid = TRUE;
-        RtlCopyMemory(Owner->Edid, Analog, 128);
+        AdoptEdid(Dev, INTEL_REG_GPIOA, Analog, Owner);
     }
     Dvi->Connected = Dvi->HasEdid;
     Vga->Connected = Vga->HasEdid || Sensed;
