@@ -47,11 +47,17 @@ With the advent of new artificial intelligence technologies, could a small team 
 * **GDI acceleration on very large displays**: Due to the aformentioned 2048x2048 limitation, we unfortunately have to kick back down to software GDI on these setups. Most users should not encounter this.
 * **Windows 11 desktops wider than 2048 pixels**: The compositor (`dwm.exe`) sometimes wants the whole desktop, or a window wider than about 1920 pixels, in a single texture. Direct3D refuses that on this hardware and the compositor crashes. Windows restarts it within a few seconds. With two monitors side by side this can happen when one is plugged in or gets a custom resolution.
 * **Hardware acceleration for WinUI 3 programs**: On Windows 11, File Explorer, Notepad, Paint, and other WinUI 3 programs had no text or icons. WinUI 3 needs Direct3D feature level 9_3 and this hardware only reaches 9_1. From build 22000 on, the driver lets Windows draw these programs with the CPU, so they look right. Everything else stays accelerated.
+* **Transparency and effects in Windows 11**: The compositor only draws effects from Direct3D feature level 9_3 on, which this hardware does not reach. Transparent surfaces such as the taskbar are solid, and icons made with effects miss parts: the search icon lacks its ring and handle, and the task view icon its overlap.
+
+## Building
+GitHub builds the packages for 32-bit and 64-bit Windows after every change. They are under *Artifacts* on the page of each run in [Actions](https://github.com/Smu1zel/Fri915/actions) (needs a GitHub login). The packages are only test-signed: Windows needs test signing on, and the enclosed certificate `igfxkmd.cer` in *Trusted Root Certification Authorities* and *Trusted Publishers* of the computer.
+
+To build it yourself, install Visual Studio 2019, the SDK and WDK for Windows 10 2004 (19041), Python, and MSYS2. Clone [mesa-fri915](https://github.com/Smu1zel/mesa-fri915) next to this repository and run `build.cmd Release x64` or `build.cmd Release Win32`.
 
 ## Credits
 * [Smu1zel](https://github.com/Smu1zel), for initial KMD bringup, project direction, and code review. Google's Gemini was used for general assistance when needed.
 
-* [TheBobPony](https://github.com/Smu1zel) & [EAZY BLACK](https://github.com/EAZYBLACK), for contributions assisted with Anthropic's Claude.
+* [Bob Pony](https://github.com/TheBobPony) & [EAZY BLACK](https://github.com/EAZYBLACK), for contributions assisted with Anthropic's Claude.
 
 ## Works Cited & Licenses
 * Linux 2.6.39's i915: MIT.

@@ -1,0 +1,107 @@
+# Builds the driver packages for 32-bit and 64-bit Windows after every change. They are under
+# "Artifacts" on the page of the run, each with the certificate that has to be trusted (igfxkmd.cer).
+# mesa-fri915 calls this workflow for its own changes.
+name: Build
+
+on:
+  push:
+    paths: ['common/**', 'kmd/**', 'mesa_winsys/**', 'panel/**', 'build.cmd', '.github/workflows/**']
+  pull_request:
+    paths: ['common/**', 'kmd/**', 'mesa_winsys/**', 'panel/**', 'build.cmd', '.github/workflows/**']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      mesa-repository:
+        type: string
+        required: true
+      mesa-ref:
+        type: string
+        required: true
+    secrets:
+      TEST_CERTIFICATE:
+        required: false
+      TEST_CERTIFICATE_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.platform }}
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [x64, Win32]
+    steps:
+      - name: Keep the line ends of the sources
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+        with:
+          # The commit that started the run, but the current one if mesa-fri915 calls
+          repository: ${{ inputs.mesa-ref && 'Smu1zel/Fri915' || github.repository }}
+          ref: ${{ inputs.mesa-ref && 'master' || github.sha }}
+          path: Fri915
+          persist-credentials: false
+
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.mesa-repository || 'Smu1zel/mesa-fri915' }}
+          ref: ${{ inputs.mesa-ref || '26.3' }}
+          path: mesa-fri915
+          persist-credentials: false
+
+      # The runner only has Visual Studio 2022 and a WDK that builds neither for Windows 7 nor for x86.
+      - name: Install Visual Studio 2019 Build Tools and WDK 2004
+        shell: powershell
+        run: ./Fri915/.github/workflows/setup.ps1
+
+      - name: Install the MSYS2 packages
+        shell: cmd
+        run: >-
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --needed --noconfirm --disable-download-timeout
+          bison flex m4 curl mingw-w64-x86_64-{gcc,zlib,libtre,libsystre,gettext-runtime,libiconv,ninja}"
+
+      - uses: actions/cache@v5
+        with:
+          path: Fri915/mesa_winsys/toolchain/packages
+          key: toolchain-${{ hashFiles('Fri915/mesa_winsys/setup.ps1') }}
+
+      # Without the secret, testcert.ps1 makes a certificate that is new in every run.
+      - name: Import the test certificate
+        shell: powershell
+        env:
+          PFX: ${{ secrets.TEST_CERTIFICATE }}
+          PASSWORD: ${{ secrets.TEST_CERTIFICATE_PASSWORD }}
+        run: |
+          if (!$env:PFX) { Write-Host 'No certificate in the secrets'; exit 0 }
+          $file = "$env:RUNNER_TEMP\test.pfx"
+          [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:PFX))
+          $password = ConvertTo-SecureString $env:PASSWORD -AsPlainText -Force
+          Import-PfxCertificate $file -CertStoreLocation Cert:\CurrentUser\My -Password $password | Out-Null
+          Remove-Item $file
+
+      - name: Build
+        shell: cmd
+        run: Fri915\build.cmd Release ${{ matrix.platform }}
+
+      - name: Collect the package
+        id: package
+        shell: powershell
+        run: |
+          $out = 'Fri915\kmd\build\${{ matrix.platform }}\Release'
+          Copy-Item "$out\igfxkmd.cer" "$out\igfxkmd"
+          $version = [regex]::Match((Get-Content -Raw "$out\igfxkmd\igfxkmd.inf"), 'DriverVer\s*=\s*[^,]+,\s*([\d.]+)').Groups[1].Value
+          if (!$version) { throw 'No version in igfxkmd.inf' }
+          $arch = if ('${{ matrix.platform }}' -eq 'x64') { 'x64' } else { 'x86' }
+          "name=Fri915-$version-$arch" | Out-File -Append -Encoding ascii $env:GITHUB_OUTPUT
+          Get-ChildItem -Recurse -File "$out\igfxkmd" | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: Fri915/kmd/build/${{ matrix.platform }}/Release/igfxkmd
+          if-no-files-found: error

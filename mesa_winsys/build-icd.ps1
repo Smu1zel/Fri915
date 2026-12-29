@@ -80,6 +80,8 @@ try {
     $env:Path = "$Mingw\bin;$(Split-Path $python);$Msys\usr\bin;$env:SystemRoot\System32"
     $env:PKG_CONFIG_LIBDIR = "$Mingw\lib\pkgconfig"
     $env:PYTHONPATH = Join-Path $here 'toolchain\python'
+    if (!$ninja) { throw 'Ninja is missing. Run in the MSYS2 shell: pacman -S --needed mingw-w64-x86_64-ninja' }
+    $env:NINJA = $ninja # For Meson, which only looks in the PATH
     # Meson takes the processor from here, so pin it to the target architecture.
     $env:PROCESSOR_ARCHITECTURE = if ($is64) { 'AMD64' } else { 'x86' }
     $env:PROCESSOR_ARCHITEW6432 = $null
@@ -128,7 +130,6 @@ try {
     }
     $wgl = 'src/gallium/targets/wgl/libgallium_wgl.dll'
     $umd = "src/gallium/targets/d3d9umd/$umdDll"
-    if (!$ninja) { throw 'Ninja is missing. Run in the MSYS2 shell: pacman -S --needed mingw-w64-x86_64-ninja' }
     & $ninja -C $Build -j $Jobs $wgl $umd 'src/gallium/targets/libgl-gdi/opengl32.dll'
     if ($LASTEXITCODE) { throw 'Mesa build failed' }
     & "$Mingw\bin\strip.exe" -o "$out\$icdDll" "$Build\$wgl"
@@ -137,11 +138,11 @@ try {
     if ($LASTEXITCODE) { throw 'strip failed' }
 } finally {
     $env:Path = $path
-    $env:PKG_CONFIG_LIBDIR = $env:PYTHONPATH = $null
+    $env:PKG_CONFIG_LIBDIR = $env:PYTHONPATH = $env:NINJA = $null
     $env:PROCESSOR_ARCHITECTURE, $env:PROCESSOR_ARCHITEW6432 = $savedArch
 }
 
-$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -version '[16,17)' -property installationPath
+$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -products * -latest -version '[16,17)' -property installationPath
 if (!$vs) { throw 'Visual Studio 2019 is missing' }
 $wddm = "$Mesa\src\gallium\winsys\i915\wddm"
 $vcvars = if ($is64) { 'vcvars64.bat' } else { 'vcvars32.bat' }

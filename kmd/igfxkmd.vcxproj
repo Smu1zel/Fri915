@@ -83,6 +83,8 @@
   <ItemDefinitionGroup>
     <Link>
       <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\displib.lib;$(DDK_LIB_PATH)\ntoskrnl.lib</AdditionalDependencies>
+      <!-- Only the name of the .pdb file in the driver, not the folder it was built in -->
+      <AdditionalOptions>%(AdditionalOptions) /PDBALTPATH:%_PDB%</AdditionalOptions>
     </Link>
     <ResourceCompile>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH)</AdditionalIncludeDirectories>
@@ -172,6 +174,12 @@
     <FilesToPackage Include="$(ProjectDir)..\mesa_winsys\out\fri915-kmt64.dll" Condition="'$(Platform)'=='x64'" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- The certificate of the test signature -->
+  <Target Name="FindTestCertificate" BeforeTargets="TestSign" Condition="'$(TestCertificate)' == ''">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)testcert.ps1&quot; &lt;nul" ConsoleToMSBuild="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="TestCertificate" />
+    </Exec>
+  </Target>
   <Target Name="StageLicenses" AfterTargets="Build">
     <ItemGroup>
       <_RootLicenses Include="$(ProjectDir)..\LICENSE" Condition="Exists('$(ProjectDir)..\LICENSE')" />

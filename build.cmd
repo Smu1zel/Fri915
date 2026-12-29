@@ -24,7 +24,7 @@ goto parse
 rem Quotes and the brackets of "Program Files (x86)" do not go together in a for command
 pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer" 2>nul || (echo Visual Studio 2019 is missing.& goto fail)
 set "vs="
-for /f "usebackq delims=" %%P in (`.\vswhere.exe -version "[16,17)" -property installationPath`) do set "vs=%%P"
+for /f "usebackq delims=" %%P in (`.\vswhere.exe -products * -latest -version "[16,17)" -property installationPath`) do set "vs=%%P"
 popd
 if not defined vs echo Visual Studio 2019 is missing.& goto fail
 "%vs%\MSBuild\Current\Bin\MSBuild.exe" "%root%kmd\igfxkmd.sln" /nologo /v:minimal /p:Configuration=%config% /p:Platform=%platform% "/p:MesaSource=%mesa%"
