@@ -41,6 +41,13 @@ CatalogFile=igfxkmd.cat
 %Second_G35%    = NoDriver_Inst, PCI\VEN_8086&DEV_2983
 %Second_GM965%  = NoDriver_Inst, PCI\VEN_8086&DEV_2A03
 %Second_GME965% = NoDriver_Inst, PCI\VEN_8086&DEV_2A13
+%Second_4S_E%   = NoDriver_Inst, PCI\VEN_8086&DEV_2E03
+%Second_4S_Q45% = NoDriver_Inst, PCI\VEN_8086&DEV_2E13
+%Second_4S_G45% = NoDriver_Inst, PCI\VEN_8086&DEV_2E23
+%Second_4S_G41% = NoDriver_Inst, PCI\VEN_8086&DEV_2E33
+%Second_4S_B43% = NoDriver_Inst, PCI\VEN_8086&DEV_2E43
+%Second_4S_B43_2% = NoDriver_Inst, PCI\VEN_8086&DEV_2E93
+%Second_4S_GM45% = NoDriver_Inst, PCI\VEN_8086&DEV_2A43
 
 [IntelGfx.NTamd64]
 %Second_915G%  = NoDriver_Inst, PCI\VEN_8086&DEV_2782
@@ -58,6 +65,13 @@ CatalogFile=igfxkmd.cat
 %Second_G35%    = NoDriver_Inst, PCI\VEN_8086&DEV_2983
 %Second_GM965%  = NoDriver_Inst, PCI\VEN_8086&DEV_2A03
 %Second_GME965% = NoDriver_Inst, PCI\VEN_8086&DEV_2A13
+%Second_4S_E%   = NoDriver_Inst, PCI\VEN_8086&DEV_2E03
+%Second_4S_Q45% = NoDriver_Inst, PCI\VEN_8086&DEV_2E13
+%Second_4S_G45% = NoDriver_Inst, PCI\VEN_8086&DEV_2E23
+%Second_4S_G41% = NoDriver_Inst, PCI\VEN_8086&DEV_2E33
+%Second_4S_B43% = NoDriver_Inst, PCI\VEN_8086&DEV_2E43
+%Second_4S_B43_2% = NoDriver_Inst, PCI\VEN_8086&DEV_2E93
+%Second_4S_GM45% = NoDriver_Inst, PCI\VEN_8086&DEV_2A43
 
 [NoDriver_Inst]
 FeatureScore=F6
@@ -83,3 +97,10 @@ Second_G965      = "Intel(R) GMA X3000 (G965) - second function, not used"
 Second_G35       = "Intel(R) GMA X3500 (G35) - second function, not used"
 Second_GM965     = "Intel(R) GMA X3100 (GM965) - second function, not used"
 Second_GME965    = "Intel(R) GMA X3100 (GME965) - second function, not used"
+Second_4S_E      = "Intel(R) GMA X4500 (4 series) - second function, not used"
+Second_4S_Q45    = "Intel(R) GMA X4500 (Q43/Q45) - second function, not used"
+Second_4S_G45    = "Intel(R) GMA X4500 (G43/G45) - second function, not used"
+Second_4S_G41    = "Intel(R) GMA X4500 (G41) - second function, not used"
+Second_4S_B43    = "Intel(R) GMA X4500 (B43) - second function, not used"
+Second_4S_B43_2  = "Intel(R) GMA X4500 (B43) - second function, not used"
+Second_4S_GM45   = "Intel(R) GMA 4500MHD (GM45) - second function, not used"

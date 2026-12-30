@@ -8,8 +8,9 @@ Module Name:
 
 Abstract:
 
-    What the first Gen 4 chips (946GZ, G965, Q965, G35, GM965 and GME965) have in other places
-    than Gen 3, or not at all there. Everything else is the same and comes from gen3_regs.hxx.
+    What the Gen 4 chips have in other places than Gen 3, or not at all there. Everything else is
+    the same and comes from gen3_regs.hxx. The 965 family is 946GZ, G965, Q965, G35, GM965 and
+    GME965. The 4 series is everything after it, see IntelIs4Series.
 
 Environment:
 
@@ -66,6 +67,40 @@ static __inline ULONG Gen4GttBytes(_In_ ULONG PgtblCtl)
     }
 }
 
+// 4 series: a BAR of 4 MB with the page table in its second half, and settings that need a hint
+#define GEN4_GTT_BAR_OFFSET_4S          (2048u * 1024u)
+#define GEN4_PGTBL_SIZE_MASK            (7u << 1)
+#define GEN4_REG_PGTBL_CTL2             0x020C4
+#define GEN4_PGTBL_PER_PROCESS          (1u << 0)
+
+// PGTBL_CTL with the size that the graphics control register names. The rest of the memory for the
+// table belongs to the I/O virtualization.
+static __inline ULONG Gen4TableControl(_In_ ULONG PgtblCtl, _In_ USHORT Ggc)
+{
+    ULONG Size;
+    switch (Ggc >> 8 & 0xF)
+    {
+        case 0x1: case 0x9: Size = 3; break; // 1 MB
+        case 0x3: case 0xC: Size = 4; break; // 2 MB
+        case 0xA:           Size = 5; break; // 1.5 MB
+        default:            return PgtblCtl;
+    }
+    return (PgtblCtl & ~GEN4_PGTBL_SIZE_MASK) | Size << 1;
+}
+
+static __inline ULONG Gen4TableBytes(_In_ ULONG PgtblCtl)
+{
+    switch (PgtblCtl >> 1 & 7)
+    {
+        case 1:  return 256u * 1024u;
+        case 2:  return 128u * 1024u;
+        case 3:  return 1024u * 1024u;
+        case 4:  return 2048u * 1024u;
+        case 5:  return 1536u * 1024u;
+        default: return 512u * 1024u;
+    }
+}
+
 // Errors and progress of the ring. 0x2088, where Gen 3 has IPEIR, holds a power context here.
 #define GEN4_REG_IPEIR                  0x02064
 #define GEN4_REG_IPEHR                  0x02068
@@ -84,6 +119,19 @@ static __inline ULONG Gen4GttBytes(_In_ ULONG PgtblCtl)
 #define GEN4_RENCLK_DISABLE_ISC         (1u << 23)
 #define GEN4_RENCLK_DISABLE_FBC         (1u << 16)
 #define GEN4_RENCLK_DISABLE_RCZ         (1u << 30)
+// 4 series, the second register for rendering and the one for the display
+#define GEN4_RENCLK2_DISABLE_VF         (1u << 9)
+#define GEN4_RENCLK2_DISABLE_GS         (1u << 7)
+#define GEN4_RENCLK2_DISABLE_CL         (1u << 6)
+#define GEN4_DSPCLK_DISABLE_VRH         (1u << 28)
+#define GEN4_DSPCLK_DISABLE_DSS         (1u << 18) // GM45
+#define GEN4_DSPCLK_DISABLE_OVR         (1u << 3)
+#define GEN4_DSPCLK_DISABLE_OVC         (1u << 2)
+#define GEN4_REG_VDECCLK_GATE_D         0x0620C    // Only for the reset
+#define GEN4_VDECCLK_DISABLE_VCP        (1u << 4)
+#define GEN4_REG_PEG_BAND_GAP           0x14D68    // Desktop. In the low half byte.
+#define GEN4_PEG_BAND_GAP_MASK          0xFu
+#define GEN4_PEG_BAND_GAP_VALUE         0xDu
 
 // The pixel multiplier of the SDVO link has a register of its own.
 #define GEN4_REG_DPLL_A_MD              0x0601C
@@ -107,10 +155,25 @@ static __inline ULONG Gen4GttBytes(_In_ ULONG PgtblCtl)
 // Entries left in the display FIFOs when they ask for more. The usual ones do for every mode.
 #define GEN4_DSPFW1                     (1u << 23 | 8u << 16 | 8u << 8 | 8u)
 #define GEN4_DSPFW2                     (8u << 8 | 8u)
+// The 4 series counts them for each mode, see Gen4PlaneLevel.
+#define GEN4_DSPFW1_POINTER_B_SHIFT     16
+#define GEN4_DSPFW1_PLANE_B_SHIFT       8
+#define GEN4_DSPFW2_POINTER_A_SHIFT     8
+#define GEN4_DSPFW2_POINTER_A_MASK      (0x3Fu << 8)
 
 // SDVO ports
 #define GEN4_SDVO_VSYNC_ACTIVE_HIGH     (1u << 4)
 #define GEN4_SDVO_HSYNC_ACTIVE_HIGH     (1u << 3)
+
+// 4 series: the same ports without an encoder, and those for DisplayPort, which are not used
+#define GEN4_PORT_DETECTED              (1u << 2)   // The board has something at this port
+#define GEN4_PORT_TMDS                  (2u << 10)  // Send what a DVI or HDMI monitor takes
+#define GEN4_REG_DP_B                   0x64100
+#define GEN4_REG_DP_C                   0x64200
+#define GEN4_REG_DP_D                   0x64300
+#define GEN4_DP_ENABLE                  (1u << 31)
+#define GEN4_DP_PATTERN_MASK            (3u << 28)
+#define GEN4_DP_PATTERN_IDLE            (2u << 28)
 
 // Laptop panel, from either pipe
 #define GEN4_LVDS_DITHER                (1u << 25)

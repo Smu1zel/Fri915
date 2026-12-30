@@ -1,7 +1,8 @@
-// MS-PL. Panel scaling, multipliers and backlight levels of Gen 4. No hardware access and no
-// floating point, so tests/gen4-test.cpp can check them on the build PC. The PLL is the one of
-// the 945, see ../gen3/gen3_timing.hxx.
-// The formulas are those of intel_lvds.c and intel_panel.c of Linux 2.6.39, which have this license:
+// MS-PL. Panel scaling, multipliers and backlight levels of Gen 4, and clocks and FIFO levels of
+// its 4 series. No hardware access and no floating point, so tests/gen4-test.cpp can check them on
+// the build PC. The 965 family has the PLL of the 945, see ../gen3/gen3_timing.hxx.
+// The formulas are those of intel_lvds.c, intel_panel.c and intel_display.c of Linux 2.6.39, which
+// have this license:
 //
 // Copyright (c) 2006-2010 Intel Corporation
 // Copyright (c) 2006 Dave Airlie <airlied@linux.ie>
@@ -31,6 +32,7 @@
 //    Jesse Barnes <jesse.barnes@intel.com>
 //    Chris Wilson <chris@chris-wilson.co.uk>
 #pragma once
+#include "../gen3/gen3_timing.hxx"
 
 // DPLL_MD: the encoder on the SDVO link gets each pixel this many times.
 inline ULONG Gen4PixelMultiplier(ULONG Multiplier)
@@ -80,4 +82,75 @@ inline GEN4_LIGHT Gen4SplitLight(ULONG Ctl, BOOLEAN Combined, ULONG Level)
     l.Duty = Level / l.Factor;
     if (l.Duty > Ctl >> 16) l.Duty = Ctl >> 16; // The factor is rounded
     return l;
+}
+
+// The PLL of the 4 series. The formula is that of Gen 3, but its parts have other limits, and they
+// depend on what the clock is for.
+enum GEN4_CLOCK { GEN4_CLOCK_MONITOR, GEN4_CLOCK_ENCODER, GEN4_CLOCK_PANEL, GEN4_CLOCK_PANEL_DUAL };
+
+struct GEN4_PLL_LIMITS
+{
+    ULONG DotMin, DotMax, NMax, M1Min, PMin, PMax, P1Min, P1Max, P2;
+};
+
+inline GEN4_PLL_LIMITS Gen4PllLimits(GEN4_CLOCK Kind, ULONG TargetKHz)
+{
+    switch (Kind)
+    {
+        case GEN4_CLOCK_ENCODER:    return { 25000, 270000, 4, 17, 10, 30, 1, 3, 10 };
+        case GEN4_CLOCK_PANEL:      return { 20000, 115000, 3, 17, 28, 112, 2, 8, 14 };
+        case GEN4_CLOCK_PANEL_DUAL: return { 80000, 224000, 3, 17, 14, 42, 2, 6, 7 };
+        default:                    return { 22000, 400000, 4, 16, 5, 80, 1, 8, TargetKHz < 165000 ? 10u : 5u };
+    }
+}
+
+// A small N makes the clock exact, and the chip prefers large values of the others.
+inline BOOLEAN Gen4FindPll(GEN4_CLOCK Kind, ULONG TargetKHz, GEN3_PLL* Best)
+{
+    const GEN4_PLL_LIMITS l = Gen4PllLimits(Kind, TargetKHz);
+    *Best = {};
+    ULONG BestError = (TargetKHz >> 8) + (TargetKHz >> 9), NMax = l.NMax;
+    BOOLEAN Found = FALSE;
+    for (ULONG N = 1; N <= NMax; ++N)
+        for (ULONG M1 = 23; M1 >= l.M1Min; --M1)
+            for (ULONG M2 = 11; M2 >= 5; --M2)
+            {
+                const ULONG M = 5 * (M1 + 2) + (M2 + 2), Vco = Gen3PllVco(FALSE, GEN3_REFCLK_KHZ, N, M1, M2);
+                if (M < 104 || M > 138 || Vco < 1750000 || Vco > 3500000) continue;
+                for (ULONG P1 = l.P1Max; P1 >= l.P1Min; --P1)
+                {
+                    const ULONG P = P1 * l.P2, Dot = Vco / P;
+                    if (P < l.PMin || P > l.PMax || Dot < l.DotMin || Dot > l.DotMax) continue;
+                    const ULONG Error = Dot > TargetKHz ? Dot - TargetKHz : TargetKHz - Dot;
+                    if (Error >= BestError) continue;
+                    BestError = Error;
+                    *Best = { N, M1, M2, P1, l.P2, Vco, Dot };
+                    NMax = N;
+                    Found = TRUE;
+                }
+            }
+    return Found;
+}
+
+// FIFO levels of the 4 series, in lines of 64 bytes: what a pipe shows while memory takes its time to
+// answer. A pipe that is off gets GEN4_LEVEL_SPARE.
+#define GEN4_LEVEL_SPARE 2u
+#define GEN4_LEVEL_LATENCY_NS 5000u
+
+inline ULONG Gen4PlaneLevel(ULONG ClockKHz, ULONG Width, ULONG Bytes)
+{
+    ULONG Need = ClockKHz * Bytes / 1000 * GEN4_LEVEL_LATENCY_NS / 1000;
+    if (Width * 8 < 127 * 64) Need += 127 * 64 - Width * 8; // Short lines ask the page table more often
+    const ULONG Level = (Need + 63) / 64 + GEN4_LEVEL_SPARE;
+    return Level > 0x3F ? 0x3F : Level;
+}
+
+inline ULONG Gen4PointerLevel(ULONG ClockKHz, ULONG Width, ULONG HTotal)
+{
+    ULONG LineTime = HTotal * 1000 / ClockKHz; // Microseconds
+    if (!LineTime) LineTime = 1;
+    ULONG Need = (GEN4_LEVEL_LATENCY_NS / LineTime + 1000) / 1000 * 64 * 4;
+    if (Width * 8 < 64 * 64) Need += 64 * 64 - Width * 8;
+    const ULONG Level = (Need + 63) / 64 + GEN4_LEVEL_SPARE;
+    return Level > 32 ? 32 : Level;
 }

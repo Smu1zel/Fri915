@@ -60,7 +60,9 @@ ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length)
 {
     if (!Sim.Gen4 || Slot != 2 || Offset != 0xC0 || Length != 1) return Length;
     const UCHAR v = *(const UCHAR*)Value;
+    if (Sim.Is4 && !v) Sim.Resets.push_back(0xFF); // Back to normal
     if (!(v & 1)) return Length;
+    if (Sim.Is4 && v >> 2 == 3 && !(Reg(0x620C) >> 4 & 1)) Fault("media reset without the clock of the video unit");
     if (Reg(INTEL_REG_PRB0_CTL) & 1) Fault("reset while the ring runs");
     Sim.Resets.push_back((UCHAR)(v >> 2 & 3));
     memset(Sim.Regs + 0x2000 / 4, 0, 0x1000);
@@ -177,7 +179,7 @@ struct BUS
     const UCHAR* Rom;
     LONGLONG Held; // The device pulls the clock low until then
 };
-static BUS Buses[3]; // GPIOA for VGA, GPIOC for the panel, GPIOE for the encoders
+static BUS Buses[4]; // GPIOA for VGA, GPIOC for the panel, GPIOE for the encoders or a DVI monitor, GPIOD for another one
 static UCHAR RomOffset;
 
 static UCHAR DeviceRead(BUS& b)
@@ -218,6 +220,13 @@ static bool Select(BUS& b, int Index, UCHAR Address)
     if (Index == 0 && (Address & 0xFE) == 0x6E && Sim.VgaDdc.There) b.Ddc = &Sim.VgaDdc;
     if (Index == 0 && (Address & 0xFE) == 0xA0) b.Rom = Sim.Vga;
     if (Index == 1 && (Address & 0xFE) == 0xA0) b.Rom = Sim.PanelEdid;
+    if (Index >= 2 && Sim.Is4)
+    {
+        SIM_DVI& d = Sim.Dvi[Index - 2];
+        if (d.There && (Address & 0xFE) == 0xA0) b.Rom = d.Edid;
+        if (d.There && (Address & 0xFE) == 0x6E && d.Ddc.There) b.Ddc = &d.Ddc;
+        if (Index == 2 && (Address & 0xFC) == 0x70 && !(SimRead(Sim.Regs + 0x61140 / 4) & 4)) Fault("look for an encoder at a port that the board does not have");
+    }
     if (Index == 2)
         for (int i = 0; i < 2; ++i)
         {
@@ -289,7 +298,7 @@ static void Lines(int Index, bool Clock, bool Data)
 
 // ---- Registers ----
 
-static int Gpio(ULONG r) { return r == INTEL_REG_GPIOA ? 0 : r == INTEL_REG_GPIOC ? 1 : r == INTEL_REG_GPIOE ? 2 : -1; }
+static int Gpio(ULONG r) { return r == INTEL_REG_GPIOA ? 0 : r == INTEL_REG_GPIOC ? 1 : r == INTEL_REG_GPIOE ? 2 : r == 0x501C ? 3 : -1; }
 static bool InChip(volatile ULONG* a) { return a >= Sim.Regs && a < Sim.Regs + RTL_NUMBER_OF(Sim.Regs); }
 static bool PipeOn(int b) { return Reg(b ? INTEL_REG_PIPEBCONF : INTEL_REG_PIPEACONF) >> 31 != 0; }
 // Gen 4: also until its last frame is over
@@ -332,7 +341,14 @@ ULONG SimRead(volatile ULONG* Address)
     switch (r)
     {
         case INTEL_REG_HOTPLUG_EN: return v & ~GEN3_HOTPLUG_VGA_SENSE;
-        case INTEL_REG_HOTPLUG_STAT: return Sim.Vga || Sim.VgaLoad ? GEN3_HOTPLUG_VGA_SEEN : 0;
+        case INTEL_REG_HOTPLUG_STAT:
+            v = Sim.Vga || Sim.VgaLoad ? GEN3_HOTPLUG_VGA_SEEN : 0;
+            if (!Sim.Is4) return v;
+            if (Sim.Device != 0x2A42 && Sim.Senses < 2) v = 0; // Needs two of them
+            for (int i = 0; i < 2; ++i) if (Sim.Dvi[i].There && Sim.Dvi[i].Edid) v |= 1u << (29 - i);
+            return v;
+        case 0x61140: if (Sim.Is4) return (v & ~4u) | (Sim.Sdvo[0].There || Sim.Sdvo[1].There || Sim.Dvi[0].There ? 4 : 0); break;
+        case 0x61160: if (Sim.Is4) return (v & ~4u) | (Sim.Dvi[1].There ? 4 : 0); break;
         case INTEL_REG_BRIGHT_COUNT: case INTEL_REG_BRIGHT_COUNT + 4: case INTEL_REG_BRIGHT_COUNT + 8: case INTEL_REG_BRIGHT_COUNT + 12:
         {
             if (!(Reg(INTEL_REG_BRIGHT_CTL) >> 31)) Fault("read counts that nobody makes");
@@ -350,12 +366,34 @@ ULONG SimRead(volatile ULONG* Address)
 // What is different on Gen 4. Returns false if the write does nothing.
 static bool Write4(ULONG r, ULONG Value, ULONG Before)
 {
-    const bool Mobile = Sim.Device == PCI_DEVICE_ID_INTEL_GM965 || Sim.Device == PCI_DEVICE_ID_INTEL_GME965;
+    const bool Mobile = (Sim.Device & 0xFF00) == 0x2A00;
+    if (r < 0x80000 && !Sim.Is4 && (r == 0x20C4 || r == 0x620C || (r >= 0x64100 && r < 0x64400) || r == 0x14D68))
+        Fault("write to a register that only the 4 series has");
     const bool Lit = Mobile && (Reg(INTEL_REG_PP_CONTROL) & 1), Locked = Lit && Reg(INTEL_REG_PP_CONTROL) >> 16 != 0xABCD;
     switch (r)
     {
+        case INTEL_REG_PRB0_HEAD: if (Sim.Is4 && Sim.HeadStuck) return false; break;
+        case INTEL_REG_PRB0_START: Sim.HeadStuck = false; break;
+        case INTEL_REG_PRB0_CTL:
+            if (!(Value & 1)) Sim.HeadStuck = true;
+            else if (Reg(INTEL_REG_PRB0_HEAD) & 0x1FFFFC) Fault("ring starts in the middle");
+            break;
+        case INTEL_REG_HOTPLUG_EN: if (Value >> 3 & 1) ++Sim.Senses; break;
+        case INTEL_REG_HOTPLUG_STAT: Sim.Senses = 0; break;
+        case 0x64100: case 0x64200: case 0x64300:
+            if ((Before >> 31) && !(Value >> 31) && (Before >> 28 & 3) != 2) Fault("DisplayPort off while its link is busy");
+            break;
+        case 0x61140: case 0x61160:
+        {
+            if (!Sim.Is4) break;
+            const bool Own = Sim.Dvi[r == 0x61160].There;
+            if (!(Value >> 31)) break;
+            if (!PipeOn(Value >> 30 & 1)) Fault("DVI port on without a pipe");
+            if ((Value >> 10 & 3) != (Own ? 2u : 0u)) Fault("wrong signal at the DVI port");
+            break;
+        }
         case INTEL_REG_PRB0_TAIL:
-            Sim.Regs[INTEL_REG_PRB0_HEAD / 4] = Value; // It is that fast
+            if (Reg(INTEL_REG_PRB0_CTL) & 1) Sim.Regs[INTEL_REG_PRB0_HEAD / 4] = Value; // It is that fast
             break;
         case INTEL_REG_HWS_PGA: if (Value & 0xF0F) Fault("status page address"); break;
         case INTEL_REG_DPLL_A: case INTEL_REG_DPLL_B:
@@ -372,6 +410,8 @@ static bool Write4(ULONG r, ULONG Value, ULONG Before)
             if ((Before >> 31) && !(Value >> 31))
             {
                 Sim.PipeStop[b] = Sim.Time + 17000;
+                for (ULONG Dp = 0x64100; Dp <= 0x64300; Dp += 0x100)
+                    if ((Reg(Dp) >> 31) && (int)(Reg(Dp) >> 30 & 1) == b) Fault("pipe off before its DisplayPort");
                 for (ULONG Plane = 0; Plane <= 0x1000; Plane += 0x1000)
                     if ((Reg(INTEL_REG_DSPACNTR + Plane) >> 31) && (int)(Reg(INTEL_REG_DSPACNTR + Plane) >> 24 & 3) == b) Fault("pipe off before its plane");
             }
@@ -387,7 +427,7 @@ static bool Write4(ULONG r, ULONG Value, ULONG Before)
             if ((Value >> 31) && !(Before >> 31) && PipeRuns(Value >> 30 & 1)) Fault("panel port on while its pipe runs");
             break;
         case INTEL_REG_FW_BLC_SELF:
-            if (!Mobile) Fault("write to a register that this chip does not have");
+            if (!Mobile && !Sim.Is4) Fault("write to a register that this chip does not have");
             if (Value >> 15 & 1) Fault("memory may sleep");
             break;
         case INTEL_REG_PP_CONTROL: case INTEL_REG_BLC_PWM_CTL: case 0x61250:
@@ -493,7 +533,15 @@ void SimReset(USHORT Device)
     Sim.HasTv = Device == PCI_DEVICE_ID_INTEL_915GM || Device == PCI_DEVICE_ID_INTEL_945GM || Device == PCI_DEVICE_ID_INTEL_945GME;
     Sim.Gen4 = IntelHwLookupChip(Device) && IntelHwLookupChip(Device)->Generation == INTEL_GEN_4;
     Sim.Factor = 0xFF;
+    Sim.Is4 = Device == 0x2A42 || (Device & 0xFF00) == 0x2E00;
     if (Sim.Gen4) Sim.Regs[INTEL_REG_PGTBL_CTL / 4] = 0x7F800001;
+    if (Sim.Is4)
+    {
+        Sim.Regs[INTEL_REG_PRB0_HEAD / 4] = 0x1230;
+        Sim.Regs[0x20C4 / 4] = 1;
+        Sim.Regs[0x14D68 / 4] = 0xABCDEF02;
+        Sim.HeadStuck = true;
+    }
     for (BUS& b : Buses)
     {
         b = BUS();
@@ -512,6 +560,7 @@ static NTSTATUS ReadConfig(HANDLE, ULONG, PVOID Buffer, ULONG Offset, ULONG Leng
     if (Sim.Gen4)
     {
         Config[0x52] = 0x30; // 8 MB
+        if (Sim.Is4) Config[0x53] = 1; // 1 MB for the page table
         *(ULONG*)(Config + 0x5C) = 0x7F800001;
     }
     memcpy(Buffer, Config + Offset, Length);
@@ -536,7 +585,8 @@ NTSTATUS SimStart(INTEL_HW_DEVICE* Dev)
     CM_PARTIAL_RESOURCE_LIST& p = Resources->List[0].PartialResourceList;
     static const struct { ULONG Start, Length; } Bars3[] = { { 0xF0000000, 0x80000 }, { 0xD0000000, 0x8000000 }, { 0xF0100000, 0x20000 } };
     static const struct { ULONG Start, Length; } Bars4[] = { { 0xF0000000, 0x100000 }, { 0xD0000000, 0x10000000 }, { 0, 0 } };
-    const auto& Bars = Sim.Gen4 ? *(decltype(Bars3)*)&Bars4 : Bars3;
+    static const struct { ULONG Start, Length; } Bars4S[] = { { 0xF0000000, 0x400000 }, { 0xD0000000, 0x10000000 }, { 0, 0 } };
+    const auto& Bars = Sim.Is4 ? *(decltype(Bars3)*)&Bars4S : Sim.Gen4 ? *(decltype(Bars3)*)&Bars4 : Bars3;
     p.Count = Sim.Gen4 ? 2 : 3;
     for (ULONG i = 0; i < p.Count; ++i)
     {

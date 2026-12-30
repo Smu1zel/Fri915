@@ -39,6 +39,7 @@
     <ClCompile Include="hw\gen3\gen3_render.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
     <ClCompile Include="hw\gen4\gen4_hw.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
     <ClCompile Include="hw\gen4\gen4_cursor.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
+    <ClCompile Include="hw\gen4\gen4_dvi.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
     <ClCompile Include="hw\gen4\gen4_panel.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
     <ClCompile Include="hw\gen4\gen4_power.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
   </ItemGroup>
@@ -77,6 +78,7 @@
     <ClInclude Include="hw\gen4\gen4_regs.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
     <ClInclude Include="hw\gen4\gen4_timing.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
     <ClInclude Include="hw\gen4\gen4_cursor.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
+    <ClInclude Include="hw\gen4\gen4_dvi.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
     <ClInclude Include="hw\gen4\gen4_panel.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
     <ClInclude Include="hw\gen4\gen4_power.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
     <ClInclude Include="..\common\igfx_version.h"><Filter>Core</Filter></ClInclude>

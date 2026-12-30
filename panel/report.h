@@ -50,6 +50,12 @@ inline const wchar_t* ChipName(UINT32 Device)
         case 0x2982: return L"GMA X3500 (82G35)";
         case 0x2A02: return L"GMA X3100 (82GM965, mobile)";
         case 0x2A12: return L"GMA X3100 (82GME965, mobile)";
+        case 0x2A42: return L"GMA 4500MHD (82GM45, mobile)";
+        case 0x2E02: return L"GMA X4500 (4 series)";
+        case 0x2E12: return L"GMA X4500 (82Q43 or 82Q45)";
+        case 0x2E22: return L"GMA X4500 (82G43 or 82G45)";
+        case 0x2E32: return L"GMA X4500 (82G41)";
+        case 0x2E42: case 0x2E92: return L"GMA X4500 (82B43)";
     }
     return L"unknown";
 }

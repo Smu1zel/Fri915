@@ -53,6 +53,7 @@ Notes:
 #include "gen4_regs.hxx"
 #include "gen4_panel.hxx"
 #include "gen4_cursor.hxx"
+#include "gen4_dvi.hxx"
 #include "gen4_power.hxx"
 #include "../gen3/gen3_sdvo.hxx"
 
@@ -238,13 +239,7 @@ static VOID PowerUp(_Inout_ INTEL_HW_DEVICE* Dev)
     Gen4InitClockGating(Dev);
     Gen4RestoreChipsetFlush(Dev);
 
-    if (Control != Dev->SavedPgtblCtl)
-    {
-        IntelWrite32(Dev, GEN4_REG_GFX_FLSH_CNTL, 0);
-        IntelWrite32(Dev, INTEL_REG_PGTBL_CTL, Dev->SavedPgtblCtl);
-        IntelPostingRead32(Dev, INTEL_REG_PGTBL_CTL);
-        IntelWrite32(Dev, GEN4_REG_GFX_FLSH_CNTL, 0);
-    }
+    if (Control != Dev->SavedPgtblCtl || IntelIs4Series(Dev)) Gen4PageTableOn(Dev, Dev->SavedPgtblCtl);
     ULONG Changed = 0, Wrong = 0;
     for (ULONG i = 0; i < Entries; ++i)
     {
@@ -315,6 +310,29 @@ static BOOLEAN ResetPart(_In_ UCHAR Part)
     return FALSE;
 }
 
+// Everything that runs commands
+static BOOLEAN ResetEngines(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (!ResetPart(GEN4_PCI_RESET_RENDER)) return FALSE;
+    if (!IntelIs4Series(Dev)) return ResetPart(GEN4_PCI_RESET_MEDIA);
+
+    // Here the video unit needs its clock for that, and the register goes back to zero at the end.
+    IntelWrite32(Dev, GEN4_REG_VDECCLK_GATE_D, IntelRead32(Dev, GEN4_REG_VDECCLK_GATE_D) | GEN4_VDECCLK_DISABLE_VCP);
+    IntelPostingRead32(Dev, GEN4_REG_VDECCLK_GATE_D);
+    const BOOLEAN Ok = ResetPart(GEN4_PCI_RESET_MEDIA);
+    IntelWrite32(Dev, GEN4_REG_VDECCLK_GATE_D, IntelRead32(Dev, GEN4_REG_VDECCLK_GATE_D) & ~GEN4_VDECCLK_DISABLE_VCP);
+    IntelPostingRead32(Dev, GEN4_REG_VDECCLK_GATE_D);
+    PCI_SLOT_NUMBER Slot;
+    Slot.u.AsULONG = 0;
+    Slot.u.bits.DeviceNumber = 2;
+    UCHAR Control = 0;
+#pragma warning(suppress : 4996)
+    HalSetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &Control, GEN3_PCI_RESET, 1);
+    return Ok;
+}
+
 NTSTATUS Gen4Reset(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -340,8 +358,8 @@ NTSTATUS Gen4Reset(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
     PowerDown(Dev, FALSE);
 
-    // Everything that runs commands. The display goes with it.
-    if (!ResetPart(GEN4_PCI_RESET_RENDER) || !ResetPart(GEN4_PCI_RESET_MEDIA))
+    // The display goes with it.
+    if (!ResetEngines(Dev))
     {
         IGFX_LOG_ERR("The GPU did not come out of the reset");
         return STATUS_IO_TIMEOUT; // Windows stops with bug check 0x116
@@ -382,7 +400,7 @@ VOID Gen4SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN 
         if (On && !PortPipe(Dev, Port)) continue;
         if (Port == INTEL_PORT_DVI)
         {
-            if (On) Gen3SdvoEnable(Dev);
+            if (On) Gen4DviEnable(Dev);
             else Gen3SdvoDisable(Dev);
         }
         else if (Port == INTEL_PORT_PANEL) Gen4PanelPower(Dev, On);

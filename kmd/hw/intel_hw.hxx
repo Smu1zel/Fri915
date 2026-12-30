@@ -53,7 +53,7 @@ typedef struct _INTEL_CHIP_INFO
     BOOLEAN          IsMobile;
     BOOLEAN          IsPineview;
     BOOLEAN          HasSeparateGttBar; // GTT exposed through BAR 3 (all Gen 3)
-    BOOLEAN          NeedsGfxHws;       // HWS_PGA holds a GTT offset (G33 family / Pineview)
+    BOOLEAN          NeedsGfxHws;       // HWS_PGA holds a GTT offset (G33 family, Pineview, 4 series)
     BOOLEAN          HasDpllMultiplier; // SDVO pixel multiplier lives in the DPLL (945 and later)
     BOOLEAN          HasPanelPort;      // LVDS for a laptop panel (mobile chips and all Pineview)
     BOOLEAN          HasTvEncoder;      // Composite video, S-Video and component video
@@ -340,6 +340,7 @@ typedef struct _INTEL_HW_DEVICE
     USHORT                 SdvoOutput;
     UCHAR                  SdvoSlave;
     UCHAR                  SdvoDdcBus;
+    ULONG                  DviPins;         // 4 series: SdvoPort drives a monitor by itself, over these pins. Zero with an encoder.
     BOOLEAN                DdcSlow;         // Wait longer for the other side
     USHORT                 SdvoTvOutputs;   // All that are for a TV
     UCHAR                  SdvoInput[16];   // Timing that the TV encoder wants, as it gave it
@@ -430,18 +431,25 @@ typedef struct _INTEL_HW_DEVICE
 // Generation-agnostic lifecycle & dispatch entry points
 const INTEL_CHIP_INFO* IntelHwLookupChip(_In_ USHORT DeviceId);
 
+// The later half of Gen 4: G41, G43, G45, Q43, Q45, B43 and GM45. They have ports of their own for DVI.
+static __inline bool IntelIs4Series(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_4 && Dev->ChipInfo->NeedsGfxHws;
+}
+
 // The G33 family and Pineview reach tiled surfaces with page alignment and no fence.
-// The 915 and 945 want them aligned to their size, which VidMm cannot promise.
+// The 915 and 945 want them aligned to their size, which VidMm cannot promise. Only the 3D pipeline
+// makes use of them, and that of Gen 4 is not driven.
 static __inline bool IntelHasUnfencedTiles(_In_ const INTEL_HW_DEVICE* Dev)
 {
-    return Dev->ChipInfo != NULL && Dev->ChipInfo->NeedsGfxHws;
+    return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3 && Dev->ChipInfo->NeedsGfxHws;
 }
 
 // Highest memory address the page table reaches: 36 bits on the G33 family and Pineview, 32 on
 // the 915 and 945. Gen 4 has 36 as well, but some of its units lose the upper ones.
 static __inline ULONGLONG IntelHighestAddress(_In_ const INTEL_HW_DEVICE* Dev)
 {
-    return Dev->ChipInfo != NULL && Dev->ChipInfo->NeedsGfxHws ? 0xFFFFFFFFFull : 0xFFFFFFFFull;
+    return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3 && Dev->ChipInfo->NeedsGfxHws ? 0xFFFFFFFFFull : 0xFFFFFFFFull;
 }
 
 // Drawing as a texture: scaled, turned, or into another format. It takes the 3D pipeline, which is
@@ -451,7 +459,7 @@ static __inline bool IntelHasStretch(_In_ const INTEL_HW_DEVICE* Dev)
     return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3;
 }
 
-// Can the page table make the chip look into the caches of the processor? The 965 family cannot.
+// Can the page table make the chip look into the caches of the processor? The 965 family cannot, and nobody has tried the 4 series.
 static __inline bool IntelCanSnoop(_In_ const INTEL_HW_DEVICE* Dev)
 {
     return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3;

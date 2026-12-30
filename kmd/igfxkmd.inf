@@ -78,6 +78,13 @@ fri915-menu.msix=0
 %GMAX3500_G35%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_2982
 %GMAX3100_GM%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_2A02
 %GMAX3100_GME%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_2A12
+%GMA4S_E%       = IgfxKmd_Inst, PCI\VEN_8086&DEV_2E02
+%GMA4S_Q45%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_2E12
+%GMA4S_G45%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_2E22
+%GMA4S_G41%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_2E32
+%GMA4S_B43%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_2E42
+%GMA4S_B43_2%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_2E92
+%GMA4S_GM45%    = IgfxKmd_Inst, PCI\VEN_8086&DEV_2A42
 
 [IntelGfx.NTamd64.6.1]
 %GMA900_915G%   = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2582
@@ -97,6 +104,13 @@ fri915-menu.msix=0
 %GMAX3500_G35%  = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2982
 %GMAX3100_GM%   = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2A02
 %GMAX3100_GME%  = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2A12
+%GMA4S_E%       = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2E02
+%GMA4S_Q45%     = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2E12
+%GMA4S_G45%     = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2E22
+%GMA4S_G41%     = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2E32
+%GMA4S_B43%     = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2E42
+%GMA4S_B43_2%   = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2E92
+%GMA4S_GM45%    = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2A42
 
 [IntelGfx.NTx86]
 %GMA900_915G%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2582
@@ -116,6 +130,13 @@ fri915-menu.msix=0
 %GMAX3500_G35%  = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2982
 %GMAX3100_GM%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2A02
 %GMAX3100_GME%  = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2A12
+%GMA4S_E%       = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2E02
+%GMA4S_Q45%     = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2E12
+%GMA4S_G45%     = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2E22
+%GMA4S_G41%     = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2E32
+%GMA4S_B43%     = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2E42
+%GMA4S_B43_2%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2E92
+%GMA4S_GM45%    = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2A42
 
 [IntelGfx.NTamd64]
 %GMA900_915G%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2582
@@ -135,6 +156,13 @@ fri915-menu.msix=0
 %GMAX3500_G35%  = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2982
 %GMAX3100_GM%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2A02
 %GMAX3100_GME%  = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2A12
+%GMA4S_E%       = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2E02
+%GMA4S_Q45%     = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2E12
+%GMA4S_G45%     = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2E22
+%GMA4S_G41%     = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2E32
+%GMA4S_B43%     = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2E42
+%GMA4S_B43_2%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2E92
+%GMA4S_GM45%    = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2A42
 
 [IgfxKmd_Inst]
 FeatureScore=F6
@@ -286,6 +314,13 @@ GMAX3000_G965    = "Intel(R) GMA X3000 (G965) - Open WDDM 1.1"
 GMAX3500_G35     = "Intel(R) GMA X3500 (G35) - Open WDDM 1.1"
 GMAX3100_GM      = "Intel(R) GMA X3100 (GM965) - Open WDDM 1.1"
 GMAX3100_GME     = "Intel(R) GMA X3100 (GME965) - Open WDDM 1.1"
+GMA4S_E          = "Intel(R) GMA X4500 (4 series) - Open WDDM 1.1"
+GMA4S_Q45        = "Intel(R) GMA X4500 (Q43/Q45) - Open WDDM 1.1"
+GMA4S_G45        = "Intel(R) GMA X4500 (G43/G45) - Open WDDM 1.1"
+GMA4S_G41        = "Intel(R) GMA X4500 (G41) - Open WDDM 1.1"
+GMA4S_B43        = "Intel(R) GMA X4500 (B43) - Open WDDM 1.1"
+GMA4S_B43_2      = "Intel(R) GMA X4500 (B43) - Open WDDM 1.1"
+GMA4S_GM45       = "Intel(R) GMA 4500MHD (GM45) - Open WDDM 1.1"
 
 SERVICE_BOOT_START     = 0x0
 SERVICE_SYSTEM_START   = 0x1

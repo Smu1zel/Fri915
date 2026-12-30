@@ -139,6 +139,9 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 // Sensing of monitors, 945 and later. The status bits are cleared by writing ones.
 #define GEN3_HOTPLUG_SDVOB              (1u << 26)
 #define GEN3_HOTPLUG_SDVOC              (1u << 25)
+#define GEN3_HOTPLUG_DVIB               (1u << 29)  // 4 series: the ports that need no encoder
+#define GEN3_HOTPLUG_DVIC               (1u << 28)
+#define GEN3_HOTPLUG_DVI_LIVE           (7u << 27)  // In the status: something is there, whichever port it is
 #define GEN3_HOTPLUG_VGA                (1u << 9)
 #define GEN3_HOTPLUG_VGA_SENSE          (1u << 3)   // Look for a monitor now. Goes back to 0 when done.
 #define GEN3_HOTPLUG_VGA_SEEN           (3u << 8)   // In the status: what it found

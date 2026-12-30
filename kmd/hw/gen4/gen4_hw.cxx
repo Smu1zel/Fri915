@@ -8,10 +8,10 @@ Module Name:
 
 Abstract:
 
-    Intel Gen 4 (946GZ / G965 / Q965 / G35 / GM965 / GME965) hardware backend: the display, the
-    page table, the ring and the blitter. The 3D pipeline is another one than that of Gen 3 and
-    is not used yet. So there is no scaling and no turning of pictures, and nothing for
-    Direct3D and OpenGL.
+    Intel Gen 4 hardware backend, for the 965 family (946GZ / G965 / Q965 / G35 / GM965 / GME965)
+    and the 4 series (G41 / G43 / G45 / Q43 / Q45 / B43 / GM45): the display, the page table, the
+    ring and the blitter. The 3D pipeline is another one than that of Gen 3 and is not used yet.
+    So there is no scaling and no turning of pictures, and nothing for Direct3D and OpenGL.
 
 Environment:
 
@@ -55,6 +55,7 @@ Notes:
 #include "gen4_timing.hxx"
 #include "gen4_panel.hxx"
 #include "gen4_cursor.hxx"
+#include "gen4_dvi.hxx"
 #include "gen4_power.hxx"
 #include "../gen3/gen3_blt.hxx"
 #include "../gen3/gen3_sdvo.hxx"
@@ -63,7 +64,7 @@ Notes:
 #include "../intel_render.hxx"
 
 static_assert(GEN3_GTT_RING_OFFSET + GEN3_RING_SIZE <= GEN3_GTT_CURSOR_OFFSET &&
-              GEN3_GTT_CURSOR_OFFSET + GEN3_CURSOR_SIZE <= GEN3_GTT_VIDMM_BASE, "GTT layout below the VidMm segment");
+              GEN3_GTT_CURSOR_OFFSET + GEN3_CURSOR_SIZE <= GEN3_GTT_HWS_OFFSET, "GTT layout below the VidMm segment");
 
 static VOID Gen4ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ ULONG Offset);
 static VOID Gen4LetGo(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P);
@@ -175,7 +176,7 @@ static NTSTATUS Gen4InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    // 1. The status page. Its address is a physical one, unlike on the G33 family.
+    // 1. The status page
     PHYSICAL_ADDRESS LowAddr;
     PHYSICAL_ADDRESS HighAddr;
     PHYSICAL_ADDRESS BoundaryAddr;
@@ -194,6 +195,14 @@ static NTSTATUS Gen4InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     RtlZeroMemory((PVOID)Dev->HwsCpuBase, PAGE_SIZE);
     Dev->HwsPhys = MmGetPhysicalAddress((PVOID)Dev->HwsCpuBase);
     Dev->HwsHwAddress = Gen3PteAddress(Dev->HwsPhys.QuadPart);
+    if (Dev->ChipInfo->NeedsGfxHws)
+    {
+        // The 4 series finds it through the page table, like the G33 family.
+        volatile ULONG* Pte = &Dev->GttBase[GEN3_GTT_HWS_OFFSET >> PAGE_SHIFT];
+        WRITE_REGISTER_ULONG(Pte, Dev->HwsHwAddress | GEN3_GTT_PTE_VALID);
+        (VOID)READ_REGISTER_ULONG(Pte);
+        Dev->HwsHwAddress = GEN3_GTT_HWS_OFFSET;
+    }
 
     // 2. The ring, in the page table at +8 MB
     Dev->RingMdl = Gen4AllocatePages(GEN3_RING_SIZE, 0);
@@ -254,6 +263,8 @@ VOID Gen4ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelPostingRead32(Dev, INTEL_REG_HWS_PGA);
 
     IntelWrite32(Dev, INTEL_REG_PRB0_START, Dev->RingGttOffset);
+    // The 4 series may take the head only now.
+    if (IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK) IntelWrite32(Dev, INTEL_REG_PRB0_HEAD, 0);
     const ULONG RingCtl = ((Dev->RingSize - PAGE_SIZE) & 0x001FF000u) | GEN3_RING_VALID;
     IntelWrite32(Dev, INTEL_REG_PRB0_CTL, RingCtl);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
@@ -261,7 +272,7 @@ VOID Gen4ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
 
     // Laptops: finish writes to memory while the processor sleeps deeply. Without this the fences
     // could stay behind until something else wakes it.
-    IntelWrite32(Dev, INTEL_REG_MI_ARB_STATE, GEN3_MI_ARB_C3_WRITES << GEN3_MASK_SHIFT | GEN3_MI_ARB_C3_WRITES);
+    if (!IntelIs4Series(Dev)) IntelWrite32(Dev, INTEL_REG_MI_ARB_STATE, GEN3_MI_ARB_C3_WRITES << GEN3_MASK_SHIFT | GEN3_MI_ARB_C3_WRITES);
 
     IntelWrite32(Dev, INTEL_REG_HWSTAM, GEN4_HWSTAM);
     IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
@@ -343,11 +354,24 @@ static VOID Gen4InitChipsetFlush(_Inout_ INTEL_HW_DEVICE* Dev)
         IGFX_LOG_ERR("The BIOS has set up no chipset flush page. The GPU may miss the latest writes");
 }
 
-// Some units of the first Gen 4 chips lose work when their clock stops.
+// Some units of these chips lose work when their clock stops.
 VOID Gen4InitClockGating(_In_ const INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
+    if (IntelIs4Series(Dev))
+    {
+        IntelWrite32(Dev, INTEL_REG_RENCLK_GATE_D1, 0);
+        IntelWrite32(Dev, INTEL_REG_RENCLK_GATE_D2, GEN4_RENCLK2_DISABLE_VF | GEN4_RENCLK2_DISABLE_GS | GEN4_RENCLK2_DISABLE_CL);
+        IntelWrite32(Dev, GEN4_REG_RAMCLK_GATE_D, 0);
+        IntelWrite32(Dev, INTEL_REG_DSPCLK_GATE_D, GEN4_DSPCLK_DISABLE_VRH | GEN4_DSPCLK_DISABLE_OVR | GEN4_DSPCLK_DISABLE_OVC |
+                                                       (Dev->ChipInfo->IsMobile ? GEN4_DSPCLK_DISABLE_DSS : 0));
+        // Else the DVI ports report monitors that never came
+        if (!Dev->ChipInfo->IsMobile)
+            IntelWrite32(Dev, GEN4_REG_PEG_BAND_GAP,
+                         (IntelRead32(Dev, GEN4_REG_PEG_BAND_GAP) & ~GEN4_PEG_BAND_GAP_MASK) | GEN4_PEG_BAND_GAP_VALUE);
+        return;
+    }
     if (Dev->ChipInfo->IsMobile)
     {
         IntelWrite32(Dev, INTEL_REG_RENCLK_GATE_D1, GEN4_RENCLK_DISABLE_RCC);
@@ -362,7 +386,7 @@ VOID Gen4InitClockGating(_In_ const INTEL_HW_DEVICE* Dev)
     IntelWrite32(Dev, INTEL_REG_RENCLK_GATE_D2, 0);
 }
 
-// Is there a panel, and which encoder drives DVI? An encoder that only has a TV is not used.
+// Is there a panel, and what drives DVI? An encoder that only has a TV is not used.
 static VOID Gen4DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -377,8 +401,8 @@ static VOID Gen4DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
 
     if (Dev->ChipInfo->HasPanelPort && Gen4PanelLit(Dev)) return;
     const BOOLEAN DacOn = (IntelRead32(Dev, INTEL_REG_ADPA) & GEN3_ADPA_DAC_ENABLE) != 0;
-    ULONG Encoder;
-    if (!Gen3FindDviMonitor(Dev, &Encoder))
+    ULONG Encoder = ~0u, Port = 0; // What to use without a monitor
+    if (!(Gen4MayHaveEncoder(Dev) && Gen3FindDviMonitor(Dev, &Encoder)) && !Gen4FindDviPort(Dev, &Port))
     {
         // Nothing is lit, for example after the monitor was off or another driver was replaced.
         if (Dev->ChipInfo->HasPanelPort && !DacOn && Gen4PanelFromEdid(Dev))
@@ -389,6 +413,7 @@ static VOID Gen4DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
         Gen3UseEncoder(Dev, Encoder);
     }
     if (Dev->Tv != INTEL_TV_NOWHERE) Gen3ForgetSdvo(Dev);
+    if (!IntelHasDvi(Dev) && Port) Gen4UseDviPort(Dev, Port);
 }
 
 // Two pictures at once need two ports. A panel is alone.
@@ -411,18 +436,33 @@ static VOID Gen4InitPipes(_Inout_ INTEL_HW_DEVICE* Dev)
     IGFX_LOG_INFO("%lu pipes, ports %lx and %lx", Dev->PipeCount, Dev->MonitorPorts[0], Dev->MonitorPorts[1]);
 }
 
+VOID Gen4PageTableOn(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Control)
+{
+    PAGED_CODE();
+
+    if (IntelIs4Series(Dev))
+        IntelWrite32(Dev, GEN4_REG_PGTBL_CTL2, IntelRead32(Dev, GEN4_REG_PGTBL_CTL2) & ~GEN4_PGTBL_PER_PROCESS);
+    IntelWrite32(Dev, GEN4_REG_GFX_FLSH_CNTL, 0);
+    IntelWrite32(Dev, INTEL_REG_PGTBL_CTL, Control);
+    IntelPostingRead32(Dev, INTEL_REG_PGTBL_CTL);
+    IntelWrite32(Dev, GEN4_REG_GFX_FLSH_CNTL, 0);
+}
+
+static __inline ULONG Gen4TableOffset(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return IntelIs4Series(Dev) ? GEN4_GTT_BAR_OFFSET_4S : GEN4_GTT_BAR_OFFSET;
+}
+
 // The BIOS sets up the page table, and sometimes leaves it off.
 static VOID Gen4InitPageTable(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    const ULONG Control = IntelRead32(Dev, INTEL_REG_PGTBL_CTL);
-    Dev->GttBase = Dev->MmioBase + GEN4_GTT_BAR_OFFSET / sizeof(ULONG);
-    Dev->GttSize = Gen4GttBytes(Control);
-    IntelWrite32(Dev, GEN4_REG_GFX_FLSH_CNTL, 0);
-    IntelWrite32(Dev, INTEL_REG_PGTBL_CTL, Control | GEN3_PGTBL_ENABLED);
-    IntelPostingRead32(Dev, INTEL_REG_PGTBL_CTL);
-    IntelWrite32(Dev, GEN4_REG_GFX_FLSH_CNTL, 0);
+    ULONG Control = IntelRead32(Dev, INTEL_REG_PGTBL_CTL);
+    if (IntelIs4Series(Dev)) Control = Gen4TableControl(Control, Dev->Ggc);
+    Dev->GttBase = Dev->MmioBase + Gen4TableOffset(Dev) / sizeof(ULONG);
+    Dev->GttSize = IntelIs4Series(Dev) ? min(Gen4TableBytes(Control), Dev->MmioSize - GEN4_GTT_BAR_OFFSET_4S) : Gen4GttBytes(Control);
+    Gen4PageTableOn(Dev, Control | GEN3_PGTBL_ENABLED);
     IGFX_LOG_INFO("Page table of %lu KB, PGTBL_CTL=%08X", (ULONG)(Dev->GttSize / 1024), Control);
 }
 
@@ -467,7 +507,7 @@ static NTSTATUS Gen4Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
         MemBarIndex++;
     }
 
-    if ((Dev->MmioPhys.QuadPart == 0) || (Dev->MmioSize < GEN4_GTT_BAR_OFFSET + GEN4_GTT_BAR_SIZE))
+    if ((Dev->MmioPhys.QuadPart == 0) || (Dev->MmioSize < Gen4TableOffset(Dev) + GEN4_GTT_BAR_SIZE))
     {
         IGFX_LOG_ERR("Gen4Init: Invalid MMIO BAR (Phys=0x%08I64X, Size=0x%IX)",
                      Dev->MmioPhys.QuadPart, Dev->MmioSize);
@@ -489,9 +529,10 @@ static NTSTATUS Gen4Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
 
     // The BIOS keeps the page table in the same memory, and a page for itself.
     Dev->StolenBase &= 0xFFF00000u;
-    const ULONG Stolen = Dev->StolenBase ? Gen3StolenBytes(FALSE, Dev->Ggc) : 0, Table = (ULONG)Dev->GttSize + PAGE_SIZE;
+    // The 4 series also keeps some of it for units that nobody has documented, so all of it stays unused.
+    const ULONG Stolen = Dev->StolenBase && !IntelIs4Series(Dev) ? Gen3StolenBytes(FALSE, Dev->Ggc) : 0, Table = (ULONG)Dev->GttSize + PAGE_SIZE;
     Dev->StolenSize = Stolen > Table ? Stolen - Table : 0;
-    IGFX_LOG_INFO("Gen4Init: GGC=%04X, %lu MB kept by the BIOS at 0x%08X",
+    IGFX_LOG_INFO("Gen4Init: GGC=%04X, %lu MB kept by the BIOS and usable at 0x%08X",
                   Dev->Ggc, Dev->StolenSize >> 20, Dev->StolenBase);
 
     NTSTATUS Status = Gen4InitVidMmGtt(Dev);
@@ -577,6 +618,11 @@ static VOID Gen4Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
         {
             IntelWrite32(Dev, INTEL_REG_HWS_PGA, 0);
             IntelPostingRead32(Dev, INTEL_REG_HWS_PGA);
+        }
+        if (Dev->ChipInfo->NeedsGfxHws && Dev->GttBase != NULL)
+        {
+            WRITE_REGISTER_ULONG(&Dev->GttBase[GEN3_GTT_HWS_OFFSET >> PAGE_SHIFT], Dev->ScratchPagePte);
+            (VOID)READ_REGISTER_ULONG(&Dev->GttBase[GEN3_GTT_HWS_OFFSET >> PAGE_SHIFT]);
         }
         MmFreeContiguousMemorySpecifyCache((PVOID)Dev->HwsCpuBase, PAGE_SIZE, MmNonCached);
         Dev->HwsCpuBase = NULL;
@@ -713,11 +759,34 @@ static VOID Gen4WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE
 }
 
 // How early the display asks for memory. The BIOS set this up for its own mode, and memory
-// self-refresh was tuned for that mode as well.
-static VOID Gen4SetFifo(_In_ const INTEL_HW_DEVICE* Dev)
+// self-refresh was tuned for that mode as well. P gets this mode, and Link is what the monitor sees.
+// All three are NULL when only a pipe has stopped.
+static VOID Gen4SetFifo(_In_ const INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_PIPE* P, _In_opt_ const INTEL_DISPLAY_TIMING* Timing,
+                        _In_opt_ const INTEL_DISPLAY_TIMING* Link)
 {
     PAGED_CODE();
 
+    if (IntelIs4Series(Dev))
+    {
+        ULONG Plane[2] = { GEN4_LEVEL_SPARE, GEN4_LEVEL_SPARE }, Pointer[2] = { GEN4_LEVEL_SPARE, GEN4_LEVEL_SPARE };
+        for (ULONG i = 0; i < Dev->PipeCount; ++i)
+        {
+            const INTEL_PIPE* q = &Dev->Pipes[i];
+            if (q != P && !q->ModeSet) continue;
+            const INTEL_DISPLAY_TIMING* Picture = q == P ? Timing : &q->Mode; // A panel is never the other one
+            const INTEL_DISPLAY_TIMING* Wire = q == P ? Link : &q->Mode;
+            const ULONG b = q->PipeB ? 1 : 0;
+            Plane[b] = Gen4PlaneLevel(Wire->PixelClockKHz, Picture->HActive, Picture->BitsPerPixel / 8);
+            Pointer[b] = Gen4PointerLevel(Wire->PixelClockKHz, Picture->HActive, Wire->HTotal);
+        }
+        IntelWrite32(Dev, INTEL_REG_FW_BLC_SELF, IntelRead32(Dev, INTEL_REG_FW_BLC_SELF) & ~GEN3_FW_BLC_SELF_ENABLE);
+        IntelWrite32(Dev, INTEL_REG_DSPFW1, Pointer[1] << GEN4_DSPFW1_POINTER_B_SHIFT | Plane[1] << GEN4_DSPFW1_PLANE_B_SHIFT | Plane[0]);
+        IntelWrite32(Dev, INTEL_REG_DSPFW2, (IntelRead32(Dev, INTEL_REG_DSPFW2) & ~GEN4_DSPFW2_POINTER_A_MASK) |
+                                                Pointer[0] << GEN4_DSPFW2_POINTER_A_SHIFT);
+        IntelWrite32(Dev, INTEL_REG_DSPFW3, 0);
+        IntelPostingRead32(Dev, INTEL_REG_DSPFW3);
+        return;
+    }
     if (Dev->ChipInfo->IsMobile)
         IntelWrite32(Dev, INTEL_REG_FW_BLC_SELF, IntelRead32(Dev, INTEL_REG_FW_BLC_SELF) & ~GEN3_FW_BLC_SELF_ENABLE);
     IntelWrite32(Dev, INTEL_REG_DSPFW1, GEN4_DSPFW1);
@@ -749,7 +818,11 @@ static VOID Gen4DarkPorts(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports)
 {
     PAGED_CODE();
 
-    if (Ports & INTEL_PORT_DVI) Gen3SdvoDisable(Dev);
+    if (Ports & INTEL_PORT_DVI)
+    {
+        Gen3SdvoDisable(Dev);
+        Gen4DisplayPortOff(Dev);
+    }
     if (Ports & INTEL_PORT_PANEL) Gen4PanelDark(Dev);
     if (Ports & INTEL_PORT_VGA)
     {
@@ -820,6 +893,7 @@ static VOID Gen4HaltPipe(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
     P->PlaneWaits = FALSE;
     Gen4StopFlips(Dev, P); // There will be no more interrupts
     Gen4PipeAndClockOff(Dev, P->PipeB);
+    Gen4SetFifo(Dev, NULL, NULL, NULL);
 }
 
 static VOID Gen4StopPipe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
@@ -891,11 +965,16 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     const GEN3_PIPE_TIMING Wire = Gen3PipeTiming(*Link);
     const BOOLEAN BiosClock = Panel && Dev->PanelDpll;
     if (Link->PixelClockKHz > Dev->CoreClockKHz * 9 / 10 && !Panel) return STATUS_NOT_SUPPORTED;
-    const ULONG Multiplier = Sdvo ? Gen3SdvoMultiplier(Link->PixelClockKHz) : 1;
+    const BOOLEAN OwnPort = Sdvo && Dev->DviPins;
+    if (OwnPort && (Link->PixelClockKHz < GEN4_DVI_MIN_KHZ || Link->PixelClockKHz > GEN4_DVI_MAX_KHZ)) return STATUS_NOT_SUPPORTED;
+    const ULONG Multiplier = Sdvo && !OwnPort ? Gen3SdvoMultiplier(Link->PixelClockKHz) : 1;
     const ULONG ClockKHz = Link->PixelClockKHz * Multiplier;
+    const BOOLEAN DualChannel = (Dev->PanelPort & GEN3_LVDS_CLOCK_B) != 0;
+    const GEN4_CLOCK Kind = Panel ? (DualChannel ? GEN4_CLOCK_PANEL_DUAL : GEN4_CLOCK_PANEL)
+                                  : Ports == INTEL_PORT_DVI && !OwnPort ? GEN4_CLOCK_ENCODER : GEN4_CLOCK_MONITOR;
     GEN3_PLL Pll = {};
-    if (!BiosClock &&
-        !Gen3FindPll(Gen3PllLimits(FALSE, Panel, (Dev->PanelPort & GEN3_LVDS_CLOCK_B) != 0, ClockKHz), ClockKHz, &Pll))
+    if (!BiosClock && !(IntelIs4Series(Dev) ? Gen4FindPll(Kind, ClockKHz, &Pll)
+                                            : Gen3FindPll(Gen3PllLimits(FALSE, Panel, DualChannel, ClockKHz), ClockKHz, &Pll)))
     {
         IGFX_LOG_ERR("Gen4SetMode: Failed to find DPLL parameters for %lu kHz", ClockKHz);
         return STATUS_NOT_SUPPORTED;
@@ -984,14 +1063,15 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_BCLRPAT_A), 0); // Black
 
     // The encoder needs its timings before the link starts.
-    if (Sdvo)
+    if (OwnPort) Gen4DviProgram(Dev, P->PipeB, Link);
+    else if (Sdvo)
     {
         const INTEL_DISPLAY_TIMING Whole = Gen3WholeTiming(*Link);
         Gen3SdvoProgram(Dev, P->PipeB, &Whole, Multiplier);
         Gen4SdvoPort(Dev, P->PipeB, &Whole);
     }
     if (Panel) Gen4PanelFit(Dev, Timing->HActive, Timing->VActive);
-    Gen4SetFifo(Dev);
+    Gen4SetFifo(Dev, P, Timing, Link);
 
     // 6. Enable the pipe
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF), GEN3_PIPECONF_ENABLE);
@@ -1032,7 +1112,7 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     P->PlaceHeight = P->ScreenHeight = Timing->VActive;
     Gen4ResetFlip(Dev, P, Timing->FbOffset);
 
-    if (Sdvo) Gen3SdvoEnable(Dev);
+    if (Sdvo) Gen4DviEnable(Dev);
     if (Panel) Gen4PanelPower(Dev, TRUE);
     Dev->PortsOn |= Ports;
     P->Ports = Ports;
@@ -1312,7 +1392,7 @@ static volatile ULONG* Gen4Gtt(_In_ const INTEL_HW_DEVICE* Dev)
     return Dev->Powered ? Dev->GttBase : Dev->SavedGtt;
 }
 
-// These chips cannot read memory through the caches of the processor. Windows knows that from the
+// The 965 family cannot read memory through the caches of the processor. Windows knows that from the
 // flags of the segment, so Snooped is never set. See IntelCanSnoop.
 static NTSTATUS Gen4GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
                                 _In_    ULONG            ApertureByteOffset,

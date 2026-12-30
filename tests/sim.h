@@ -36,10 +36,18 @@ struct SIM_SDVO // An encoder behind SDVOB (0x70) or SDVOC (0x72)
     std::vector<UCHAR> Commands;
 };
 
+struct SIM_DVI // A socket of the 4 series, behind the port of SDVOB or SDVOC but without an encoder
+{
+    bool   There;
+    const UCHAR* Edid;
+    SIM_DDC Ddc;
+};
+
 struct SIM
 {
     USHORT   Device;
     SIM_SDVO Sdvo[2];
+    SIM_DVI  Dvi[2];
     const UCHAR* Vga;       // EDID of the monitor there
     SIM_DDC  VgaDdc;
     bool     VgaLoad;       // One without an EDID
@@ -51,7 +59,7 @@ struct SIM
     LONGLONG Time;          // Microseconds
     std::string Trace;      // Writes to the registers from now on
     bool     Tracing, Verbose;
-    ULONG    Regs[0x100000 / 4]; // The page table of Gen 4 is in the upper half
+    ULONG    Regs[0x400000 / 4]; // With the page table of Gen 4, at 512 KB or 2 MB
     std::vector<std::string> Faults; // Things that no driver should do
     ULONG    PllAtPipe, TvAtPipe;    // When a pipe was turned on
     ULONG    Bright[8];     // Pixels that the 945GM counts, from 192 to 199 and so on
@@ -60,6 +68,9 @@ struct SIM
     LONGLONG PipeStop[2];   // Gen 4: a pipe that was turned off runs until then
     UCHAR    Factor;        // Gen 4: of the backlight, in the configuration space
     std::vector<UCHAR> Resets; // Gen 4: the parts, in order
+    bool     Is4;           // The 4 series
+    bool     HeadStuck;     // Its ring keeps the old head until it has an address
+    int      Senses;        // Looks at VGA since the last answer
 };
 extern SIM Sim;
 

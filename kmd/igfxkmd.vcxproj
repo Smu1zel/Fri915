@@ -135,6 +135,7 @@
     </ClCompile>
     <ClCompile Include="hw\gen4\gen4_hw.cxx" />
     <ClCompile Include="hw\gen4\gen4_cursor.cxx" />
+    <ClCompile Include="hw\gen4\gen4_dvi.cxx" />
     <ClCompile Include="hw\gen4\gen4_panel.cxx" />
     <ClCompile Include="hw\gen4\gen4_power.cxx" />
     <ResourceCompile Include="igfxkmd.rc" />
@@ -173,6 +174,7 @@
     <ClInclude Include="hw\gen4\gen4_regs.hxx" />
     <ClInclude Include="hw\gen4\gen4_timing.hxx" />
     <ClInclude Include="hw\gen4\gen4_cursor.hxx" />
+    <ClInclude Include="hw\gen4\gen4_dvi.hxx" />
     <ClInclude Include="hw\gen4\gen4_panel.hxx" />
     <ClInclude Include="hw\gen4\gen4_power.hxx" />
     <ClInclude Include="..\common\igfx_shared.h" />

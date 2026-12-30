@@ -27,8 +27,19 @@ static void NoFaults()
     Sim.Faults.clear();
 }
 
-static const USHORT Chips[] = { 0x2972, 0x2982, 0x2992, 0x29A2, 0x2A02, 0x2A12 };
+static const USHORT Chips[] = { 0x2972, 0x2982, 0x2992, 0x29A2, 0x2A02, 0x2A12, 0x2A42, 0x2E02, 0x2E12, 0x2E22, 0x2E32, 0x2E42, 0x2E92 };
 static bool Mobile(USHORT Chip) { return (Chip & 0xFF00) == 0x2A00; }
+static bool Is4(USHORT Chip) { return Chip == 0x2A42 || (Chip & 0xFF00) == 0x2E00; }
+static ULONG* Table() { return Sim.Regs + (Is4(Sim.Device) ? 0x200000 : 0x80000) / 4; }
+static const ULONG StatusPage = 9 * 1024 * 1024 - 4096; // Where the 4 series has it in the page table
+
+static void CheckClockGating()
+{
+    const bool m = Mobile(Sim.Device);
+    if (!Is4(Sim.Device)) { Check(Reg(0x6204) == (m ? 0x20000000u : 0x70810000u), "clock gating", Reg(0x6204)); return; }
+    Check(!Reg(0x6204) && Reg(0x6208) == 0x2C0 && !Reg(0x6210) && Reg(0x6200) == (m ? 0x1004000Cu : 0x1000000Cu), "clock gating", Reg(0x6208), Reg(0x6200));
+    if (!m) Check((Reg(0x14D68) & 15) == 13, "voltage of the ports", Reg(0x14D68));
+}
 
 // Registers of pipe B are at the same distance for each group.
 struct PIPE
@@ -49,7 +60,12 @@ static double ClockKHz(const PIPE& p, bool Panel, double Reference = 96000)
     ULONG p1 = 1;
     while (p1 < 8 && !(d >> (15 + p1) & 1)) ++p1;
     const double Vco = Reference * (5 * (m1 + 2) + m2 + 2) / (n + 2);
-    Check(Vco >= 1400000 && Vco <= 2800000, "oscillator", Vco);
+    if (Is4(Sim.Device))
+    {
+        const ULONG m = 5 * (m1 + 2) + m2 + 2;
+        Check(Vco >= 1750000 && Vco <= 3500000 && n >= 1 && n <= 4 && m >= 104 && m <= 138 && m1 >= 16 && m1 <= 23 && m2 >= 5 && m2 <= 11, "oscillator", Vco, m);
+    }
+    else Check(Vco >= 1400000 && Vco <= 2800000, "oscillator", Vco);
     return Vco / (p1 * p2);
 }
 
@@ -79,6 +95,8 @@ static void Show(ULONG Pipe, ULONG Offset, ULONG Pitch)
     Check(Reg(p.Cntr) >> 31 == 1 && Reg(p.Surf) + Reg(p.Lin) == Offset && !(Reg(p.Surf) & 0x1FFFF) && Reg(p.Stride) == Pitch, "address of the picture", Reg(p.Surf), Reg(p.Lin));
 }
 
+static bool OwnPort() { return Sim.Dvi[0].There || Sim.Dvi[1].There; }
+
 // What reaches the monitors at these ports
 static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
 {
@@ -92,7 +110,8 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
     const ULONG Times = (Reg(p.Md) >> 8 & 63) + 1;
     const double Clock = ClockKHz(p, Panel);
     Check(Near(Clock, (double)t.PixelClockKHz * Times, 0.006), "clock", Clock, (double)t.PixelClockKHz * Times);
-    if (Dvi) Check(Clock > 99000 && Clock < 201000 && (Reg(p.Dpll) >> 30 & 1), "clock of the link", Clock);
+    if (Dvi && OwnPort()) Check(Times == 1 && (Reg(p.Dpll) >> 30 & 1), "clock of the port", Clock);
+    else if (Dvi) Check(Clock > 99000 && Clock < 201000 && (Reg(p.Dpll) >> 30 & 1), "clock of the link", Clock);
     else Check(Times == 1 && !(Reg(p.Dpll) >> 30 & 1), "no link");
     Check(!(Reg(p.Md) & ~0x3F00u), "multiplier register");
     CheckTiming(p, t);
@@ -107,7 +126,15 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
         Check((a >> 31) && (a >> 30 & 1) == b, "VGA port", a);
         Check((a >> 3 & 1) == (ULONG)(m.HSyncPositive != 0) && (a >> 4 & 1) == (ULONG)(m.VSyncPositive != 0) && !(a >> 10 & 3), "sync of VGA", a);
     }
-    if (Dvi)
+    if (Dvi && OwnPort())
+    {
+        const ULONG s = Reg(Dev.SdvoPort);
+        Check(Dev.SdvoPort == (Sim.Dvi[1].There && Sim.Dvi[1].Edid ? 0x61160u : 0x61140u) || !Sim.Dvi[0].Edid, "port with the monitor", Dev.SdvoPort);
+        Check(!(Reg(Dev.SdvoPort ^ 0x20) >> 31), "the other one is off");
+        Check((s >> 31) && (s >> 30 & 1) == b && (s >> 10 & 3) == 2 && (s >> 7 & 1) && !(s >> 9 & 1) && !(s >> 6 & 1), "DVI port", s);
+        Check((s >> 3 & 1) == (ULONG)(m.HSyncPositive != 0) && (s >> 4 & 1) == (ULONG)(m.VSyncPositive != 0), "sync of DVI", s);
+    }
+    else if (Dvi)
     {
         const ULONG s = Reg(SDVOB);
         Check((s >> 31) && (s >> 30 & 1) == b, "DVI port", s);
@@ -128,9 +155,19 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
         Check((Reg(PWM) & 0xFFFF) != 0, "light");
     }
     Check((Dev.PortsOn & Ports) == Ports, "ports on");
+    if (Is4(Sim.Device))
+    {
+        const ULONG w1 = Reg(0x70034), w2 = Reg(0x70038);
+        const ULONG Plane = b ? w1 >> 8 & 0x7F : w1 & 0x7F, Pointer = b ? w1 >> 16 & 0x3F : w2 >> 8 & 0x3F;
+        // The FIFO has to last for 5 microseconds.
+        const double Bytes = (double)t.PixelClockKHz * m.BitsPerPixel / 8 / 1000 * 5;
+        Check(Plane <= 0x3F && (Plane * 64 >= Bytes || Plane == 0x3F), "FIFO level", Plane, Bytes / 64);
+        Check(Pointer >= 6 && Pointer <= 32 && !(w1 >> 23) && !(Reg(0x7003C) >> 31), "FIFO level of the pointer", Pointer);
+        if (!Dev.Pipes[1 - Pipe].ModeSet) Check((b ? w1 & 0x7F : w1 >> 8 & 0x7F) == 2, "FIFO of a dark pipe", w1);
+    }
 }
 
-enum { VGA = 1, DVI = 2, PANEL_A = 4, PANEL_B = 8, PANEL_DARK = 16 };
+enum { VGA = 1, DVI = 2, PANEL_A = 4, PANEL_B = 8, PANEL_DARK = 16, OWN_B = 32, OWN_C = 64, EMPTY_B = 128, DP = 256 };
 
 // The BIOS shows its picture on the panel.
 static void LightPanel(int b)
@@ -163,6 +200,10 @@ static bool Start(USHORT Chip, int What)
         e.Outputs = e.Attached = 1;
         e.Edid = Digital;
     }
+    if (What & (OWN_B | EMPTY_B)) Sim.Dvi[0].There = true;
+    if (What & OWN_B) Sim.Dvi[0].Edid = Digital;
+    if (What & OWN_C) { Sim.Dvi[1].There = true; Sim.Dvi[1].Edid = Digital; }
+    if (What & DP) Sim.Regs[0x64200 / 4] = 1u << 31 | 3u << 28; // Lit from pipe A
     if (What & (PANEL_A | PANEL_B | PANEL_DARK))
     {
         Sim.PanelEdid = Digital;
@@ -182,20 +223,26 @@ static bool Start(USHORT Chip, int What)
     return Ok;
 }
 
+static ULONG Gen4Seen() { return IntelHwSeenMonitors(&Dev) & 3; }
+
 static void Startup(USHORT Chip)
 {
     if (!Start(Chip, VGA)) return;
     Check(Dev.ChipInfo->Generation == INTEL_GEN_4 && (Dev.ChipInfo->IsMobile != 0) == Mobile(Chip), "chip");
-    Check(Dev.GttSize == 0x80000 && Dev.VidMmApertureSize == (256u << 20) - Dev.VidMmApertureOffset, "page table", (double)Dev.GttSize, Dev.VidMmApertureSize);
-    const ULONG* Gtt = Sim.Regs + 0x80000 / 4;
+    const bool Four = Is4(Chip);
+    if (Four) Check(Reg(0x2020) == 0x7F800007 && !(Reg(0x20C4) & 1) && IntelIs4Series(&Dev), "page table settings", Reg(0x2020));
+    Check(Dev.GttSize == (Four ? 0x100000u : 0x80000u) && Dev.VidMmApertureSize == (256u << 20) - Dev.VidMmApertureOffset, "page table", (double)Dev.GttSize, Dev.VidMmApertureSize);
+    const ULONG* Gtt = Table();
     Check(Gtt[Dev.VidMmApertureOffset >> 12] == Dev.ScratchPagePte && Gtt[0xFFFF] == Dev.ScratchPagePte, "empty pages");
     Check((Gtt[Dev.RingGttOffset >> 12] & 1) && (Gtt[Dev.Pipes[0].CursorHwAddress >> 12] & 0xFFFFF001) == 0x01000001, "pages of the ring and the pointer");
-    Check(Reg(0x2080) == 0x01000000, "status page at its physical address", Reg(0x2080));
+    if (Four) Check(Reg(0x2080) == StatusPage && Gtt[StatusPage >> 12] == 0x01000001, "status page in the page table", Reg(0x2080));
+    else Check(Reg(0x2080) == 0x01000000, "status page at its physical address", Reg(0x2080));
     Check((Reg(0x203C) & 1) && (Reg(0x203C) & 0x1FF000) == Dev.RingSize - 4096 && Reg(0x2038) == Dev.RingGttOffset, "ring");
     Check(Reg(0x209C) == 0x00400040, "MI_MODE");
-    Check(Reg(0x6204) == (Mobile(Chip) ? 0x20000000u : 0x70810000u), "clock gating", Reg(0x6204));
+    CheckClockGating();
     Check(Reg(0x20A0) == ~Reg(0x20A8) && (Reg(0x20A0) & 0x42) == 0x42, "interrupt sources");
-    Check(Dev.StolenBase == 0x7F800000 && Dev.StolenSize == (8u << 20) - 0x80000 - 0x1000, "memory of the BIOS", Dev.StolenSize);
+    Check(Dev.StolenBase == 0x7F800000 && Dev.StolenSize == (Four ? 0 : (8u << 20) - 0x80000 - 0x1000), "memory of the BIOS", Dev.StolenSize);
+    Check(IntelHighestAddress(&Dev) == 0xFFFFFFFF, "highest address");
 
     // Pages of Windows
     PMDL Mdl = SimPages(3 * PAGE_SIZE);
@@ -210,8 +257,10 @@ static void Startup(USHORT Chip)
     free(Mdl);
     Check(!IntelHasStretch(&Dev) && !IntelCanSnoop(&Dev) && !IntelHasVideo(&Dev) && !IntelHasUnfencedTiles(&Dev) && !IntelIs945(&Dev), "what it cannot do");
     Check(IntelHwSavingCan(&Dev) == 0 && !Dev.OverlayPage && !Dev.Ops->RenderGdi, "nothing of the 3D pipeline");
+    const ULONG Empty = Dev.ScratchPagePte;
     IntelHwCleanup(&Dev);
     Check(!(Reg(0x203C) & 1) && !Reg(0x20A0) && !Reg(0x2080), "all off at the end");
+    if (Four) Check(Gtt[StatusPage >> 12] == Empty, "status page gone from the page table");
     NoFaults();
 }
 
@@ -249,6 +298,14 @@ static void Outputs(USHORT Chip)
         AllModes(0, INTEL_PORT_VGA, Now[0].Edid);
         AllModes(0, INTEL_PORT_VGA, NULL); // All standard ones
         IntelHwCleanup(&Dev);
+    }
+    if (Start(Chip, 0))
+    {
+        Check(!IntelHwFindMonitors(&Dev, Now), "no monitor");
+        Sim.VgaLoad = true;
+        Check(IntelHwFindMonitors(&Dev, Now) && Now[0].Connected && !Now[0].HasEdid, "monitor without an EDID");
+        IntelHwCleanup(&Dev);
+        NoFaults();
     }
     if (Start(Chip, VGA | DVI))
     {
@@ -295,6 +352,93 @@ static void Outputs(USHORT Chip)
         Check(!(Reg(PP) & 1) && !(Reg(PWM) & 0xFFFF), "panel off");
         IntelHwSetOutput(&Dev, INTEL_PORT_PANEL, TRUE);
         Check((Reg(PP) & 1) && (Reg(PWM) & 0xFFFF), "panel on again");
+        IntelHwCleanup(&Dev);
+        NoFaults();
+    }
+}
+
+// The 4 series with sockets that need no encoder
+static void OwnPorts(USHORT Chip)
+{
+    if (!Is4(Chip)) return;
+    for (int What : { VGA | OWN_B, VGA | OWN_C, VGA | EMPTY_B | OWN_C, VGA | OWN_B | DP, OWN_C | DP })
+    {
+        if (!Start(Chip, What)) continue;
+        const bool AtC = !(What & OWN_B);
+        Check(Dev.PipeCount == 2 && Dev.MonitorPorts[0] == INTEL_PORT_DVI && Dev.MonitorPorts[1] == INTEL_PORT_VGA && IntelCanClone(&Dev), "ports");
+        Check(Dev.SdvoPort == (AtC ? 0x61160u : 0x61140u), "port with the monitor", Dev.SdvoPort);
+        Check(IntelHwFindMonitors(&Dev, Now) && Now[0].HasEdid && (Now[1].Connected != 0) == ((What & VGA) != 0), "monitors");
+        Check(Gen4Seen() == (What & VGA ? 3u : 2u), "monitors that answer", Gen4Seen());
+        Check(IntelHwWatchMonitors(&Dev) && (Reg(0x61110) >> (AtC ? 28 : 29) & 1) && (Reg(0x61110) >> 9 & 1) && (Reg(0x20A0) >> 17 & 1), "waits for monitors", Reg(0x61110));
+        AllModes(0, INTEL_PORT_DVI, NULL);
+        Check(!(Reg(0x64200) >> 31), "DisplayPort off");
+        INTEL_DISPLAY_TIMING Fast = With(*IntelHwFindStandardTiming(1920, 1080));
+        Fast.PixelClockKHz = 170000;
+        Check(!Set(0, INTEL_PORT_DVI, Fast), "too fast for the port");
+        const INTEL_DISPLAY_TIMING One = With(*IntelHwFindStandardTiming(1920, 1080)), Two = With(*IntelHwFindStandardTiming(1280, 1024));
+        Check(Set(0, INTEL_PORT_DVI, One) && Set(1, INTEL_PORT_VGA, Two), "two pictures");
+        Show(0, Dev.VidMmApertureOffset, One.Pitch);
+        Show(1, Dev.VidMmApertureOffset + (16u << 20), Two.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        CheckPicture(1, INTEL_PORT_VGA, Two);
+        IntelHwStopPipe(&Dev, 0);
+        Check(!(Reg(Dev.SdvoPort) >> 31) && !(Reg(Pipes[0].Conf) >> 31), "first one stops");
+        CheckPicture(1, INTEL_PORT_VGA, Two);
+        Check(Set(0, INTEL_PORT_DVI | INTEL_PORT_VGA, Two), "one picture on both");
+        Show(0, Dev.VidMmApertureOffset, Two.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI | INTEL_PORT_VGA, Two);
+        IntelHwSetOutput(&Dev, INTEL_PORT_DVI, FALSE);
+        Check(!(Reg(Dev.SdvoPort) >> 31), "standby");
+        IntelHwSetOutput(&Dev, INTEL_PORT_DVI, TRUE);
+        CheckPicture(0, INTEL_PORT_DVI | INTEL_PORT_VGA, Two);
+        // Sleep and a reset
+        IntelHwSetPower(&Dev, FALSE, FALSE);
+        memset(Sim.Regs, 0, sizeof(Sim.Regs));
+        IntelHwSetPower(&Dev, TRUE, FALSE);
+        Check(Set(0, INTEL_PORT_DVI, One), "mode after sleep");
+        Show(0, Dev.VidMmApertureOffset, One.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        Check(NT_SUCCESS(Dev.Ops->Reset(&Dev)) && NT_SUCCESS(Dev.Ops->Restart(&Dev)), "reset");
+        Show(0, Dev.VidMmApertureOffset, One.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        // The processor of the monitor
+        SIM_DDC& d = Sim.Dvi[AtC].Ddc;
+        d.There = true;
+        for (int i = 0; i < 4; ++i) d.Answer[i] = (UCHAR)(0x11 * (i + 1));
+        UCHAR Data[4] = { 0x51, 0x82, 0x01, 0x10 };
+        Check(Now[0].Bus == (AtC ? 0x501Cu : 0x5020u) && NT_SUCCESS(IntelHwDdcWrite(&Dev, Now[0].Bus, Data, 4)) && d.Got.size() == 5, "DDC/CI write", Now[0].Bus);
+        Check(NT_SUCCESS(IntelHwDdcRead(&Dev, Now[0].Bus, FALSE, Data, 4)) && Data[0] == 0x11 && Data[3] == 0x44, "DDC/CI read", Data[0]);
+        // The monitor goes away
+        Sim.Dvi[AtC].Edid = NULL;
+        Check(Gen4Seen() == (What & VGA ? 1u : 0u), "unplugged");
+        Check((IntelHwFindMonitors(&Dev, Now) != 0) == ((What & VGA) != 0), "only VGA is left");
+        IntelHwCleanup(&Dev);
+        NoFaults();
+    }
+    // Nothing there at the start: the first port, for later
+    if (Start(Chip, EMPTY_B | VGA))
+    {
+        Check(Dev.PipeCount == 2 && Dev.SdvoPort == 0x61140, "port without a monitor", Dev.SdvoPort);
+        Check(IntelHwFindMonitors(&Dev, Now) && !Now[0].Connected && Now[1].Connected, "only VGA");
+        Sim.Dvi[0].Edid = Digital;
+        Check(IntelHwFindMonitors(&Dev, Now) && Now[0].HasEdid, "plugged in later");
+        const INTEL_DISPLAY_TIMING m = With(*IntelHwFindStandardTiming(1280, 1024));
+        Check(Set(0, INTEL_PORT_DVI, m), "its mode");
+        Show(0, Dev.VidMmApertureOffset, m.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, m);
+        IntelHwCleanup(&Dev);
+        NoFaults();
+    }
+    // An encoder that only has a TV next to a socket of its own
+    if (Start(Chip, VGA | OWN_C))
+    {
+        IntelHwCleanup(&Dev);
+        SimReset(Chip);
+        Sim.Vga = Analog;
+        Sim.Dvi[1].There = true;
+        Sim.Sdvo[0].There = true;
+        Sim.Sdvo[0].Outputs = 4;
+        Check(NT_SUCCESS(SimStart(&Dev)) && Dev.SdvoPort == 0x61160 && Dev.DviPins == 0x501C && Dev.Tv == INTEL_TV_NOWHERE, "TV encoder and a socket", Dev.SdvoPort);
         IntelHwCleanup(&Dev);
         NoFaults();
     }
@@ -501,7 +645,7 @@ static void Power(USHORT Chip)
         const INTEL_DISPLAY_TIMING m = With(*IntelHwFindStandardTiming(1024, 768));
         Check(Set(0, Port, m), "mode");
         Show(0, Dev.VidMmApertureOffset, m.Pitch);
-        ULONG* Gtt = Sim.Regs + 0x80000 / 4;
+        ULONG* Gtt = Table();
         const ULONG Entry = (Dev.VidMmApertureOffset >> 12) + 9, Light = Reg(PWM), Delays = Reg(0x61208);
         Gtt[Entry] = 0x55555001;
         IntelHwSetPower(&Dev, FALSE, FALSE);
@@ -516,8 +660,8 @@ static void Power(USHORT Chip)
         memset(Sim.Regs, 0, sizeof(Sim.Regs));
         IntelHwSetPower(&Dev, TRUE, FALSE);
         Check(Dev.Powered && Gtt[Entry] == 0x55555001 && Gtt[Entry + 1] == 0x77777001 && Reg(0x2020) == Dev.SavedPgtblCtl, "page table is back");
-        Check((Reg(0x203C) & 1) && Reg(0x2080) == 0x01000000 && Reg(0x209C) == 0x00400040 && Reg(0x20A0), "ring is back");
-        Check(Reg(0x6204) == (Mobile(Chip) ? 0x20000000u : 0x70810000u), "clock gating is back");
+        Check((Reg(0x203C) & 1) && Reg(0x2080) == (Is4(Chip) ? StatusPage : 0x01000000) && Reg(0x209C) == 0x00400040 && Reg(0x20A0), "ring is back");
+        CheckClockGating();
         if (What & PANEL_A) Check(Reg(0x61208) == Delays, "panel delays are back");
         Check(Set(0, Port, m), "mode after sleep");
         Show(0, Dev.VidMmApertureOffset, m.Pitch);
@@ -529,7 +673,8 @@ static void Power(USHORT Chip)
         IntelHwSubmitBlt(&Dev, 42, NULL);
         const ULONG Resets = Dev.Resets;
         Check(NT_SUCCESS(Dev.Ops->Reset(&Dev)) && Dev.Resets == Resets + 1, "reset");
-        Check(Sim.Resets.size() == 2 && Sim.Resets[0] == 1 && Sim.Resets[1] == 3, "render and then media");
+        Check(Sim.Resets.size() == (Is4(Chip) ? 3u : 2u) && Sim.Resets[0] == 1 && Sim.Resets[1] == 3 && Sim.Resets.back() == (Is4(Chip) ? 0xFF : 3), "render and then media");
+        Check(!(Reg(0x620C) & 0x10), "the clock of the video unit may stop again");
         Check(Dev.HwsCpuBase[GEN3_HWS_FENCE_INDEX] == 42 && (Reg(0x203C) & 1) && Reg(0x2030) == Dev.RingTail, "work counts as done");
         Check(NT_SUCCESS(Dev.Ops->Restart(&Dev)), "restart");
         Show(0, Dev.VidMmApertureOffset, m.Pitch);
@@ -602,6 +747,21 @@ static void Formulas()
 {
     Case = "formulas";
     Check(Gen4GttBytes(1) == 512 * 1024 && Gen4GttBytes(3) == 256 * 1024 && Gen4GttBytes(5) == 128 * 1024, "size of the page table");
+    Check(Gen4TableControl(0x7F80000F, 0x0130) == 0x7F800007 && Gen4TableControl(1, 0x0930) == 7 && Gen4TableControl(1, 0x0330) == 9 &&
+          Gen4TableControl(1, 0x0C30) == 9 && Gen4TableControl(1, 0x0A30) == 11 && Gen4TableControl(5, 0x0030) == 5, "size from the bridge");
+    Check(Gen4TableBytes(7) == 0x100000 && Gen4TableBytes(9) == 0x200000 && Gen4TableBytes(11) == 0x180000 && Gen4TableBytes(1) == 0x80000, "size of the later page table");
+    Check(Gen4PlaneLevel(148500, 1920, 4) == 49 && Gen4PlaneLevel(25175, 640, 4) == 57 && Gen4PlaneLevel(230000, 1920, 4) == 63, "FIFO levels");
+    Check(Gen4PointerLevel(148500, 1920, 2200) == 6 && Gen4PointerLevel(25175, 640, 800) == 6, "FIFO levels of the pointer", Gen4PointerLevel(148500, 1920, 2200), Gen4PointerLevel(25175, 640, 800));
+    // Every clock that something can ask for
+    static const struct { GEN4_CLOCK Kind; ULONG From, To; } Clocks[] =
+        { { GEN4_CLOCK_MONITOR, 22000, 400000 }, { GEN4_CLOCK_ENCODER, 100000, 200000 }, { GEN4_CLOCK_PANEL, 25000, 112000 }, { GEN4_CLOCK_PANEL_DUAL, 84000, 224000 } };
+    for (const auto& c : Clocks) for (ULONG k = c.From; k <= c.To; k += 250)
+    {
+        GEN3_PLL p;
+        const bool Ok = Gen4FindPll(c.Kind, k, &p) != 0;
+        Check(Ok, "clock of the 4 series", c.Kind, k);
+        if (Ok) Check(Near(96000.0 * (5 * (p.M1 + 2) + p.M2 + 2) / (p.N + 2) / (p.P1 * p.P2), k, 0.006), "exact clock", p.DotKHz, k);
+    }
     Check(Gen4PixelMultiplier(1) == 0 && Gen4PixelMultiplier(2) == 0x100 && Gen4PixelMultiplier(4) == 0x300, "multiplier");
     Check(Gen4FitPanel(1280, 800, 1280, 800, FALSE) == 0, "whole panel");
     Check(Gen4FitPanel(1024, 768, 1280, 800, FALSE) == 0x88000000 && Gen4FitPanel(1280, 720, 1280, 800, TRUE) == 0xAC000000, "bars");
@@ -631,6 +791,7 @@ int main(int Count, char**)
     {
         Startup(Chip);
         Outputs(Chip);
+        OwnPorts(Chip);
         Flips(Chip);
         Ring(Chip);
         Pointer(Chip);

@@ -48,7 +48,7 @@ static const INTEL_CHIP_INFO g_IntelChipTable[] =
     { PCI_DEVICE_ID_INTEL_PNV_D,  INTEL_GEN_3, FALSE, TRUE,  TRUE, TRUE,  TRUE,  TRUE,  FALSE, "Intel GMA 3150 (Pineview Desktop)" },
     { PCI_DEVICE_ID_INTEL_PNV_M,  INTEL_GEN_3, TRUE,  TRUE,  TRUE, TRUE,  TRUE,  TRUE,  FALSE, "Intel GMA 3150 (Pineview Mobile)" },
 
-    // Gen 4 (965 family). The page table is in the upper half of BAR 0. The mobile chips do have a TV
+    // Gen 4 (965 family). The page table is in the same BAR as the registers. The mobile chips do have a TV
     // encoder, but nothing drives it yet.
     { PCI_DEVICE_ID_INTEL_946GZ,  INTEL_GEN_4, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA 3000 (946GZ)" },
     { PCI_DEVICE_ID_INTEL_Q965,   INTEL_GEN_4, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA 3000 (Q965)" },
@@ -56,6 +56,15 @@ static const INTEL_CHIP_INFO g_IntelChipTable[] =
     { PCI_DEVICE_ID_INTEL_G35,    INTEL_GEN_4, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA X3500 (G35)" },
     { PCI_DEVICE_ID_INTEL_GM965,  INTEL_GEN_4, TRUE,  FALSE, FALSE, FALSE, TRUE, TRUE,  FALSE, "Intel GMA X3100 (GM965)" },
     { PCI_DEVICE_ID_INTEL_GME965, INTEL_GEN_4, TRUE,  FALSE, FALSE, FALSE, TRUE, TRUE,  FALSE, "Intel GMA X3100 (GME965)" },
+
+    // The 4 series, see IntelIs4Series
+    { PCI_DEVICE_ID_INTEL_4_E,    INTEL_GEN_4, FALSE, FALSE, FALSE, TRUE,  TRUE, FALSE, FALSE, "Intel GMA X4500 (4 series)" },
+    { PCI_DEVICE_ID_INTEL_Q45,    INTEL_GEN_4, FALSE, FALSE, FALSE, TRUE,  TRUE, FALSE, FALSE, "Intel GMA X4500 (Q43/Q45)" },
+    { PCI_DEVICE_ID_INTEL_G45,    INTEL_GEN_4, FALSE, FALSE, FALSE, TRUE,  TRUE, FALSE, FALSE, "Intel GMA X4500 (G43/G45)" },
+    { PCI_DEVICE_ID_INTEL_G41,    INTEL_GEN_4, FALSE, FALSE, FALSE, TRUE,  TRUE, FALSE, FALSE, "Intel GMA X4500 (G41)" },
+    { PCI_DEVICE_ID_INTEL_B43,    INTEL_GEN_4, FALSE, FALSE, FALSE, TRUE,  TRUE, FALSE, FALSE, "Intel GMA X4500 (B43)" },
+    { PCI_DEVICE_ID_INTEL_B43_2,  INTEL_GEN_4, FALSE, FALSE, FALSE, TRUE,  TRUE, FALSE, FALSE, "Intel GMA X4500 (B43)" },
+    { PCI_DEVICE_ID_INTEL_GM45,   INTEL_GEN_4, TRUE,  FALSE, FALSE, TRUE,  TRUE, TRUE,  FALSE, "Intel GMA 4500MHD (GM45)" },
 };
 
 // Standard VESA DMT / CEA modes at 60 Hz. A display without an EDID is offered all of them,
