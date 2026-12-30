@@ -27,6 +27,7 @@
 struct GEN4_EXEC_VALIDATOR
 {
     bool Is4Series;
+    bool OwnKernels = false; // Host tests of GDI streams, which have their programs with the tables
 
     const UINT32* Words; // Commands, and tables from Tables on
     UINT32 Commands, Tables, StateBytes;
@@ -92,7 +93,7 @@ struct GEN4_EXEC_VALIDATOR
     bool Kernel(UINT32 state) const
     {
         const IGFX_EXEC_RELOC* r = Find(Tables + state / 4);
-        return r && r->Buffer != IGFX_EXEC_STATE;
+        return r && (OwnKernels || r->Buffer != IGFX_EXEC_STATE);
     }
 
     bool PipelinedPointers(UINT32 at) const

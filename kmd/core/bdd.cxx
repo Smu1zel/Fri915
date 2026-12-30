@@ -643,7 +643,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             // GDI hardware acceleration, which is what makes this a WDDM 1.1 driver.
             // The 3D pipeline cannot sample the surface it draws to. The blitter can.
             // Vista draws GDI with the CPU, and these bits are reserved there.
-            if (!g_IsVista && m_HwDevice.Ops->RenderGdi != NULL)
+            if (!g_IsVista && IntelHasGdi(&m_HwDevice))
             {
                 pDriverCaps->PresentationCaps.SupportKernelModeCommandBuffer = 1;
                 pDriverCaps->PresentationCaps.SupportAllBltRops = 1;
@@ -653,7 +653,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
                 pDriverCaps->PresentationCaps.NoSameBitmapOverlappedAlphaBlend = 1;
                 pDriverCaps->PresentationCaps.NoSameBitmapOverlappedStretchBlt = 1;
                 pDriverCaps->PresentationCaps.AlignmentShift = 6;        // 64-byte pitches
-                pDriverCaps->PresentationCaps.MaxTextureWidthShift = 0;  // 2048 texels
+                pDriverCaps->PresentationCaps.MaxTextureWidthShift = IntelHasStateStreams(&m_HwDevice) ? 2 : 0; // 8192 or 2048 texels
                 pDriverCaps->PresentationCaps.MaxTextureHeightShift = 0;
             }
             pDriverCaps->MaxQueuedFlipOnVSync = 1;

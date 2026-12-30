@@ -153,6 +153,7 @@ struct INTEL_OVERLAY
 struct INTEL_GDI_STREAM
 {
     ULONG   Words, Relocs;
+    ULONG   Selfs, SelfAddress; // As in INTEL_BLT. Words counts the list as well.
     BOOLEAN Ready; // Every address is known
     BOOLEAN Full;  // Go on at Next, a MultipassOffset, in another DMA buffer
     ULONG   Next;
@@ -475,6 +476,21 @@ static __inline bool IntelCanSnoop(_In_ const INTEL_HW_DEVICE* Dev)
 static __inline bool IntelHasStateStreams(_In_ const INTEL_HW_DEVICE* Dev)
 {
     return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation >= INTEL_GEN_4 && !Dev->MemoryBeyond;
+}
+
+// GDI acceleration, in the same kind of streams as the programs' ones
+static __inline bool IntelHasGdi(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->Ops != NULL && Dev->Ops->RenderGdi != NULL && Dev->ChipInfo != NULL &&
+           (Dev->ChipInfo->Generation == INTEL_GEN_3 || IntelHasStateStreams(Dev));
+}
+
+// Where a stream lies for the GPU, or zero if nobody knows yet
+static __inline ULONG IntelStreamAddress(_In_ const INTEL_HW_DEVICE* Dev, _In_ UINT SegmentId, _In_ PHYSICAL_ADDRESS Address, _In_ ULONG Start, _In_ ULONG Bytes)
+{
+    const ULONG low = Address.LowPart, limit = Dev->VidMmApertureSize;
+    if (SegmentId != 1 || Address.HighPart || low > limit || Start > limit - low || Bytes > limit - low - Start) return 0;
+    return Dev->VidMmApertureOffset + low + Start;
 }
 
 static __inline ULONG IntelMaxRelocs(_In_ const INTEL_HW_DEVICE* Dev)

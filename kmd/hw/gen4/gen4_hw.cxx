@@ -1975,7 +1975,7 @@ static const INTEL_HW_OPS g_Gen4HwOps =
     NULL, // OverlayValid
     Gen4LayoutStream,
     Gen4FinishStream,
-    NULL  // RenderGdi
+    Gen4RenderGdi
 };
 
 const INTEL_HW_OPS* Gen4GetHwOps(VOID)

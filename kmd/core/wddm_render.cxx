@@ -64,17 +64,18 @@ static ULONG GetBppForD3dFormat(_In_ D3DDDIFORMAT Format)
 
 // Must a window of this size live in system memory instead of a texture?
 //
-// One that is larger than a texture, 2048 on this chip, always does. If it had a texture before, the
+// One that is larger than a texture, 2048 on Gen 3, always does. If it had a texture before, the
 // compositor of Windows 7 goes on showing the old area only, so it must not have had one:
 // - While both monitors together are larger than a texture, any window can become so. Then none gets one.
 // - The background grows when a second monitor comes, so it never gets one. It has the size of everything
 //   that Windows shows on both monitors, now or a few seconds ago, as Windows first asks for one with the
 //   old size after a mode change.
+// The textures of Gen 4 are large enough for any two monitors.
 BOOLEAN BASIC_DISPLAY_DRIVER::IsMemoryWindow(ULONG Width, ULONG Height)
 {
     PAGED_CODE();
 
-    if (ChildCount() < 2) return FALSE;
+    if (ChildCount() < 2 || IntelHasStateStreams(&m_HwDevice)) return FALSE;
     IGFX_DESKTOP Now = { 0, 0, 0, 0 };
     for (ULONG i = 0; i < m_HwDevice.PipeCount; ++i)
     {
@@ -595,6 +596,45 @@ static bool DescribeBltSurface(const DXGK_ALLOCATIONLIST& entry, INTEL_BLT_SURFA
     return entry.SegmentId == 1 && !entry.PhysicalAddress.HighPart && IntelBltSurfaceValid(s, limit);
 }
 
+// Gen 4 scales a copy the way it does for GDI.
+NTSTATUS BASIC_DISPLAY_DRIVER::PresentByGdi(_Inout_ DXGKARG_PRESENT* p)
+{
+    PAGED_CODE();
+    DXGK_RENDERKM_COMMAND command = {};
+    command.OpCode = DXGK_GDIOP_STRETCHBLT;
+    command.CommandSize = sizeof(command);
+    DXGK_GDIARG_STRETCHBLT& a = command.Command.StretchBlt;
+    a.SrcRect = p->SrcRect;
+    a.DstRect = p->DstRect;
+    a.SrcAllocationIndex = DXGK_PRESENT_SOURCE_INDEX;
+    a.DstAllocationIndex = DXGK_PRESENT_DESTINATION_INDEX;
+    a.NumSubRects = p->SubRectCnt;
+    a.pSubRects = const_cast<RECT*>(p->pDstSubRects);
+
+    // MultipassOffset is the next rectangle for both.
+    DXGKARG_RENDER args = {};
+    args.pCommand = &command;
+    args.CommandLength = sizeof(command);
+    args.pDmaBuffer = p->pDmaBuffer;
+    args.DmaSize = p->DmaSize;
+    args.pDmaBufferPrivateData = p->pDmaBufferPrivateData;
+    args.DmaBufferPrivateDataSize = p->DmaBufferPrivateDataSize;
+    args.pAllocationList = p->pAllocationList;
+    args.AllocationListSize = DXGK_PRESENT_MAX_INDEX + 1;
+    args.pPatchLocationListOut = p->pPatchLocationListOut;
+    args.PatchLocationListOutSize = p->PatchLocationListOutSize;
+    args.MultipassOffset = p->MultipassOffset;
+    args.DmaBufferSegmentId = p->DmaBufferSegmentId;
+    args.DmaBufferPhysicalAddress = p->DmaBufferPhysicalAddress;
+    if (p->MultipassOffset > 0xffff) return STATUS_INVALID_PARAMETER;
+    const NTSTATUS status = RenderKm(&args);
+    p->pDmaBuffer = args.pDmaBuffer;
+    p->pDmaBufferPrivateData = args.pDmaBufferPrivateData;
+    p->pPatchLocationListOut = args.pPatchLocationListOut;
+    p->MultipassOffset = args.MultipassOffset;
+    return status;
+}
+
 NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRESENT* p)
 {
     PAGED_CODE();
@@ -661,7 +701,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
         if (b->Turn || b->Src.Map != b->Dst.Map || (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
             (LONGLONG)s.bottom - s.top != (LONGLONG)d.bottom - d.top)
         {
-            if (!IntelHasStretch(&m_HwDevice)) return STATUS_ILLEGAL_INSTRUCTION;
+            if (!IntelHasStretch(&m_HwDevice))
+                return b->Turn || b->Src.Map || b->Dst.Map || !IntelHasGdi(&m_HwDevice) ? STATUS_ILLEGAL_INSTRUCTION : PresentByGdi(p);
             b->Copy = INTEL_BLT_STRETCH;
             b->From = s;
             b->To = d;
@@ -803,14 +844,6 @@ static void PlacePicture(INTEL_BLT_PICTURE& p, const DXGK_ALLOCATIONLIST* list, 
     p.PrimaryOffset = list[p.Primary].PhysicalAddress.LowPart;
 }
 
-// Where a stream lies for the GPU, or zero if nobody knows yet
-static ULONG StreamAddress(_In_ const INTEL_HW_DEVICE* Dev, _In_ UINT SegmentId, _In_ PHYSICAL_ADDRESS Address, _In_ ULONG Start, _In_ ULONG Bytes)
-{
-    const ULONG low = Address.LowPart, limit = Dev->VidMmApertureSize;
-    if (SegmentId != 1 || Address.HighPart || low > limit || Start > limit - low || Bytes > limit - low - Start) return 0;
-    return Dev->VidMmApertureOffset + low + Start;
-}
-
 // General command stream. User memory is read exactly once, into a kernel copy.
 // Only that copy is validated and written to the DMA buffer.
 NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
@@ -942,7 +975,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
         // VidSch skips Patch when every address given here is still current.
         b->ExecReady = 1;
         UINT32* self = words + stream.WordCount;
-        b->SelfAddress = StreamAddress(&m_HwDevice, p->DmaBufferSegmentId, p->DmaBufferPhysicalAddress, 0, batchBytes);
+        b->SelfAddress = IntelStreamAddress(&m_HwDevice, p->DmaBufferSegmentId, p->DmaBufferPhysicalAddress, 0, batchBytes);
         UINT patches = 0;
         for (UINT i = 0; i < relocCount; ++i)
         {
@@ -1074,7 +1107,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
 NTSTATUS BASIC_DISPLAY_DRIVER::RenderKm(_Inout_ DXGKARG_RENDER* p)
 {
     PAGED_CODE();
-    if (!p || !p->pCommand || !p->pAllocationList || !m_HwDevice.Ops || !m_HwDevice.Ops->RenderGdi)
+    if (!p || !p->pCommand || !p->pAllocationList || !IntelHasGdi(&m_HwDevice))
         return STATUS_INVALID_PARAMETER;
     if (!p->pDmaBuffer || p->DmaSize < 4 * sizeof(ULONG) || !p->pDmaBufferPrivateData ||
         p->DmaBufferPrivateDataSize < sizeof(INTEL_BLT) || !p->pPatchLocationListOut)
@@ -1090,6 +1123,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderKm(_Inout_ DXGKARG_RENDER* p)
     b->Count = stream.Relocs; // Addresses, not rectangles
     b->ExecBytes = stream.Words * sizeof(ULONG);
     b->ExecReady = stream.Ready;
+    b->SelfCount = stream.Selfs;
+    b->SelfAddress = stream.SelfAddress;
     for (ULONG i = 0; stream.Ready && i < stream.Relocs; ++i)
     {
         const DXGK_ALLOCATIONLIST& entry = p->pAllocationList[p->pPatchLocationListOut[i].AllocationIndex];
@@ -1250,7 +1285,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* p)
             if (entry.WriteOperation) IntelBltAddWrite(*b, entry.PhysicalAddress.LowPart);
         }
         PlacePicture(b->Picture, p->pAllocationList, p->AllocationListSize);
-        const ULONG address = StreamAddress(&m_HwDevice, p->DmaBufferSegmentId, p->DmaBufferPhysicalAddress, start, end - start);
+        const ULONG address = IntelStreamAddress(&m_HwDevice, p->DmaBufferSegmentId, p->DmaBufferPhysicalAddress, start, end - start);
         if (b->SelfCount && address != b->SelfAddress)
         {
             // The DMA buffer has moved, or nobody knew where it was.

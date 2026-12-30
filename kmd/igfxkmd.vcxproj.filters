@@ -58,6 +58,10 @@
     <ClInclude Include="core\acpi_brightness.hxx"><Filter>Core</Filter></ClInclude>
     <ClInclude Include="hw\intel_hw.hxx"><Filter>Hardware</Filter></ClInclude>
     <ClInclude Include="hw\intel_blt.hxx"><Filter>Hardware</Filter></ClInclude>
+    <ClInclude Include="hw\intel_gdi.hxx"><Filter>Hardware</Filter></ClInclude>
+    <ClInclude Include="hw\intel_gdi_stream.hxx"><Filter>Hardware</Filter></ClInclude>
+    <ClInclude Include="hw\gen4\gen4_gdi.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
+    <ClInclude Include="hw\gen4\gen4_gdi_shaders.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
     <ClInclude Include="hw\intel_render.hxx"><Filter>Hardware</Filter></ClInclude>
     <ClInclude Include="hw\gen3\gen3_blt.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3\gen3_exec.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>

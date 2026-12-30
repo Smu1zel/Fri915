@@ -3,6 +3,7 @@
 // sleep, resets and the light of a panel. The checks decode the registers by themselves.
 // Build it with gen4-test.cmd. -v shows the messages of the driver.
 #include "sim.h"
+#include "bdd.hxx"
 #include "gen4_regs.hxx"
 #include "gen4_timing.hxx"
 #include "gen4_exec.hxx"
@@ -258,7 +259,7 @@ static void Startup(USHORT Chip)
     Check(Gtt[At / 4096] == Dev.ScratchPagePte, "unmap");
     free(Mdl);
     Check(!IntelHasStretch(&Dev) && !IntelCanSnoop(&Dev) && !IntelHasVideo(&Dev) && !IntelHasUnfencedTiles(&Dev) && !IntelIs945(&Dev), "what it cannot do");
-    Check(IntelHwSavingCan(&Dev) == 0 && !Dev.OverlayPage && !Dev.Ops->RenderGdi, "nothing of the 3D pipeline");
+    Check(IntelHwSavingCan(&Dev) == 0 && !Dev.OverlayPage && IntelHasGdi(&Dev), "no overlay, but GDI");
     const ULONG Empty = Dev.ScratchPagePte;
     IntelHwCleanup(&Dev);
     Check(!(Reg(0x203C) & 1) && !Reg(0x20A0) && !Reg(0x2080), "all off at the end");
@@ -701,6 +702,85 @@ struct DRAWING
     }
 };
 
+// Does the driver put the parts of a stream for GDI where its addresses say?
+static void GdiStream()
+{
+    static ULONG Dma[208 * 256];
+    static D3DDDI_PATCHLOCATIONLIST Patches[64];
+    IGFX_ALLOCATION Surfaces[2] = {};
+    DXGK_ALLOCATIONLIST List[2] = {};
+    for (int i = 0; i < 2; ++i)
+    {
+        Surfaces[i].Width = Surfaces[i].Height = 256;
+        Surfaces[i].Pitch = 1024;
+        Surfaces[i].BitsPerPixel = 32;
+        Surfaces[i].Size = 256 * 1024;
+        List[i].hDeviceSpecificAllocation = &Surfaces[i];
+        List[i].SegmentId = 1;
+        List[i].PhysicalAddress.LowPart = (i + 1) << 20;
+    }
+    RECT All = { 0, 0, 256, 256 }, Half = { 0, 0, 128, 128 };
+    DXGK_RENDERKM_COMMAND Commands[2] = {};
+    Commands[0].OpCode = DXGK_GDIOP_COLORFILL;
+    Commands[0].CommandSize = Commands[1].CommandSize = sizeof(Commands[0]);
+    Commands[0].Command.ColorFill.DstRect = All;
+    Commands[0].Command.ColorFill.NumSubRects = 1;
+    Commands[0].Command.ColorFill.pSubRects = &All;
+    Commands[0].Command.ColorFill.Rop = DXGK_GDIROPCF_PATCOPY;
+    Commands[1].OpCode = DXGK_GDIOP_STRETCHBLT;
+    Commands[1].Command.StretchBlt.SrcRect = Half;
+    Commands[1].Command.StretchBlt.DstRect = All;
+    Commands[1].Command.StretchBlt.SrcAllocationIndex = 1;
+    Commands[1].Command.StretchBlt.NumSubRects = 1;
+    Commands[1].Command.StretchBlt.pSubRects = &All;
+
+    DXGKARG_RENDER Args = {};
+    Args.pCommand = Commands;
+    Args.CommandLength = sizeof(Commands[0]);
+    Args.pDmaBuffer = Dma;
+    Args.DmaSize = sizeof(Dma);
+    Args.DmaBufferSegmentId = 1;
+    Args.DmaBufferPhysicalAddress.LowPart = 0x300000;
+    Args.pAllocationList = List;
+    Args.AllocationListSize = 2;
+    Args.pPatchLocationListOut = Patches;
+    Args.PatchLocationListOutSize = RTL_NUMBER_OF(Patches);
+    INTEL_GDI_STREAM Stream;
+    Check(NT_SUCCESS(Dev.Ops->RenderGdi(&Dev, &Args, &Stream)) && Stream.Words == 8 && Stream.Relocs == 1 && !Stream.Selfs && Stream.Ready && !Stream.Full, "a fill alone");
+    Check(Dma[4] == Dev.VidMmApertureOffset + (1 << 20) && Dma[6] == GEN4_MI_BATCH_BUFFER_END, "its words", Dma[4]);
+
+    memset(Dma, 0xCC, sizeof(Dma));
+    Args.CommandLength = sizeof(Commands);
+    Check(NT_SUCCESS(Dev.Ops->RenderGdi(&Dev, &Args, &Stream)) && Stream.Relocs == 3 && Stream.Selfs > 8 && Stream.Ready && !Stream.Full, "with a stretch");
+    const ULONG Base = Dev.VidMmApertureOffset + 0x300000, Bytes = Stream.Words * 4;
+    Check(Stream.SelfAddress == Base && Bytes < sizeof(Dma) && Dma[Stream.Words] == 0xCCCCCCCC, "size", Stream.Words);
+    ULONG End = 0;
+    while (End < 1024 && Dma[End] != GEN4_MI_BATCH_BUFFER_END) ++End;
+    Check(End > 6 && End < 1024 && Stream.Words > 1024, "end of the commands", End);
+    // Every listed word has an address behind the commands. The rest is none of ours.
+    bool Inside = true;
+    ULONG Bases = 0;
+    for (ULONG i = Stream.Words - Stream.Selfs; i < Stream.Words; ++i)
+    {
+        const ULONG Word = Dma[i];
+        if (Word >= Stream.Words - Stream.Selfs || (Word >= End && Word < 1024)) { Inside = false; break; }
+        if (Dma[Word] < Base + 4096 || Dma[Word] >= Base + Bytes) Inside = false;
+        if (Dma[Word] == Base + 4096 + 1) ++Bases;
+    }
+    Check(Inside && Bases == 1, "addresses in the stream", Bases);
+    for (ULONG i = 0; i < Stream.Relocs; ++i)
+    {
+        const ULONG Word = Patches[i].PatchOffset / 4;
+        Check(Word < Stream.Words && (!i || Word > 1024) && Dma[Word] == Dev.VidMmApertureOffset + ((Patches[i].AllocationIndex + 1) << 20) + Patches[i].AllocationOffset,
+              "address of a surface", i, Word);
+    }
+
+    // Too small for the tables: nothing, and Windows has to come with a larger one.
+    Args.DmaSize = 16384;
+    Check(Dev.Ops->RenderGdi(&Dev, &Args, &Stream) == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER, "small buffer");
+    NoFaults();
+}
+
 static void Streams(USHORT Chip)
 {
     if (!Start(Chip, VGA)) return;
@@ -719,6 +799,7 @@ static void Streams(USHORT Chip)
         Check(RunRing(Before, &Rects, &Interrupts, &Flushed) == Fence && Interrupts == 1, "fence after a stream", Fence);
         Check(Batch == Blt.ExecAddress && !Rects, "address of the stream", Batch);
     }
+    GdiStream();
 
 #define REFUSED(What, ...) do { static DRAWING d; d = DRAWING(); __VA_ARGS__; Check(!d.Passes(), "refuses " What); } while (0)
 #define ACCEPTED(What, ...) do { static DRAWING d; d = DRAWING(); __VA_ARGS__; Check(d.Passes(), What, d.Stream.BadWord); } while (0)

@@ -8,7 +8,7 @@ Module Name:
 
 Abstract:
 
-    Command streams for Gen 4.
+    Command streams of programs and of GDI for Gen 4. See the end of INTEL_HW_OPS.
 
 --*/
 
@@ -22,5 +22,7 @@ BOOLEAN Gen4FinishStream(_In_ const INTEL_HW_DEVICE* Dev, _Inout_ INTEL_STREAM* 
 
 // Ends the commands of a stream that is good, and clears what lies between them and the tables.
 VOID Gen4EndStream(_Inout_ INTEL_STREAM* Stream);
+
+NTSTATUS Gen4RenderGdi(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDER* Args, _Out_ INTEL_GDI_STREAM* Stream);
 
 #endif // _GEN4_RENDER_HXX_
