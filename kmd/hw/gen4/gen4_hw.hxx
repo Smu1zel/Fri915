@@ -48,4 +48,54 @@ VOID Gen4InitClockGating(_In_ const INTEL_HW_DEVICE* Dev);
 VOID Gen4GetChipsetFlush(_Out_writes_(2) ULONG* Value);
 VOID Gen4RestoreChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev);
 
+// ---- Also for Gen 5, whose ring, planes and page table are those of the 4 series ----
+
+VOID Gen4SleepMs(_In_ ULONG Milliseconds);
+// Finds and maps the registers and the aperture
+NTSTATUS Gen4MapRegisters(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo, _In_ ULONG MinSize);
+NTSTATUS Gen4InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev);
+typedef VOID (*GEN4_PROGRAM_RING)(_Inout_ INTEL_HW_DEVICE* Dev);
+NTSTATUS Gen4InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev, _In_ GEN4_PROGRAM_RING ProgramRing);
+BOOLEAN Gen4MemoryBeyond(_In_ const INTEL_HW_DEVICE* Dev);
+// The last part of the cleanup, when there are no more interrupts
+VOID Gen4Release(_Inout_ INTEL_HW_DEVICE* Dev);
+VOID Gen4ReadState(_In_ const INTEL_HW_DEVICE* Dev, _Out_ INTEL_GPU_STATE* State);
+
+// What tells Windows that work is done. Slot is a place in the status page.
+#define GEN4_FENCE_WORDS 6u
+struct GEN4_FENCE
+{
+    ULONG Words; // An even number
+    VOID (*Emit)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_ ULONG Slot);
+};
+VOID Gen4RingEmit(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Dword);
+NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt, _In_ ULONG FenceSlot,
+                          _In_ const GEN4_FENCE* Fence);
+ULONG Gen4ReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev);
+
+static __inline bool Gen4PipeRuns(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
+{
+    return (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE) != 0;
+}
+
+static __inline BOOLEAN Gen4VBlankWanted(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
+{
+    return Dev->VSyncEnabled || P->Flip.Watch;
+}
+
+// Flips. The interrupt handler takes this lock as well. Unhold and WriteSurface need it held.
+KIRQL Gen4LockFlip(_Inout_ INTEL_HW_DEVICE* Dev);
+VOID Gen4UnlockFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ KIRQL OldIrql);
+VOID Gen4Unhold(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P);
+VOID Gen4WriteSurface(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P, _In_ const GEN3_PICTURE& Picture);
+VOID Gen4LetGo(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P);
+VOID Gen4ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ ULONG Offset);
+VOID Gen4StopFlips(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P);
+VOID Gen4ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ BOOLEAN Visible);
+ULONG Gen4GetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe);
+
+NTSTATUS Gen4GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ PMDL Mdl, _In_ ULONG MdlPageOffset,
+                         _In_ ULONG PageCount, _In_ BOOLEAN Snooped);
+NTSTATUS Gen4GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG ApertureByteOffset, _In_ ULONG PageCount);
+
 #endif // _GEN4_HW_HXX_

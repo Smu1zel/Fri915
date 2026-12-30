@@ -9,7 +9,7 @@ Module Name:
 Abstract:
 
     Generation-agnostic Intel PCI IDs and common display register offsets
-    shared across Intel Gen 3 and Gen 4 display engines.
+    shared across Intel Gen 3 to Gen 5 display engines.
 
 Environment:
 
@@ -76,6 +76,10 @@ Notes:
 #define PCI_DEVICE_ID_INTEL_G41     0x2E32
 #define PCI_DEVICE_ID_INTEL_B43     0x2E42
 #define PCI_DEVICE_ID_INTEL_B43_2   0x2E92
+
+// Intel Gen 5 PCI Device IDs, the same function
+#define PCI_DEVICE_ID_INTEL_ILK_D   0x0042
+#define PCI_DEVICE_ID_INTEL_ILK_M   0x0046
 
 // Common GTT / Page Table Control
 #define INTEL_REG_PGTBL_CTL         0x02020

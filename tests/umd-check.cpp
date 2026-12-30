@@ -2,8 +2,8 @@
 // no graphics hardware:
 //   umd-check pixels [dll]   draws with softpipe and checks the results
 //   umd-check streams [dll]  runs the i915 driver and passes every command
-//                            stream through the kernel's validator. With "gen4"
-//                            behind the name it is the crocus driver.
+//                            stream through the kernel's validator. With "gen4" or
+//                            "gen5" behind the name it is the crocus driver.
 //   umd-check threads [dll]  the same, and deletes vertex shaders and devices
 //                            while they are compiled. "exit" ends in the middle.
 // "vista" as the last argument tells the driver that this is Windows Vista.
@@ -22,13 +22,15 @@
 #include <d3dumddi.h>
 #include "../kmd/hw/gen3/gen3_video.hxx"
 #include "../kmd/hw/gen4/gen4_exec.hxx"
+#include "../kmd/hw/gen5/gen5_exec.hxx"
 
 #ifndef MAKEFOURCC
 #define MAKEFOURCC(a, b, c, d) ((DWORD)(a) | ((DWORD)(b) << 8) | ((DWORD)(c) << 16) | ((DWORD)(d) << 24))
 #endif
 
 static bool pixels, raw_caps, threads;
-static bool gen4;  // A G45
+static bool gen4;  // A G45, or with gen5 a Westmere
+static bool gen5;
 static bool tiles; // What the kernel driver says about tiled surfaces
 static int failures, checks;
 static const char* step = "start";
@@ -161,6 +163,11 @@ static bool gen4_valid(const IGFX_EXEC_COMMAND* h, const UINT32* words, const IN
     memcpy(&all[start], words + commands, state * 4);
     std::vector<IGFX_EXEC_RELOC> relocs(from, from + h->RelocCount);
     for (size_t i = 0; i < relocs.size(); ++i) if (relocs[i].Word >= commands) relocs[i].Word += start - commands;
+    if (gen5)
+    {
+        GEN5_EXEC_VALIDATOR v;
+        return v.Run(&all[0], commands, start, state, relocs.data(), h->RelocCount, buffers, count, bad);
+    }
     GEN4_EXEC_VALIDATOR v;
     v.Is4Series = true;
     return v.Run(&all[0], commands, start, state, relocs.data(), h->RelocCount, buffers, count, bad);
@@ -239,7 +246,7 @@ static HRESULT APIENTRY cbSetDisplayMode(HANDLE, const D3DDDICB_SETDISPLAYMODE*)
 static HRESULT APIENTRY cbQuery(HANDLE, const D3DDDICB_QUERYADAPTERINFO* q)
 {
     IGFX_ADAPTER_INFO info = {0x8086, 0x29b2, 2, 3, 247u << 20, IGFX_FEATURE_TILES | IGFX_FEATURE_PICTURES | IGFX_FEATURE_VIDEO};
-    if (gen4) info = {0x8086, 0x2e12, 3, 4, 240u << 20, IGFX_FEATURE_STATE |
+    if (gen4) info = {0x8086, gen5 ? 0x0042u : 0x2e12u, 3, gen5 ? 5u : 4u, 240u << 20, IGFX_FEATURE_STATE |
                       (IGFX_SWIZZLE_9_10 | IGFX_SWIZZLE_9 << 4) << IGFX_FEATURE_SWIZZLE_SHIFT};
     memcpy(q->pPrivateDriverData, &info, tiles ? sizeof(info) : IGFX_ADAPTER_INFO_MIN_SIZE);
     return S_OK;
@@ -1299,7 +1306,8 @@ int main(int argc, char** argv)
     pixels = argc > 1 && !strcmp(argv[1], "pixels");
     raw_caps = argc > 3 && !strcmp(argv[3], "caps");
     tiles = argc <= 3 || strcmp(argv[3], "linear");
-    gen4 = argc > 3 && !strcmp(argv[3], "gen4");
+    gen5 = argc > 3 && !strcmp(argv[3], "gen5");
+    gen4 = gen5 || (argc > 3 && !strcmp(argv[3], "gen4"));
     threads = argc > 1 && !strcmp(argv[1], "threads");
     if (threads) SetEnvironmentVariableA("FRI915_SHADER_CACHE", "0");
     SetUnhandledExceptionFilter(crashed);

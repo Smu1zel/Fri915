@@ -20,4 +20,7 @@ Abstract:
 VOID Gen4LayoutStream(_Inout_ INTEL_STREAM* Stream, _In_ BOOLEAN Video);
 BOOLEAN Gen4FinishStream(_In_ const INTEL_HW_DEVICE* Dev, _Inout_ INTEL_STREAM* Stream);
 
+// Ends the commands of a stream that is good, and clears what lies between them and the tables.
+VOID Gen4EndStream(_Inout_ INTEL_STREAM* Stream);
+
 #endif // _GEN4_RENDER_HXX_

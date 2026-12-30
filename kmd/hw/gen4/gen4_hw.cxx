@@ -67,12 +67,9 @@ Notes:
 static_assert(GEN3_GTT_RING_OFFSET + GEN3_RING_SIZE <= GEN3_GTT_CURSOR_OFFSET &&
               GEN3_GTT_CURSOR_OFFSET + GEN3_CURSOR_SIZE <= GEN3_GTT_HWS_OFFSET, "GTT layout below the VidMm segment");
 
-static VOID Gen4ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ ULONG Offset);
-static VOID Gen4LetGo(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P);
-static VOID Gen4StopFlips(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P);
 #pragma code_seg("PAGE")
 
-static VOID Gen4SleepMs(_In_ ULONG Milliseconds)
+VOID Gen4SleepMs(_In_ ULONG Milliseconds)
 {
     PAGED_CODE();
 
@@ -102,7 +99,7 @@ static PMDL Gen4AllocatePages(_In_ SIZE_T Size, _In_ ULONG Flags)
     return Mdl;
 }
 
-static NTSTATUS Gen4InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
+NTSTATUS Gen4InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
@@ -158,7 +155,7 @@ static NTSTATUS Gen4InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS Gen4InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
+NTSTATUS Gen4InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev, _In_ GEN4_PROGRAM_RING ProgramRing)
 {
     PAGED_CODE();
 
@@ -243,11 +240,9 @@ static NTSTATUS Gen4InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
     }
     RtlZeroMemory((PVOID)Dev->RingCpuBase, GEN3_RING_SIZE);
 
-    Gen4ProgramRing(Dev);
+    ProgramRing(Dev);
     Dev->RingInitialized = TRUE;
-    IGFX_LOG_INFO("Gen4: PRB0 ready GTT=%x HWS=%x CTL=%x IER=%x",
-                  Dev->RingGttOffset, Dev->HwsHwAddress,
-                  IntelRead32(Dev, INTEL_REG_PRB0_CTL), IntelRead32(Dev, INTEL_REG_IER));
+    IGFX_LOG_INFO("PRB0 ready GTT=%x HWS=%x CTL=%x", Dev->RingGttOffset, Dev->HwsHwAddress, IntelRead32(Dev, INTEL_REG_PRB0_CTL));
     return STATUS_SUCCESS;
 }
 
@@ -293,7 +288,7 @@ VOID Gen4ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelPostingRead32(Dev, INTEL_REG_IER);
 }
 
-static VOID Gen4ReadState(_In_ const INTEL_HW_DEVICE* Dev, _Out_ INTEL_GPU_STATE* State)
+VOID Gen4ReadState(_In_ const INTEL_HW_DEVICE* Dev, _Out_ INTEL_GPU_STATE* State)
 {
     PAGED_CODE();
 
@@ -305,7 +300,7 @@ static VOID Gen4ReadState(_In_ const INTEL_HW_DEVICE* Dev, _Out_ INTEL_GPU_STATE
     State->InstDone = IntelRead32(Dev, GEN4_REG_INSTDONE);
     State->Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD);
     State->Tail = IntelRead32(Dev, INTEL_REG_PRB0_TAIL);
-    State->Isr = IntelRead32(Dev, INTEL_REG_ISR);
+    if (Dev->ChipInfo->Generation == INTEL_GEN_4) State->Isr = IntelRead32(Dev, INTEL_REG_ISR); // Later chips have it elsewhere
     State->PageErrors = IntelRead32(Dev, INTEL_REG_PGTBL_ER);
     const ULONG Head = (State->Head & GEN3_RING_HEAD_ADDR_MASK) / sizeof(ULONG);
     for (ULONG i = 0; i < RTL_NUMBER_OF(State->Ring); ++i)
@@ -453,12 +448,12 @@ static ULONG Gen4FindFlushPage()
 }
 
 // Is there memory that the page table does not reach?
-static BOOLEAN Gen4MemoryBeyond(_In_ const INTEL_HW_DEVICE* Dev)
+BOOLEAN Gen4MemoryBeyond(_In_ const INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
     PPHYSICAL_MEMORY_RANGE const Ranges = MmGetPhysicalMemoryRanges();
-    if (Ranges == NULL) return !IntelIs4Series(Dev);
+    if (Ranges == NULL) return !Dev->ChipInfo->NeedsGfxHws;
     BOOLEAN Beyond = FALSE;
     for (ULONG i = 0; Ranges[i].NumberOfBytes.QuadPart != 0; ++i)
         if ((ULONGLONG)(Ranges[i].BaseAddress.QuadPart + Ranges[i].NumberOfBytes.QuadPart - 1) > IntelHighestAddress(Dev)) Beyond = TRUE;
@@ -583,7 +578,7 @@ VOID Gen4PageTableOn(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Control)
 {
     PAGED_CODE();
 
-    if (IntelIs4Series(Dev))
+    if (Dev->ChipInfo->NeedsGfxHws) // 4 series and Gen 5
         IntelWrite32(Dev, GEN4_REG_PGTBL_CTL2, IntelRead32(Dev, GEN4_REG_PGTBL_CTL2) & ~GEN4_PGTBL_PER_PROCESS);
     IntelWrite32(Dev, GEN4_REG_GFX_FLSH_CNTL, 0);
     IntelWrite32(Dev, INTEL_REG_PGTBL_CTL, Control);
@@ -609,7 +604,7 @@ static VOID Gen4InitPageTable(_Inout_ INTEL_HW_DEVICE* Dev)
     IGFX_LOG_INFO("Page table of %lu KB, PGTBL_CTL=%08X", (ULONG)(Dev->GttSize / 1024), Control);
 }
 
-static NTSTATUS Gen4Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo)
+NTSTATUS Gen4MapRegisters(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo, _In_ ULONG MinSize)
 {
     PAGED_CODE();
 
@@ -650,7 +645,7 @@ static NTSTATUS Gen4Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
         MemBarIndex++;
     }
 
-    if ((Dev->MmioPhys.QuadPart == 0) || (Dev->MmioSize < Gen4TableOffset(Dev) + GEN4_GTT_BAR_SIZE))
+    if ((Dev->MmioPhys.QuadPart == 0) || (Dev->MmioSize < MinSize))
     {
         IGFX_LOG_ERR("Gen4Init: Invalid MMIO BAR (Phys=0x%08I64X, Size=0x%IX)",
                      Dev->MmioPhys.QuadPart, Dev->MmioSize);
@@ -662,6 +657,18 @@ static NTSTATUS Gen4Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
     {
         IGFX_LOG_ERR("Gen4Init: MmMapIoSpace failed for MMIO");
         return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS Gen4Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo)
+{
+    PAGED_CODE();
+
+    NTSTATUS Status = Gen4MapRegisters(Dev, DeviceInfo, Gen4TableOffset(Dev) + GEN4_GTT_BAR_SIZE);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
     }
     Gen4InitPageTable(Dev);
 
@@ -678,7 +685,7 @@ static NTSTATUS Gen4Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
     IGFX_LOG_INFO("Gen4Init: GGC=%04X, %lu MB kept by the BIOS and usable at 0x%08X",
                   Dev->Ggc, Dev->StolenSize >> 20, Dev->StolenBase);
 
-    NTSTATUS Status = Gen4InitVidMmGtt(Dev);
+    Status = Gen4InitVidMmGtt(Dev);
     if (!NT_SUCCESS(Status))
     {
         return Status;
@@ -699,7 +706,7 @@ static NTSTATUS Gen4Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
     Gen4DetectOutput(Dev);
     Gen4InitPipes(Dev);
     Gen4CursorInit(Dev);
-    return Gen4InitRingBuffer(Dev);
+    return Gen4InitRingBuffer(Dev, Gen4ProgramRing);
 }
 
 static VOID Gen4Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
@@ -709,7 +716,7 @@ static VOID Gen4Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
     Gen4CursorCleanup(Dev);
     Gen4PowerCleanup(Dev);
 
-    // Disable GPU interrupts and stop PRB0
+    // Disable GPU interrupts
     if (Dev->MmioBase != NULL)
     {
         IntelWrite32(Dev, INTEL_REG_HOTPLUG_EN, 0);
@@ -717,15 +724,21 @@ static VOID Gen4Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
         IntelWrite32(Dev, INTEL_REG_IMR, 0xFFFFFFFFu);
         IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
         IntelPostingRead32(Dev, INTEL_REG_IER);
+    }
+    Gen4Release(Dev);
+}
 
-        if (Dev->RingInitialized)
-        {
-            IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
-            IntelWrite32(Dev, INTEL_REG_PRB0_HEAD, 0);
-            IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, 0);
-            IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
-            Gen4SleepMs(10);
-        }
+VOID Gen4Release(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (Dev->MmioBase != NULL && Dev->RingInitialized)
+    {
+        IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
+        IntelWrite32(Dev, INTEL_REG_PRB0_HEAD, 0);
+        IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, 0);
+        IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
+        Gen4SleepMs(10);
     }
     Dev->RingInitialized = FALSE;
 
@@ -852,11 +865,6 @@ static VOID Gen4DumpState(_In_ INTEL_HW_DEVICE* Dev)
                       IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_CURABASE)),
                       IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_CURAPOS)));
     }
-}
-
-static __inline bool Gen4PipeRuns(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
-{
-    return (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE) != 0;
 }
 
 static VOID Gen4WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P);
@@ -1414,7 +1422,7 @@ static BOOLEAN Gen4FindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL
 // Non-paged Gen 4 hardware ops
 
 // The interrupt handler takes this lock as well.
-static KIRQL Gen4LockFlip(_Inout_ INTEL_HW_DEVICE* Dev)
+KIRQL Gen4LockFlip(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     KIRQL OldIrql;
     KeRaiseIrql(HIGH_LEVEL, &OldIrql);
@@ -1422,15 +1430,10 @@ static KIRQL Gen4LockFlip(_Inout_ INTEL_HW_DEVICE* Dev)
     return OldIrql;
 }
 
-static VOID Gen4UnlockFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ KIRQL OldIrql)
+VOID Gen4UnlockFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ KIRQL OldIrql)
 {
     KeReleaseSpinLockFromDpcLevel(&Dev->FlipLock);
     KeLowerIrql(OldIrql);
-}
-
-static __inline BOOLEAN Gen4VBlankWanted(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
-{
-    return Dev->VSyncEnabled || P->Flip.Watch;
 }
 
 // Any pipe can hold the ring. It goes on when none of them does.
@@ -1448,14 +1451,14 @@ static VOID Gen4StartRing(_Inout_ INTEL_HW_DEVICE* Dev)
 }
 
 // With FlipLock held. What this pipe waited for has happened.
-static VOID Gen4Unhold(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
+VOID Gen4Unhold(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
 {
     if (!P->Flip.Held) return;
     P->Flip.Held = FALSE;
     Gen4StartRing(Dev);
 }
 
-static VOID Gen4LetGo(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
+VOID Gen4LetGo(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
 {
     const KIRQL OldIrql = Gen4LockFlip(Dev);
     Gen4Unhold(Dev, P);
@@ -1489,7 +1492,7 @@ static VOID Gen4WatchFlips(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
 }
 
 // With FlipLock held. Pitch and offset take effect together with the surface, which goes last.
-static VOID Gen4WriteSurface(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P, _In_ const GEN3_PICTURE& Picture)
+VOID Gen4WriteSurface(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P, _In_ const GEN3_PICTURE& Picture)
 {
     IntelWrite32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPASTRIDE), Picture.Pitch);
     IntelWrite32(Dev, Gen3PlaneReg(P, GEN4_REG_DSPALINOFF), Picture.Offset & ~GEN4_SURFACE_MASK);
@@ -1514,7 +1517,7 @@ static VOID Gen4ShowPicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P,
 }
 
 // The mode has changed. Nothing before it counts.
-static VOID Gen4ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ ULONG Offset)
+VOID Gen4ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ ULONG Offset)
 {
     const KIRQL OldIrql = Gen4LockFlip(Dev);
     Gen3FlipReset(P->Flip, Offset, P->ScanPitch);
@@ -1524,7 +1527,7 @@ static VOID Gen4ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _
 }
 
 // The plane is off, and stays so. Nothing may wait for it.
-static VOID Gen4StopFlips(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
+VOID Gen4StopFlips(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
 {
     const KIRQL OldIrql = Gen4LockFlip(Dev);
     GEN3_FLIP& f = P->Flip;
@@ -1563,7 +1566,7 @@ static NTSTATUS Gen4SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
     return STATUS_SUCCESS;
 }
 
-static VOID Gen4ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ BOOLEAN Visible)
+VOID Gen4ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ BOOLEAN Visible)
 {
     if (Dev->MmioBase == NULL) return;
     INTEL_PIPE* P = &Dev->Pipes[Pipe];
@@ -1588,7 +1591,7 @@ static volatile ULONG* Gen4Gtt(_In_ const INTEL_HW_DEVICE* Dev)
 
 // The 965 family cannot read memory through the caches of the processor. Windows knows that from the
 // flags of the segment, so Snooped is never set. See IntelCanSnoop.
-static NTSTATUS Gen4GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
+NTSTATUS Gen4GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
                                 _In_    ULONG            ApertureByteOffset,
                                 _In_    PMDL             Mdl,
                                 _In_    ULONG            MdlPageOffset,
@@ -1631,7 +1634,7 @@ static NTSTATUS Gen4GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS Gen4GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
+NTSTATUS Gen4GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
                                   _In_    ULONG            ApertureByteOffset,
                                   _In_    ULONG            PageCount)
 {
@@ -1658,7 +1661,7 @@ static NTSTATUS Gen4GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
     return STATUS_SUCCESS;
 }
 
-static ULONG Gen4GetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
+ULONG Gen4GetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
 {
     if (Dev->MmioBase == NULL)
     {
@@ -1672,7 +1675,7 @@ static ULONG Gen4GetScanLine(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
     return Line >= P->ScanLines ? P->VActive + Line - P->ScanLines : Line * P->VActive / P->ScanLines;
 }
 
-static __inline VOID Gen4RingEmit(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Dword)
+VOID Gen4RingEmit(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Dword)
 {
     Dev->RingCpuBase[(Dev->RingTail & GEN3_RING_MASK) >> 2] = Dword;
     Dev->RingTail = (Dev->RingTail + 4u) & GEN3_RING_MASK;
@@ -1698,7 +1701,7 @@ static BOOLEAN Gen4MustHold(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P,
 // many more flushes, as in Linux.
 static VOID Gen4EmitStream(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Address)
 {
-    const ULONG Forget = GEN3_MI_FLUSH | GEN4_MI_FLUSH_PROGRAMS | (IntelIs4Series(Dev) ? GEN4_MI_FLUSH_POINTERS : 0);
+    const ULONG Forget = GEN3_MI_FLUSH | GEN4_MI_FLUSH_PROGRAMS | (Dev->ChipInfo->NeedsGfxHws ? GEN4_MI_FLUSH_POINTERS : 0);
     Gen4RingEmit(Dev, Forget);
     for (ULONG i = 0; i < 2; ++i)
     {
@@ -1715,7 +1718,19 @@ static VOID Gen4EmitStream(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Address)
     Gen4RingEmit(Dev, GEN3_MI_NOOP);
 }
 
-static NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt, _In_ ULONG FenceSlot)
+// QWORD-aligned fence write to HWS_PGA + MI_USER_INTERRUPT
+static VOID Gen4EmitFence(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_ ULONG FenceSlot)
+{
+    Gen4RingEmit(Dev, GEN3_MI_STORE_DWORD_INDEX);
+    Gen4RingEmit(Dev, FenceSlot << GEN3_MI_STORE_DWORD_INDEX_SHIFT);
+    Gen4RingEmit(Dev, FenceId);
+    Gen4RingEmit(Dev, GEN3_MI_NOOP);
+    Gen4RingEmit(Dev, GEN3_MI_USER_INTERRUPT);
+    Gen4RingEmit(Dev, GEN3_MI_NOOP);
+}
+
+NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt, _In_ ULONG FenceSlot,
+                          _In_ const GEN4_FENCE* Fence)
 {
     if (!Dev->RingInitialized || (Dev->RingCpuBase == NULL) || (Dev->MmioBase == NULL))
     {
@@ -1739,7 +1754,9 @@ static NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceI
     }
 
     // Pad before wrapping so no instruction straddles the end of PRB0.
-    const ULONG Bytes = Exec ? Gen3SubmissionBytes(NULL) + GEN4_STREAM_WORDS * sizeof(ULONG) : Gen3SubmissionBytes(Blt);
+    // Gen3SubmissionBytes counts the fence of Gen 3 and 4.
+    const ULONG Bytes = (Exec ? Gen3SubmissionBytes(NULL) + GEN4_STREAM_WORDS * sizeof(ULONG) : Gen3SubmissionBytes(Blt)) +
+                        (Fence->Words - GEN4_FENCE_WORDS) * sizeof(ULONG);
     const ULONG Pad = Gen3WrapBytes(Dev->RingTail, Bytes);
     for (ULONG Spin = 0; ; ++Spin)
     {
@@ -1775,13 +1792,7 @@ static NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceI
         Gen4RingEmit(Dev, GEN3_MI_NOOP);
     }
 
-    // Emit QWORD-aligned fence write to HWS_PGA + MI_USER_INTERRUPT
-    Gen4RingEmit(Dev, GEN3_MI_STORE_DWORD_INDEX);
-    Gen4RingEmit(Dev, FenceSlot << GEN3_MI_STORE_DWORD_INDEX_SHIFT);
-    Gen4RingEmit(Dev, FenceId);
-    Gen4RingEmit(Dev, GEN3_MI_NOOP);
-    Gen4RingEmit(Dev, GEN3_MI_USER_INTERRUPT);
-    Gen4RingEmit(Dev, GEN3_MI_NOOP);
+    Fence->Emit(Dev, FenceId, FenceSlot);
 
     // Flush WriteCombined ringbuffer writes before advancing PRB0_TAIL
     KeMemoryBarrier();
@@ -1796,15 +1807,17 @@ static NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceI
     return STATUS_SUCCESS;
 }
 
+static const GEN4_FENCE g_Gen4Fence = { GEN4_FENCE_WORDS, Gen4EmitFence };
+
 static NTSTATUS Gen4SubmitBlt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt)
 {
-    return Gen4SubmitPacket(Dev, FenceId, Blt, GEN3_HWS_FENCE_INDEX);
+    return Gen4SubmitPacket(Dev, FenceId, Blt, GEN3_HWS_FENCE_INDEX, &g_Gen4Fence);
 }
 
 // The ring drains in order, so once this marker lands every earlier submission has finished.
 static NTSTATUS Gen4Preempt(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG PreemptionFenceId)
 {
-    return Gen4SubmitPacket(Dev, PreemptionFenceId, NULL, GEN3_HWS_PREEMPT_INDEX);
+    return Gen4SubmitPacket(Dev, PreemptionFenceId, NULL, GEN3_HWS_PREEMPT_INDEX, &g_Gen4Fence);
 }
 
 VOID Gen4EnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable)
@@ -1899,7 +1912,7 @@ static BOOLEAN Gen4HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
     return TRUE;
 }
 
-static ULONG Gen4ReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev)
+ULONG Gen4ReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev)
 {
     if ((Dev == NULL) || (Dev->HwsCpuBase == NULL))
     {

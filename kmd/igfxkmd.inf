@@ -57,7 +57,7 @@ fri915-menu.msix=0
 %ManufacturerName%=IntelGfx,NTx86,NTamd64,NTx86.6.1,NTamd64.6.1
 
 ;
-; Intel Gen 3 and Gen 4 Graphics Controllers (Function 0 display adapters)
+; Intel Gen 3 to Gen 5 Graphics Controllers (Function 0 display adapters)
 ; Windows 7 and later take the sections with 6.1, Windows Vista the others. Only the menu of the desktop differs.
 ;
 [IntelGfx.NTx86.6.1]
@@ -85,6 +85,8 @@ fri915-menu.msix=0
 %GMA4S_B43%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_2E42
 %GMA4S_B43_2%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_2E92
 %GMA4S_GM45%    = IgfxKmd_Inst, PCI\VEN_8086&DEV_2A42
+%HD_ILK_D%      = IgfxKmd_Inst, PCI\VEN_8086&DEV_0042
+%HD_ILK_M%      = IgfxKmd_Inst, PCI\VEN_8086&DEV_0046
 
 [IntelGfx.NTamd64.6.1]
 %GMA900_915G%   = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2582
@@ -111,6 +113,8 @@ fri915-menu.msix=0
 %GMA4S_B43%     = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2E42
 %GMA4S_B43_2%   = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2E92
 %GMA4S_GM45%    = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2A42
+%HD_ILK_D%      = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_0042
+%HD_ILK_M%      = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_0046
 
 [IntelGfx.NTx86]
 %GMA900_915G%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2582
@@ -137,6 +141,8 @@ fri915-menu.msix=0
 %GMA4S_B43%     = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2E42
 %GMA4S_B43_2%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2E92
 %GMA4S_GM45%    = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2A42
+%HD_ILK_D%      = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_0042
+%HD_ILK_M%      = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_0046
 
 [IntelGfx.NTamd64]
 %GMA900_915G%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2582
@@ -163,6 +169,8 @@ fri915-menu.msix=0
 %GMA4S_B43%     = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2E42
 %GMA4S_B43_2%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2E92
 %GMA4S_GM45%    = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2A42
+%HD_ILK_D%      = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_0042
+%HD_ILK_M%      = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_0046
 
 [IgfxKmd_Inst]
 FeatureScore=F6
@@ -321,6 +329,8 @@ GMA4S_G41        = "Intel(R) GMA X4500 (G41) - Open WDDM 1.1"
 GMA4S_B43        = "Intel(R) GMA X4500 (B43) - Open WDDM 1.1"
 GMA4S_B43_2      = "Intel(R) GMA X4500 (B43) - Open WDDM 1.1"
 GMA4S_GM45       = "Intel(R) GMA 4500MHD (GM45) - Open WDDM 1.1"
+HD_ILK_D         = "Intel(R) HD Graphics (Westmere) - Open WDDM 1.1"
+HD_ILK_M         = "Intel(R) HD Graphics (Westmere Mobile) - Open WDDM 1.1"
 
 SERVICE_BOOT_START     = 0x0
 SERVICE_SYSTEM_START   = 0x1

@@ -95,7 +95,7 @@
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <ClCompile>
-      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)core;$(ProjectDir)hw;$(ProjectDir)hw\gen3;$(ProjectDir)hw\gen4;$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH);$(KIT_SHARED_INC_PATH_WDK)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)core;$(ProjectDir)hw;$(ProjectDir)hw\gen3;$(ProjectDir)hw\gen4;$(ProjectDir)hw\gen5;$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH);$(KIT_SHARED_INC_PATH_WDK)</AdditionalIncludeDirectories>
       <WarningLevel>Level4</WarningLevel>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -103,7 +103,7 @@
     <Inf>
       <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in common\igfx_version.h. -->
       <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
-      <TimeStamp>8.14.1.60</TimeStamp>
+      <TimeStamp>8.14.1.61</TimeStamp>
     </Inf>
     <DriverSign>
       <!-- Windows 7 x64 only accepts sha256 after an update (KB3033929). The certificate uses sha1 as well. -->
@@ -139,6 +139,12 @@
     <ClCompile Include="hw\gen4\gen4_panel.cxx" />
     <ClCompile Include="hw\gen4\gen4_power.cxx" />
     <ClCompile Include="hw\gen4\gen4_render.cxx" />
+    <ClCompile Include="hw\gen5\gen5_hw.cxx" />
+    <ClCompile Include="hw\gen5\gen5_link.cxx" />
+    <ClCompile Include="hw\gen5\gen5_panel.cxx" />
+    <ClCompile Include="hw\gen5\gen5_ports.cxx" />
+    <ClCompile Include="hw\gen5\gen5_power.cxx" />
+    <ClCompile Include="hw\gen5\gen5_render.cxx" />
     <ResourceCompile Include="igfxkmd.rc" />
   </ItemGroup>
   <ItemGroup>
@@ -180,6 +186,15 @@
     <ClInclude Include="hw\gen4\gen4_power.hxx" />
     <ClInclude Include="hw\gen4\gen4_exec.hxx" />
     <ClInclude Include="hw\gen4\gen4_render.hxx" />
+    <ClInclude Include="hw\gen5\gen5_hw.hxx" />
+    <ClInclude Include="hw\gen5\gen5_regs.hxx" />
+    <ClInclude Include="hw\gen5\gen5_timing.hxx" />
+    <ClInclude Include="hw\gen5\gen5_exec.hxx" />
+    <ClInclude Include="hw\gen5\gen5_link.hxx" />
+    <ClInclude Include="hw\gen5\gen5_panel.hxx" />
+    <ClInclude Include="hw\gen5\gen5_ports.hxx" />
+    <ClInclude Include="hw\gen5\gen5_power.hxx" />
+    <ClInclude Include="hw\gen5\gen5_render.hxx" />
     <ClInclude Include="..\common\igfx_shared.h" />
     <ClInclude Include="..\common\igfx_version.h" />
   </ItemGroup>

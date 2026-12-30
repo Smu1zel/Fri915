@@ -37,7 +37,7 @@ struct SIM_SDVO // An encoder behind SDVOB (0x70) or SDVOC (0x72)
     std::vector<UCHAR> Commands;
 };
 
-struct SIM_DVI // A socket of the 4 series, behind the port of SDVOB or SDVOC but without an encoder
+struct SIM_DVI // A socket of the 4 series or Gen 5 at port B, C or D, without an encoder
 {
     bool   There;
     const UCHAR* Edid;
@@ -48,7 +48,7 @@ struct SIM
 {
     USHORT   Device;
     SIM_SDVO Sdvo[2];
-    SIM_DVI  Dvi[2];
+    SIM_DVI  Dvi[3];        // Only Gen 5 has the last one.
     const UCHAR* Vga;       // EDID of the monitor there
     SIM_DDC  VgaDdc;
     bool     VgaLoad;       // One without an EDID
@@ -66,7 +66,7 @@ struct SIM
     ULONG    Bright[8];     // Pixels that the 945GM counts, from 192 to 199 and so on
     bool     Sleeps;        // Memory may, between the lines of the picture
     bool     Gen4;
-    LONGLONG PipeStop[2];   // Gen 4: a pipe that was turned off runs until then
+    LONGLONG PipeStop[2];   // Gen 4 and 5: a pipe that was turned off runs until then
     UCHAR    Factor;        // Gen 4: of the backlight, in the configuration space
     std::vector<UCHAR> Resets; // Gen 4: the parts, in order
     bool     Is4;           // The 4 series
@@ -76,10 +76,18 @@ struct SIM
     std::vector<ULONG> Probed;     // Addresses in it that the driver mapped
     ULONG    Answers;       // The one of them where something is
     ULONGLONG MemoryEnd;    // Of a second range at 4 GB, zero for none
+    bool     Gen5;
+    bool     HasPanel, Edp; // Gen 5: what the board says it has
+    bool     PanelWakes;    // The driver may turn the panel on just to ask it
+    LONGLONG TransStop[2];  // As PipeStop, for the part in the chipset
+    LONGLONG SenseAt;       // Since when it measures the load of VGA
+    bool     BitLock[2], SymbolLock[2]; // How far the links are
 };
 extern SIM Sim;
 
 void SimReset(USHORT Device);
+void SimRaise(ULONG Set, ULONG Bits); // Gen 5: events of the interrupt registers at Set
+bool SimLine();                       // Whether they interrupt the processor
 NTSTATUS SimStart(INTEL_HW_DEVICE* Dev); // Sets up the driver
 inline ULONG Reg(ULONG Offset) { return Sim.Regs[Offset / 4]; }
 void SimMakeEdid(UCHAR* Edid, bool Digital);

@@ -13,6 +13,9 @@
     <Filter Include="Hardware\Gen4">
       <UniqueIdentifier>{d682b34d-efdb-41e9-9a37-552e72a9128f}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Hardware\Gen5">
+      <UniqueIdentifier>{5dd3c3b0-6443-4f93-ba36-afec2a339fbf}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Driver Files">
       <UniqueIdentifier>{8E41214B-6785-4CFE-B992-037D68949A14}</UniqueIdentifier>
     </Filter>
@@ -42,6 +45,12 @@
     <ClCompile Include="hw\gen4\gen4_dvi.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
     <ClCompile Include="hw\gen4\gen4_panel.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
     <ClCompile Include="hw\gen4\gen4_power.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
+    <ClCompile Include="hw\gen5\gen5_hw.cxx"><Filter>Hardware\Gen5</Filter></ClCompile>
+    <ClCompile Include="hw\gen5\gen5_link.cxx"><Filter>Hardware\Gen5</Filter></ClCompile>
+    <ClCompile Include="hw\gen5\gen5_panel.cxx"><Filter>Hardware\Gen5</Filter></ClCompile>
+    <ClCompile Include="hw\gen5\gen5_ports.cxx"><Filter>Hardware\Gen5</Filter></ClCompile>
+    <ClCompile Include="hw\gen5\gen5_power.cxx"><Filter>Hardware\Gen5</Filter></ClCompile>
+    <ClCompile Include="hw\gen5\gen5_render.cxx"><Filter>Hardware\Gen5</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="core\bdd.hxx"><Filter>Core</Filter></ClInclude>
@@ -81,6 +90,15 @@
     <ClInclude Include="hw\gen4\gen4_dvi.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
     <ClInclude Include="hw\gen4\gen4_panel.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
     <ClInclude Include="hw\gen4\gen4_power.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
+    <ClInclude Include="hw\gen5\gen5_hw.hxx"><Filter>Hardware\Gen5</Filter></ClInclude>
+    <ClInclude Include="hw\gen5\gen5_regs.hxx"><Filter>Hardware\Gen5</Filter></ClInclude>
+    <ClInclude Include="hw\gen5\gen5_timing.hxx"><Filter>Hardware\Gen5</Filter></ClInclude>
+    <ClInclude Include="hw\gen5\gen5_exec.hxx"><Filter>Hardware\Gen5</Filter></ClInclude>
+    <ClInclude Include="hw\gen5\gen5_link.hxx"><Filter>Hardware\Gen5</Filter></ClInclude>
+    <ClInclude Include="hw\gen5\gen5_panel.hxx"><Filter>Hardware\Gen5</Filter></ClInclude>
+    <ClInclude Include="hw\gen5\gen5_ports.hxx"><Filter>Hardware\Gen5</Filter></ClInclude>
+    <ClInclude Include="hw\gen5\gen5_power.hxx"><Filter>Hardware\Gen5</Filter></ClInclude>
+    <ClInclude Include="hw\gen5\gen5_render.hxx"><Filter>Hardware\Gen5</Filter></ClInclude>
     <ClInclude Include="..\common\igfx_version.h"><Filter>Core</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>

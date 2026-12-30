@@ -98,7 +98,7 @@ typedef struct _IGFX_EXEC_PICTURE
     UINT32 Pitch, Tiled;      // Of the original. Tiled is 1 for X tiles.
 } IGFX_EXEC_PICTURE;
 
-// V7 is for Gen 4, whose commands point to tables in memory. The first CommandWords of the words are
+// V7 is for Gen 4 and 5, whose commands point to tables in memory. The first CommandWords of the words are
 // commands and the rest are those tables. The kernel copies both, so programs can reuse their memory at
 // once. Word counts through both. A relocation to buffer IGFX_EXEC_STATE names an offset in the tables.
 // This record follows the relocations. Needs IGFX_FEATURE_STATE. V4 streams work there as well.
@@ -175,7 +175,7 @@ typedef struct _IGFX_ADAPTER_STATS
 #define IGFX_FEATURE_OVERLAY 8u
 #define IGFX_FEATURE_SCALED 16u // The screen may show a scaled copy, made whenever the GPU draws
 #define IGFX_FEATURE_STATE 32u // Knows IGFX_EXEC_STATE_VERSION
-// Gen 4: how the memory controller mixes address bits into bit 6 of tiled surfaces, which a processor that
+// Gen 4 and 5: how the memory controller mixes address bits into bit 6 of tiled surfaces, which a processor that
 // reads them has to do as well. IGFX_SWIZZLE_* for X tiles and, four bits further, for Y tiles.
 #define IGFX_FEATURE_SWIZZLE_SHIFT 8u
 #define IGFX_SWIZZLE_NONE 0u

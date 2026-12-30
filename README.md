@@ -4,7 +4,7 @@
   <img src="repo_assets/gma900.png" alt="GMA 900" width="640">
 </p>
 
-Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 (1.0 on Vista) graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150). The next generation (GMA 3000, X3000, X3100, X3500, X4500, 4500MHD) works on one PC so far, see below.
+Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 (1.0 on Vista) graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150). The next generation (GMA 3000, X3000, X3100, X3500, X4500, 4500MHD) works on one PC so far, and the HD Graphics of the first Core i3 and i5 processors (Westmere) has not run on a real one yet, see below.
 
 ## Why?
 Intel's proprietary drivers for this series of hardware are notorious for being pretty poor. The final ones removed whatever OpenGL support they had (GL 1.4), their vertex shader emulation is slow, Windows 10 and 11 have DWM consume half the CPU and crash when opening the Microsoft Store, the GMA 900 is stranded on an even worse XPDM driver, I could go on.
@@ -38,6 +38,13 @@ The 965 family (946GZ, Q963/Q965, G965, G35, GM965, GME965) and the 4 series (G4
 * **965 family:** No 3D if the PC has memory above the 4 GB boundary.
 * **Shaders:** The kernel driver checks the commands of programs, but not what their shaders do. A shader that never ends makes Windows reset the GPU.
 * **4 series:** Real DisplayPort monitors stay black. The socket works with a passive adapter to HDMI or DVI. HDMI has no sound. Of two DVI or HDMI sockets, only the one with a monitor at startup is used.
+
+### Gen 5 (HD Graphics of Westmere)
+The graphics in the first Core i3, i5, i7, Pentium, and Celeron processors with two cores (Clarkdale in desktops, Arrandale in laptops; `8086:0042` and `8086:0046`) have a backend in `kmd/hw/gen5`. It uses much of the Gen 4 one, and `crocus` for 3D. **It has never run on a real chip**, only against a simulated one (`tests/gen5-test.cmd`). The commands that Mesa makes for it pass the check of the kernel driver, but nobody has seen what they draw. Try it only on a test system that you can recover without a picture.
+* **Written:** The same as for Gen 4, with VGA, the DVI and HDMI sockets of the board, and LVDS panels of laptops.
+* **Missing:** The same as for Gen 4, and SDVO cards.
+* **DisplayPort:** Real DisplayPort monitors stay black. On laptops whose panel is connected through DisplayPort (eDP), the driver does not start, and Windows keeps its basic one.
+* **Sockets:** Of several DVI or HDMI sockets, only the one with a monitor at startup is used. HDMI has no sound.
 
 ### Planned / Open Items
 * **Laptop external displays:** Internal LVDS panels and external VGA/DVI outputs cannot be used at the same time yet.

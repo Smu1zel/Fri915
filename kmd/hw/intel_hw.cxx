@@ -23,6 +23,7 @@ Environment:
 #include "gen3/gen3_tv.hxx"
 #include "gen3/gen3_sdvo.hxx"
 #include "gen4/gen4_hw.hxx"
+#include "gen5/gen5_hw.hxx"
 
 #pragma code_seg("PAGE")
 
@@ -65,6 +66,10 @@ static const INTEL_CHIP_INFO g_IntelChipTable[] =
     { PCI_DEVICE_ID_INTEL_B43,    INTEL_GEN_4, FALSE, FALSE, FALSE, TRUE,  TRUE, FALSE, FALSE, "Intel GMA X4500 (B43)" },
     { PCI_DEVICE_ID_INTEL_B43_2,  INTEL_GEN_4, FALSE, FALSE, FALSE, TRUE,  TRUE, FALSE, FALSE, "Intel GMA X4500 (B43)" },
     { PCI_DEVICE_ID_INTEL_GM45,   INTEL_GEN_4, TRUE,  FALSE, FALSE, TRUE,  TRUE, TRUE,  FALSE, "Intel GMA 4500MHD (GM45)" },
+
+    // Gen 5 (HD Graphics of the first Core processors, Westmere). Registers and page table as on the 4 series.
+    { PCI_DEVICE_ID_INTEL_ILK_D,  INTEL_GEN_5, FALSE, FALSE, FALSE, TRUE,  TRUE, FALSE, FALSE, "Intel HD Graphics (Westmere)" },
+    { PCI_DEVICE_ID_INTEL_ILK_M,  INTEL_GEN_5, TRUE,  FALSE, FALSE, TRUE,  TRUE, TRUE,  FALSE, "Intel HD Graphics (Westmere Mobile)" },
 };
 
 // Standard VESA DMT / CEA modes at 60 Hz. A display without an EDID is offered all of them,
@@ -496,6 +501,10 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
 
         case INTEL_GEN_4:
             Dev->Ops = Gen4GetHwOps();
+            break;
+
+        case INTEL_GEN_5:
+            Dev->Ops = Gen5GetHwOps();
             break;
 
         default:

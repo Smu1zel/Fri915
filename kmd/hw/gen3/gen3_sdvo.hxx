@@ -22,7 +22,14 @@ VOID Gen3SdvoWritePort(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ ULONG Va
 
 // Which monitors are at the two ports now? Not with a panel.
 VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Out_ INTEL_MONITOR* Dvi);
-// Of the internal panel, with the right checksum
+// The same with other pins and other ways to sense a monitor. Those of DVI are Dev->DviPins.
+typedef BOOLEAN (*GEN3_SENSE)(_In_ INTEL_HW_DEVICE* Dev);
+VOID Gen3LookAtPins(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG AnalogPins, _In_ GEN3_SENSE DviAttached, _In_ GEN3_SENSE VgaSensed,
+                    _Out_ INTEL_MONITOR* Vga, _Out_ INTEL_MONITOR* Dvi);
+// Does anything answer to this address? Takes a millisecond.
+BOOLEAN Gen3Answers(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pins, _In_ UCHAR Address);
+// Both with the right checksum. The second one is that of the internal panel.
+NTSTATUS Gen3ReadEdid(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pins, _Out_writes_(128) UCHAR* Edid);
 NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid);
 
 // See IntelHwDdcWrite.

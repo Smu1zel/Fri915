@@ -304,8 +304,8 @@ struct GEN4_EXEC_VALIDATOR
         return 0;
     }
 
-    // Words has the tables at their final place, tables words after the start. Bad is the command that is wrong.
-    bool Run(const UINT32* words, UINT32 commands, UINT32 tables, UINT32 stateWords, const IGFX_EXEC_RELOC* relocs,
+    // Words has the tables at their final place, tables words after the start.
+    bool Start(const UINT32* words, UINT32 commands, UINT32 tables, UINT32 stateWords, const IGFX_EXEC_RELOC* relocs,
              UINT32 relocCount, const INTEL_EXEC_BUFFER* buffers, UINT32 bufferCount, UINT32* bad)
     {
         Words = words;
@@ -318,23 +318,37 @@ struct GEN4_EXEC_VALIDATOR
         BufferCount = bufferCount;
         Next = 0;
         *bad = 0;
-        if (!RelocsValid()) return false;
+        return RelocsValid();
+    }
 
+    // In a buffer of vertices, counted from the start of the command
+    static bool VertexAddress(UINT32 i) { return i % 4 == 2; }
+
+    // V: the validator itself, or one for another chip that is built on it
+    template <class V> static bool Walk(V& v, UINT32* bad)
+    {
         UINT32 has = 0;
-        for (UINT32 at = 0; at < Commands; )
+        for (UINT32 at = 0; at < v.Commands; )
         {
             UINT32 addresses = 0;
             *bad = at;
-            const UINT32 n = Command(at, &addresses, &has);
+            const UINT32 n = v.Command(at, &addresses, &has);
             if (!n) return false;
-            const bool buffersOfVertices = (Words[at] & 0xFFFF0000u) == 0x78080000u;
-            for (; Next < RelocCount && Relocs[Next].Word < at + n; ++Next)
+            const bool buffersOfVertices = (v.Words[at] & 0xFFFF0000u) == 0x78080000u;
+            for (; v.Next < v.RelocCount && v.Relocs[v.Next].Word < at + n; ++v.Next)
             {
-                const UINT32 i = Relocs[Next].Word - at;
-                if (buffersOfVertices ? i % 4 != 2 : i > 31 || !(addresses & Bit(i))) return false;
+                const UINT32 i = v.Relocs[v.Next].Word - at;
+                if (buffersOfVertices ? !V::VertexAddress(i) : i > 31 || !(addresses & Bit(i))) return false;
             }
             at += n;
         }
         return true;
+    }
+
+    // Bad is the command that is wrong.
+    bool Run(const UINT32* words, UINT32 commands, UINT32 tables, UINT32 stateWords, const IGFX_EXEC_RELOC* relocs,
+             UINT32 relocCount, const INTEL_EXEC_BUFFER* buffers, UINT32 bufferCount, UINT32* bad)
+    {
+        return Start(words, commands, tables, stateWords, relocs, relocCount, buffers, bufferCount, bad) && Walk(*this, bad);
     }
 };

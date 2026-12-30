@@ -43,7 +43,8 @@ typedef enum _INTEL_GENERATION
 {
     INTEL_GEN_UNKNOWN = 0,
     INTEL_GEN_3       = 3,
-    INTEL_GEN_4       = 4
+    INTEL_GEN_4       = 4,
+    INTEL_GEN_5       = 5
 } INTEL_GENERATION;
 
 typedef struct _INTEL_CHIP_INFO
@@ -53,7 +54,7 @@ typedef struct _INTEL_CHIP_INFO
     BOOLEAN          IsMobile;
     BOOLEAN          IsPineview;
     BOOLEAN          HasSeparateGttBar; // GTT exposed through BAR 3 (all Gen 3)
-    BOOLEAN          NeedsGfxHws;       // HWS_PGA holds a GTT offset (G33 family, Pineview, 4 series)
+    BOOLEAN          NeedsGfxHws;       // HWS_PGA holds a GTT offset (G33 family, Pineview, 4 series, Gen 5)
     BOOLEAN          HasDpllMultiplier; // SDVO pixel multiplier lives in the DPLL (945 and later)
     BOOLEAN          HasPanelPort;      // LVDS for a laptop panel (mobile chips and all Pineview)
     BOOLEAN          HasTvEncoder;      // Composite video, S-Video and component video
@@ -441,14 +442,14 @@ static __inline bool IntelIs4Series(_In_ const INTEL_HW_DEVICE* Dev)
 
 // The G33 family and Pineview reach tiled surfaces with page alignment and no fence.
 // The 915 and 945 want them aligned to their size, which VidMm cannot promise. Only the 3D pipeline
-// makes use of them. Gen 4 never needs a fence for its commands, as they name the tiling themselves.
+// makes use of them. Gen 4 and later never need a fence for their commands, as those name the tiling themselves.
 static __inline bool IntelHasUnfencedTiles(_In_ const INTEL_HW_DEVICE* Dev)
 {
     return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3 && Dev->ChipInfo->NeedsGfxHws;
 }
 
 // Highest memory address the page table reaches: 36 bits on the G33 family and Pineview, 32 on
-// the 915 and 945. Gen 4 has 36 as well, but some units of the 965 family lose the upper ones.
+// the 915 and 945. Gen 4 and 5 have 36 as well, but some units of the 965 family lose the upper ones.
 // Where memory goes beyond this, Windows gives the GPU copies of the pages. A program that keeps a
 // buffer mapped while the GPU works with it never sees what the GPU wrote to the copies.
 static __inline ULONGLONG IntelHighestAddress(_In_ const INTEL_HW_DEVICE* Dev)
@@ -457,23 +458,23 @@ static __inline ULONGLONG IntelHighestAddress(_In_ const INTEL_HW_DEVICE* Dev)
 }
 
 // Drawing as a texture: scaled, turned, or into another format. It takes the 3D pipeline, which
-// this driver only drives by itself on Gen 3. On Gen 4 only the programs' streams use it.
+// this driver only drives by itself on Gen 3. On Gen 4 and 5 only the programs' streams use it.
 static __inline bool IntelHasStretch(_In_ const INTEL_HW_DEVICE* Dev)
 {
     return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3;
 }
 
-// Can the page table make the chip look into the caches of the processor? The 965 family cannot, and nobody has tried the 4 series.
+// Can the page table make the chip look into the caches of the processor? The 965 family cannot, and nobody has tried what came later.
 static __inline bool IntelCanSnoop(_In_ const INTEL_HW_DEVICE* Dev)
 {
     return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3;
 }
 
-// The commands of Gen 4 point to tables in memory, so its streams need more of everything.
+// The commands of Gen 4 and 5 point to tables in memory, so their streams need more of everything.
 // Mesa keeps its buffers mapped, so there is no 3D where Windows would work with copies.
 static __inline bool IntelHasStateStreams(_In_ const INTEL_HW_DEVICE* Dev)
 {
-    return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_4 && !Dev->MemoryBeyond;
+    return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation >= INTEL_GEN_4 && !Dev->MemoryBeyond;
 }
 
 static __inline ULONG IntelMaxRelocs(_In_ const INTEL_HW_DEVICE* Dev)

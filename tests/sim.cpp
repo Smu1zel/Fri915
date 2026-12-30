@@ -1,5 +1,5 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
-// A PC with a Gen 3 or Gen 4 chip for kmd/hw, see sim.hxx. It decodes the I2C signals of the driver bit by
+// A PC with a Gen 3, 4 or 5 chip for kmd/hw, see sim.hxx. It decodes the I2C signals of the driver bit by
 // bit. The register model is written down separately from the driver.
 #include "sim.h"
 
@@ -12,7 +12,12 @@ static void Fault(const char* What)
     Sim.Faults.push_back(What);
 }
 
-void SimWait(LONGLONG Microseconds) { Sim.Time += Microseconds; }
+static void Look5();
+void SimWait(LONGLONG Microseconds)
+{
+    if (Sim.Gen5) Look5();
+    Sim.Time += Microseconds;
+}
 
 LARGE_INTEGER SimCounter(LARGE_INTEGER* Frequency)
 {
@@ -91,6 +96,7 @@ ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length)
         Sim.Config[Slot << 8 | Offset] = *(const ULONG*)Value;
         return Length;
     }
+    if (Sim.Gen5) Fault("write to the configuration space");
     if (!Sim.Gen4 || Slot != 2 || Offset != 0xC0 || Length != 1) return Length;
     const UCHAR v = *(const UCHAR*)Value;
     if (Sim.Is4 && !v) Sim.Resets.push_back(0xFF); // Back to normal
@@ -212,7 +218,8 @@ struct BUS
     const UCHAR* Rom;
     LONGLONG Held; // The device pulls the clock low until then
 };
-static BUS Buses[4]; // GPIOA for VGA, GPIOC for the panel, GPIOE for the encoders or a DVI monitor, GPIOD for another one
+// GPIOA for VGA, GPIOC for the panel, GPIOE for the encoders or a DVI monitor, GPIOD for another one, and GPIOF for a third
+static BUS Buses[5];
 static UCHAR RomOffset;
 
 static UCHAR DeviceRead(BUS& b)
@@ -253,12 +260,12 @@ static bool Select(BUS& b, int Index, UCHAR Address)
     if (Index == 0 && (Address & 0xFE) == 0x6E && Sim.VgaDdc.There) b.Ddc = &Sim.VgaDdc;
     if (Index == 0 && (Address & 0xFE) == 0xA0) b.Rom = Sim.Vga;
     if (Index == 1 && (Address & 0xFE) == 0xA0) b.Rom = Sim.PanelEdid;
-    if (Index >= 2 && Sim.Is4)
+    if (Index >= 2 && (Sim.Is4 || Sim.Gen5))
     {
         SIM_DVI& d = Sim.Dvi[Index - 2];
         if (d.There && (Address & 0xFE) == 0xA0) b.Rom = d.Edid;
         if (d.There && (Address & 0xFE) == 0x6E && d.Ddc.There) b.Ddc = &d.Ddc;
-        if (Index == 2 && (Address & 0xFC) == 0x70 && !(SimRead(Sim.Regs + 0x61140 / 4) & 4)) Fault("look for an encoder at a port that the board does not have");
+        if (Index == 2 && (Address & 0xFC) == 0x70 && !(SimRead(Sim.Regs + (Sim.Gen5 ? 0xE1140 : 0x61140) / 4) & 4)) Fault("look for an encoder at a port that the board does not have");
     }
     if (Index == 2)
         for (int i = 0; i < 2; ++i)
@@ -331,11 +338,15 @@ static void Lines(int Index, bool Clock, bool Data)
 
 // ---- Registers ----
 
-static int Gpio(ULONG r) { return r == INTEL_REG_GPIOA ? 0 : r == INTEL_REG_GPIOC ? 1 : r == INTEL_REG_GPIOE ? 2 : r == 0x501C ? 3 : -1; }
+static int Gpio(ULONG r)
+{
+    if (Sim.Gen5) return r == 0xC5010 ? 0 : r == 0xC5018 ? 1 : r == 0xC5020 ? 2 : r == 0xC501C ? 3 : r == 0xC5024 ? 4 : -1;
+    return r == INTEL_REG_GPIOA ? 0 : r == INTEL_REG_GPIOC ? 1 : r == INTEL_REG_GPIOE ? 2 : r == 0x501C ? 3 : -1;
+}
 static bool InChip(volatile ULONG* a) { return a >= Sim.Regs && a < Sim.Regs + RTL_NUMBER_OF(Sim.Regs); }
 static bool PipeOn(int b) { return Reg(b ? INTEL_REG_PIPEBCONF : INTEL_REG_PIPEACONF) >> 31 != 0; }
-// Gen 4: also until its last frame is over
-static bool PipeRuns(int b) { return PipeOn(b) || (Sim.Gen4 && Sim.Time < Sim.PipeStop[b]); }
+// Gen 4 and 5: also until its last frame is over
+static bool PipeRuns(int b) { return PipeOn(b) || ((Sim.Gen4 || Sim.Gen5) && Sim.Time < Sim.PipeStop[b]); }
 static LONGLONG TvStart;
 static ULONG TvLoads;
 
@@ -352,6 +363,252 @@ static ULONG ReadDac()
     return v;
 }
 
+// ---- Gen 5: half of the display is in the chipset, behind a link. ----
+
+static const ULONG Ports5[] = { 0xE1140, 0xE1150, 0xE1160 }, Displays5[] = { 0xE4100, 0xE4200, 0xE4300 };
+static bool TransOn(int b) { return Reg(0xF0008 + b * 0x1000) >> 31 != 0; }
+static bool TransRuns(int b) { return TransOn(b) || Sim.Time < Sim.TransStop[b]; }
+static bool Mobile5() { return Sim.Device == 0x0046; }
+
+// The registers that it has, as far as a driver needs them
+static bool Exists5(ULONG r)
+{
+    static const struct { ULONG From, To; } Ranges[] =
+    {
+        { 0x2020, 0x20A0 }, { 0x20C0, 0x20C8 }, { 0x20E0, 0x20E8 }, { 0x2120, 0x2124 }, { 0x2170, 0x217C }, { 0x111B8, 0x111BC }, { 0x12CA4, 0x12CA8 },
+        { 0x41000, 0x41004 }, { 0x42000, 0x42024 }, { 0x44000, 0x44020 }, { 0x45000, 0x45004 }, { 0x45100, 0x45114 },
+        { 0x46000, 0x46004 }, { 0x46020, 0x46028 }, { 0x48250, 0x48258 }, { 0x4A000, 0x4A400 }, { 0x4A800, 0x4AC00 },
+        { 0x60000, 0x60048 }, { 0x60100, 0x60104 }, { 0x61000, 0x61048 }, { 0x61100, 0x61104 }, { 0x64000, 0x64004 },
+        { 0x68070, 0x68084 }, { 0x68870, 0x68884 }, { 0x70000, 0x7000C }, { 0x70080, 0x700D0 }, { 0x70180, 0x7018C }, { 0x7019C, 0x701A8 }, { 0x70410, 0x70450 },
+        { 0x71000, 0x7100C }, { 0x71180, 0x7118C }, { 0x7119C, 0x711A8 }, { 0x71410, 0x71450 }, { 0x72414, 0x72420 },
+        { 0xC2000, 0xC2024 }, { 0xC4000, 0xC4010 }, { 0xC4030, 0xC4034 }, { 0xC5010, 0xC5028 }, { 0xC5100, 0xC5124 }, { 0xC6014, 0xC601C },
+        { 0xC6040, 0xC6050 }, { 0xC6200, 0xC6204 }, { 0xC7200, 0xC7214 }, { 0xC8250, 0xC8258 }, { 0xE0000, 0xE0018 }, { 0xE1000, 0xE1018 },
+        { 0xE1100, 0xE1104 }, { 0xE1140, 0xE1144 }, { 0xE1150, 0xE1154 }, { 0xE1160, 0xE1164 }, { 0xE1180, 0xE1184 },
+        { 0xE4100, 0xE4104 }, { 0xE4200, 0xE4204 }, { 0xE4300, 0xE4304 }, { 0xF0008, 0xF0034 }, { 0xF1008, 0xF1034 }, { 0x200000, 0x400000 },
+    };
+    for (const auto& a : Ranges) if (r >= a.From && r < a.To) return true;
+    return false;
+}
+
+static void Fault5(const char* What, ULONG r)
+{
+    char Line[96];
+    sprintf_s(Line, "%s %05X", What, r);
+    Fault(Line);
+}
+
+// An event of a set at this ISR. It gets through if nothing masks it.
+void SimRaise(ULONG Set, ULONG Bits)
+{
+    Sim.Regs[Set / 4 + 2] |= Bits & ~Reg(Set + 4);
+    if ((Reg(0xC4008) & Reg(0xC400C)) && !(Reg(0x44004) >> 21 & 1)) Sim.Regs[0x44008 / 4] |= 1u << 21;
+}
+
+bool SimLine() { return Reg(0x4400C) >> 31 && ((Reg(0x44008) & Reg(0x4400C) & 0x7FFFFFFF) || (Reg(0x44018) & Reg(0x4401C))); }
+
+// The receiver looks for the patterns of the sender. It only sees them if everything before was right.
+static void Train(int b)
+{
+    const ULONG Tx = Reg(0x60100 + b * 0x1000), Rx = Reg(0xF000C + b * 0x1000), Iir = (0xF0014 + b * 0x1000) / 4;
+    const ULONG Chicken = Reg(0xC200C + b * 4) & 3, Open = ~Reg(0xF0018 + b * 0x1000);
+    const bool Clocks = (Tx >> 14 & 1) && (Rx >> 13 & 1) && (Rx >> 4 & 1), Same = ((Tx ^ Rx) >> 19 & 7) == 0 && ((Tx ^ Rx) >> 28 & 3) == 0;
+    if (!(Tx >> 31) || !(Rx >> 31)) { Sim.BitLock[b] = Sim.SymbolLock[b] = false; return; }
+    if (!Clocks || !Same || !PipeOn(b)) return;
+    if ((Rx >> 16 & 7) != (Reg(0x70008 + b * 0x1000) >> 5 & 7)) return; // Colors
+    if (Reg(0xF0030 + b * 0x1000) != (Reg(0x60030 + b * 0x1000) & 0x7E000000)) return; // Packets
+    if ((Tx >> 28 & 3) == 0 && Chicken == 3) { Sim.BitLock[b] = true; Sim.Regs[Iir] |= Open & 1u << 8; }
+    if ((Tx >> 28 & 3) == 1 && Sim.BitLock[b]) { Sim.SymbolLock[b] = true; Sim.Regs[Iir] |= Open & 1u << 9; }
+}
+
+// What has to be true whenever time passes
+static void Look5()
+{
+    for (ULONG Port : { 0xE1140u, 0xE1150u, 0xE1160u, 0xE1100u, 0xE1180u, 0xE4100u, 0xE4200u, 0xE4300u })
+        if ((Reg(Port) >> 31) && !TransRuns(Reg(Port) >> 30 & 1) && Port != 0xE1180) Fault5("port on without a transcoder", Port);
+}
+
+static ULONG Read5(ULONG r)
+{
+    ULONG v = Reg(r);
+    if (!Exists5(r)) { Fault5("read of a register that is not there", r); return 0; }
+    switch (r)
+    {
+        case 0x70008: case 0x71008: return (v & ~(1u << 30)) | (PipeRuns(r >> 12 & 1) ? 1u << 30 : 0);
+        case 0xF0008: case 0xF1008: return (v & ~(1u << 30)) | (TransRuns(r >> 12 & 1) ? 1u << 30 : 0);
+        case 0xF0014: case 0xF1014: Train(r >> 12 & 1); return Reg(r);
+        case 0xE1140: case 0xE1150: case 0xE1160: return (v & ~4u) | (Sim.Dvi[(r - 0xE1140) / 16].There || (r == 0xE1140 && Sim.Sdvo[0].There) ? 4 : 0);
+        case 0xE1180: return (v & ~2u) | (Sim.HasPanel ? 2 : 0);
+        case 0x64000: return (v & ~4u) | (Sim.Edp ? 4 : 0);
+        case 0xE1100:
+            if ((v >> 16 & 1) && Sim.Time - Sim.SenseAt >= 12000)
+            {
+                Sim.Regs[r / 4] = v = (v & ~(3u << 24 | 1u << 16)) | (Sim.Vga || Sim.VgaLoad ? 3u << 24 : 0);
+                SimRaise(0xC4000, 1u << 11);
+            }
+            // By itself it only looks now and then, and has done so by now.
+            else if ((v >> 23 & 1) && !(v >> 16 & 1)) v = (v & ~(3u << 24)) | (Sim.Vga || Sim.VgaLoad ? 3u << 24 : 0);
+            return v;
+        case 0xC4000:
+        {
+            v = 0;
+            for (int i = 0; i < 3; ++i) if (Sim.Dvi[i].There && Sim.Dvi[i].Edid) v |= 1u << (8 + i);
+            return v;
+        }
+        case 0xC7200: return Reg(0xC7204) & 1 ? 1u << 31 : 0;
+        case 0x12CA4: Sim.Regs[r / 4] &= ~1u; return v; // Done when it is read again
+    }
+    return v;
+}
+
+// Returns false if the write does nothing.
+static bool Write5(ULONG r, ULONG Value, ULONG Before)
+{
+    if (!Exists5(r)) { Fault5("write to a register that is not there", r); return false; }
+    const int b = r >> 12 & 1; // For most of them
+    const bool On = (Value >> 31) && !(Before >> 31), Off = !(Value >> 31) && (Before >> 31);
+    const bool Lit = Reg(0xC7204) & 1, Locked = Lit && Reg(0xC7204) >> 16 != 0xABCD;
+    if (!Mobile5() && (r == 0xE1180 || (r >= 0xC7200 && r < 0xC7214) || (r >= 0xC8250 && r < 0xC8258) || r == 0x48250 || r == 0x48254))
+        Fault5("panel register of a chip without a panel", r);
+    if (((r >= 0x60000 && r < 0x6001C) || (r >= 0x61000 && r < 0x6101C) || (r >= 0x60030 && r < 0x60048) || (r >= 0x61030 && r < 0x61048)) && Value != Before && PipeRuns(b))
+        Fault5("timing changed while the pipe runs", r);
+    if (((r >= 0xE0000 && r < 0xE0018) || (r >= 0xE1000 && r < 0xE1018)) && Value != Before && TransRuns(b)) Fault5("timing changed while the transcoder runs", r);
+    if (((r >= 0x4A000 && r < 0x4AC00)) && !(Reg(0x60100 + (r >> 11 & 1) * 0x1000) >> 14 & 1)) Fault5("colors without a clock", r);
+    switch (r)
+    {
+        // Interrupts
+        case 0x44008: case 0x44018: case 0xC4008: case 0xF0014: case 0xF1014:
+            Sim.Regs[r / 4] = Before & ~Value;
+            if (r == 0x44008) SimRaise(0xC4000, 0); // The chipset may still have something.
+            return false;
+        case 0xC400C: Sim.Regs[r / 4] = Value; SimRaise(0xC4000, 0); return false;
+        case 0xC4030:
+            Sim.Regs[r / 4] = (Before & 0x30303 & ~Value) | (Value & ~0x30303u);
+            return false;
+        // The ring
+        case INTEL_REG_PRB0_HEAD: if (Sim.HeadStuck) return false; break;
+        case INTEL_REG_PRB0_START: Sim.HeadStuck = false; break;
+        case INTEL_REG_PRB0_CTL:
+            if (!(Value & 1)) Sim.HeadStuck = true;
+            else if (Reg(INTEL_REG_PRB0_HEAD) & 0x1FFFFC) Fault("ring starts in the middle");
+            break;
+        case INTEL_REG_PRB0_TAIL:
+            if (Reg(INTEL_REG_PRB0_CTL) & 1) Sim.Regs[INTEL_REG_PRB0_HEAD / 4] = Value;
+            break;
+        case INTEL_REG_HWS_PGA: if (Value & 0xFFF) Fault("status page address"); break;
+        case 0x12CA4:
+            if (Value & 1)
+            {
+                if (Reg(INTEL_REG_PRB0_CTL) & 1) Fault("reset while the ring runs");
+                Sim.Resets.push_back((UCHAR)(Value >> 1 & 3));
+                memset(Sim.Regs + 0x2024 / 4, 0, 0x1000 - 0x24);
+            }
+            else if (Before) Sim.Resets.push_back(0xFF);
+            break;
+        // The pipe, which gets its clock from the sender of the link
+        case 0x70008: case 0x71008:
+            if (On)
+            {
+                if (!(Reg(0x60100 + b * 0x1000) >> 14 & 1)) Fault("pipe on without a clock");
+                if (!Reg(0x60030 + b * 0x1000) || !Reg(0x60034 + b * 0x1000) || !Reg(0x60040 + b * 0x1000) || !Reg(0x60044 + b * 0x1000)) Fault("pipe on without numbers for the link");
+                if (!(Reg(0x45100 + b * 4) >> 16)) Fault("pipe on without a FIFO level");
+                if (!(Reg(0xF000C + b * 0x1000) >> 13 & 1)) Fault("pipe on without the receiver");
+                if (!(Reg(0x41000) >> 31)) Fault("pipe on with VGA text");
+            }
+            if (Off)
+            {
+                Sim.PipeStop[b] = Sim.Time + 17000;
+                if (Reg(0x70180 + b * 0x1000) >> 31) Fault("pipe off before its plane");
+                if (Reg(0x70080 + b * 0x40) & 0x27) Fault("pipe off before its pointer");
+                for (ULONG Port : { 0xE1140u, 0xE1150u, 0xE1160u, 0xE1100u, 0xE1180u, 0xE4100u, 0xE4200u, 0xE4300u })
+                    if ((Reg(Port) >> 31) && (int)(Reg(Port) >> 30 & 1) == b) Fault5("pipe off before its port", Port);
+            }
+            break;
+        case 0x70180: case 0x71180: if (On && !PipeOn(b)) Fault("plane on without a pipe"); break;
+        case 0x7019C: case 0x7119C: if (Value & 0xFFF) Fault("surface address between two pages"); break;
+        case 0x70084: case 0x700C4: if (Value & 0xFFF) Fault("pointer image address"); break;
+        case 0x68080: case 0x68880: if (Value != Before && PipeRuns(r >> 11 & 1)) Fault("fitter turned on or off while the pipe runs"); break;
+        // The link
+        case 0x60100: case 0x61100:
+            if (!(Value >> 14 & 1) && (Before >> 14 & 1) && PipeRuns(b)) Fault("clock off while the pipe runs");
+            if (On && !(Value >> 14 & 1)) Fault("sender on without a clock");
+            break;
+        case 0xF000C: case 0xF100C:
+            if ((Value >> 13 & 1) && !(Before >> 13 & 1) && !(Reg(0xC6200) >> 9 & 3)) Fault("receiver without a reference clock");
+            if ((Value >> 4 & 1) && !(Before >> 13 & 1)) Fault("clock of the link before the PLL of the receiver");
+            if (!(Value >> 13 & 1) && (Value >> 4 & 1)) Fault("PLL of the receiver off before its use");
+            if (On && !(Value >> 4 & 1)) Fault("receiver on without the clock of the link");
+            if (Off && !TransRuns(b) && Sim.SymbolLock[b]) Fault("receiver off after its transcoder");
+            break;
+        case 0xC200C: case 0xC2010: if (Value & 1 && !(Before & 2)) Fault("bits of the link in the wrong order"); break;
+        // Clocks of the chipset
+        case 0xC6200:
+            if (Value != Before && ((Reg(0xC6014) | Reg(0xC6018)) >> 31)) Fault("reference clock changed while a PLL runs");
+            if ((Value >> 1 & 1) && (Value >> 11 & 3) != 2) Fault("spread clock without its source");
+            break;
+        case 0xC6040: case 0xC6044: case 0xC6048: case 0xC604C:
+            if (Value != Before && Reg(r < 0xC6048 ? 0xC6014 : 0xC6018) >> 31) Fault("divisors changed while the PLL runs");
+            break;
+        case 0xC6014: case 0xC6018:
+        {
+            const int p = r == 0xC6018;
+            if (Locked && p == (int)(Reg(0xE1180) >> 30 & 1)) { Fault("clock of a lit panel without the key"); return false; }
+            if (Off && TransRuns(p)) Fault("PLL off while the transcoder runs");
+            if (On)
+            {
+                const ULONG Source = Value >> 13 & 3;
+                if (Source == 3 ? (Reg(0xC6200) & (3u << 11 | 2)) != (2u << 11 | 2) : (Reg(0xC6200) >> 9 & 3) == 0) Fault("PLL without its reference clock");
+                if (!Reg(p ? 0xC6048 : 0xC6040)) Fault("PLL without divisors");
+                if ((Value >> 26 & 3) == 2 && !(Reg(0xE1180) >> 31)) Fault("panel port after its PLL");
+            }
+            break;
+        }
+        case 0xF0008: case 0xF1008:
+            if (On)
+            {
+                if (!(Reg(0xC6014 + b * 4) >> 31)) Fault("transcoder on without a PLL");
+                if (!Sim.SymbolLock[b]) Fault("transcoder on without a link");
+                if ((Reg(0x60100 + b * 0x1000) >> 28 & 3) != 3 || (Reg(0xF000C + b * 0x1000) >> 28 & 3) != 3) Fault("transcoder on while the link sends patterns");
+                for (ULONG i = 0; i < 6; ++i) if (Reg(0xE0000 + b * 0x1000 + i * 4) != Reg(0x60000 + b * 0x1000 + i * 4)) Fault("transcoder with another timing");
+            }
+            if (Off)
+            {
+                Sim.TransStop[b] = Sim.Time + 17000;
+                if ((Reg(0x60100 + b * 0x1000) | Reg(0xF000C + b * 0x1000)) >> 31) Fault("transcoder off before the link");
+                if (PipeRuns(b)) Fault("transcoder off before the pipe");
+            }
+            break;
+        // Ports
+        case 0xE1140: case 0xE1150: case 0xE1160:
+            if ((Value >> 31) && (Value >> 10 & 3) != 2) Fault5("wrong signal at a DVI port", r);
+            break;
+        case 0xE4100: case 0xE4200: case 0xE4300:
+            if (Off && (Before >> 28 & 3) != 2) Fault("DisplayPort off while its link is busy");
+            break;
+        case 0xE1100:
+            if (Value >> 16 & 1)
+            {
+                if (Value >> 31) Fault("VGA measured while it has a picture");
+                if ((Value >> 17 & 0x7F) != 0x7A) Fault5("wrong settings for measuring VGA", Value >> 16);
+                if (!(Before >> 16 & 1)) Sim.SenseAt = Sim.Time;
+            }
+            Value = (Value & ~(3u << 24)) | (Before & 3u << 24);
+            Sim.Regs[r / 4] = Value;
+            return false;
+        case 0xE1180:
+            if (Locked) { Fault("port of a lit panel without the key"); return false; }
+            if (On && (Reg(0xC6014 + (Value >> 30 & 1) * 4) >> 31)) Fault("panel port on while its PLL runs");
+            break;
+        case 0xC7208: case 0xC720C: case 0xC7210: if (Locked) { Fault("panel delays without the key"); return false; } break;
+        case 0xC7204:
+            if ((Value & 1) && !(Before & 1) && !Sim.PanelWakes && !TransOn(Reg(0xE1180) >> 30 & 1)) Fault("panel on without a signal");
+            break;
+        // Light
+        case 0x48250: if ((Before >> 31) && ((Value ^ Before) >> 29 & 1)) Fault("pipe of the light changed while it is on"); break;
+        case 0xC8254: if ((Value ^ Before) >> 16 && (Reg(0xC8250) >> 31)) Fault("highest level changed while the light is on"); break;
+    }
+    return true;
+}
+
 ULONG SimRead(volatile ULONG* Address)
 {
     if (!InChip(Address)) return *Address;
@@ -365,6 +622,7 @@ ULONG SimRead(volatile ULONG* Address)
         if (Buses[g].Data && !Buses[g].Pull) v |= GEN3_GPIO_DATA_VAL_IN;
         return v;
     }
+    if (Sim.Gen5) return Read5(r);
     if (r >= 0x68000 && r < 0x69000)
     {
         if (!Sim.HasTv) { Fault("read from the TV encoder of a chip without one"); return 0; }
@@ -483,7 +741,7 @@ void SimWrite(volatile ULONG* Address, ULONG Value)
         sprintf_s(Line, "%05X %08X\n", r, Value);
         Sim.Trace += Line;
     }
-    if (r >= 0x68000 && r < 0x69000)
+    if (!Sim.Gen5 && r >= 0x68000 && r < 0x69000)
     {
         if (!Sim.HasTv) { Fault("write to the TV encoder of a chip without one"); return; }
         if (r != 0x68000 && r != 0x68004 && (Reg(0x68000) >> 31)) Fault("TV encoder set up while it is on");
@@ -501,6 +759,12 @@ void SimWrite(volatile ULONG* Address, ULONG Value)
         // The lines never change in the same moment.
         if (!Clock) { Lines(g, false, Buses[g].Data); Lines(g, false, Data); }
         else { Lines(g, Buses[g].Clock, Data); Lines(g, true, Data); }
+    }
+    if (Sim.Gen5)
+    {
+        if (!Write5(r, Value, Before)) return;
+        Sim.Regs[r / 4] = Value;
+        return;
     }
     if (Sim.Gen4)
     {
@@ -567,7 +831,17 @@ void SimReset(USHORT Device)
     Sim.Gen4 = IntelHwLookupChip(Device) && IntelHwLookupChip(Device)->Generation == INTEL_GEN_4;
     Sim.Factor = 0xFF;
     Sim.Is4 = Device == 0x2A42 || (Device & 0xFF00) == 0x2E00;
-    if (Sim.Gen4) Sim.Regs[INTEL_REG_PGTBL_CTL / 4] = 0x7F800001;
+    Sim.Gen5 = Device == 0x0042 || Device == 0x0046;
+    if (Sim.Gen4 || Sim.Gen5) Sim.Regs[INTEL_REG_PGTBL_CTL / 4] = 0x7F800001;
+    if (Sim.Gen5)
+    {
+        Sim.Regs[INTEL_REG_PRB0_HEAD / 4] = 0x1230;
+        Sim.Regs[0x20C4 / 4] = 1;
+        Sim.Regs[0x46000 / 4] = 25; // 270 MHz
+        Sim.Regs[0xF0018 / 4] = Sim.Regs[0xF1018 / 4] = 0x7FF;
+        Sim.Regs[0x44004 / 4] = Sim.Regs[0x44014 / 4] = Sim.Regs[0xC4004 / 4] = 0xFFFFFFFF;
+        Sim.HeadStuck = true;
+    }
     if (Sim.Is4)
     {
         Sim.Regs[INTEL_REG_PRB0_HEAD / 4] = 0x1230;
@@ -590,10 +864,10 @@ static NTSTATUS ReadConfig(HANDLE, ULONG, PVOID Buffer, ULONG Offset, ULONG Leng
     *(USHORT*)(Config + 2) = Sim.Device;
     Config[0xF0] = 0x40; // 915GM: 333 MHz
     Config[0xF4] = Sim.Factor;
-    if (Sim.Gen4)
+    if (Sim.Gen4 || Sim.Gen5)
     {
         Config[0x52] = 0x30; // 8 MB
-        if (Sim.Is4) Config[0x53] = 1; // 1 MB for the page table
+        if (Sim.Is4 || Sim.Gen5) Config[0x53] = 1; // 1 MB for the page table
         *(ULONG*)(Config + 0x5C) = 0x7F800001;
     }
     memcpy(Buffer, Config + Offset, Length);
@@ -619,8 +893,8 @@ NTSTATUS SimStart(INTEL_HW_DEVICE* Dev)
     static const struct { ULONG Start, Length; } Bars3[] = { { 0xF0000000, 0x80000 }, { 0xD0000000, 0x8000000 }, { 0xF0100000, 0x20000 } };
     static const struct { ULONG Start, Length; } Bars4[] = { { 0xF0000000, 0x100000 }, { 0xD0000000, 0x10000000 }, { 0, 0 } };
     static const struct { ULONG Start, Length; } Bars4S[] = { { 0xF0000000, 0x400000 }, { 0xD0000000, 0x10000000 }, { 0, 0 } };
-    const auto& Bars = Sim.Is4 ? *(decltype(Bars3)*)&Bars4S : Sim.Gen4 ? *(decltype(Bars3)*)&Bars4 : Bars3;
-    p.Count = Sim.Gen4 ? 2 : 3;
+    const auto& Bars = Sim.Is4 || Sim.Gen5 ? *(decltype(Bars3)*)&Bars4S : Sim.Gen4 ? *(decltype(Bars3)*)&Bars4 : Bars3;
+    p.Count = Sim.Gen4 || Sim.Gen5 ? 2 : 3;
     for (ULONG i = 0; i < p.Count; ++i)
     {
         p.PartialDescriptors[i].Type = CmResourceTypeMemory;

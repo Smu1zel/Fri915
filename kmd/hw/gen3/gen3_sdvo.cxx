@@ -472,13 +472,19 @@ BOOLEAN Gen3HasDigitalMonitor(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pins)
     return ReadEdidOver(Dev, Pins, Edid) && EdidIsDigital(Edid);
 }
 
-NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
+NTSTATUS Gen3ReadEdid(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pins, _Out_writes_(128) UCHAR* Edid)
 {
     PAGED_CODE();
 
-    if (ReadEdidOver(Dev, INTEL_REG_GPIOC, Edid) && IsBlockGood(Edid)) return STATUS_SUCCESS;
+    if (ReadEdidOver(Dev, Pins, Edid) && IsBlockGood(Edid)) return STATUS_SUCCESS;
     RtlZeroMemory(Edid, 128);
     return STATUS_NO_SUCH_DEVICE;
+}
+
+NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
+{
+    PAGED_CODE();
+    return Gen3ReadEdid(Dev, INTEL_REG_GPIOC, Edid);
 }
 
 static VOID LogEdid(_In_ PCSTR Name, _In_ const INTEL_MONITOR* Monitor)
@@ -540,18 +546,19 @@ static BOOLEAN SdvoAttached(_In_ INTEL_HW_DEVICE* Dev)
 // DVI needs a monitor with a digital EDID, which the DVI standard demands. Everything else is
 // VGA. On a DVI-I socket both halves may share either set of pins, and the encoder also senses
 // a monitor on the analog ones, so what it says is not enough (seen on an SX280).
-VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Out_ INTEL_MONITOR* Dvi)
+VOID Gen3LookAtPins(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG AnalogPins, _In_ GEN3_SENSE DviAttached, _In_ GEN3_SENSE VgaSensed,
+                    _Out_ INTEL_MONITOR* Vga, _Out_ INTEL_MONITOR* Dvi)
 {
     PAGED_CODE();
 
     RtlZeroMemory(Vga, sizeof(*Vga));
     RtlZeroMemory(Dvi, sizeof(*Dvi));
     UCHAR Analog[128], Link[128];
-    BOOLEAN OnAnalog = ReadEdidOver(Dev, INTEL_REG_GPIOA, Analog);
+    BOOLEAN OnAnalog = ReadEdidOver(Dev, AnalogPins, Analog);
     BOOLEAN OnLink = FALSE, Attached = FALSE;
     if (IntelHasDvi(Dev))
     {
-        Attached = SdvoAttached(Dev);
+        Attached = DviAttached(Dev);
         // A failed read costs a DVI monitor its picture, so give one that is sensed more time.
         for (ULONG Try = 0; Try < (Attached && !OnAnalog ? 3u : 1u) && !OnLink; ++Try)
         {
@@ -559,7 +566,7 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
             OnLink = ReadEdidOver(Dev, DviPins(Dev), Link);
         }
     }
-    const BOOLEAN Sensed = SenseVga(Dev);
+    const BOOLEAN Sensed = VgaSensed(Dev);
 
     if (OnLink)
     {
@@ -573,12 +580,18 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
         // A digital EDID on the analog pins is a DVI monitor, or a converter behind VGA.
         const BOOLEAN IsDvi = EdidIsDigital(Analog) && IntelHasDvi(Dev) && !Dvi->HasEdid && (Attached || !Sensed);
         INTEL_MONITOR* Owner = IsDvi ? Dvi : Vga;
-        AdoptEdid(Dev, INTEL_REG_GPIOA, Analog, Owner);
+        AdoptEdid(Dev, AnalogPins, Analog, Owner);
     }
     Dvi->Connected = Dvi->HasEdid;
     Vga->Connected = Vga->HasEdid || Sensed;
     LogEdid("VGA", Vga);
     if (IntelHasDvi(Dev)) LogEdid("DVI", Dvi);
+}
+
+VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Out_ INTEL_MONITOR* Dvi)
+{
+    PAGED_CODE();
+    Gen3LookAtPins(Dev, INTEL_REG_GPIOA, SdvoAttached, SenseVga, Vga, Dvi);
 }
 
 static const struct { ULONG Port; UCHAR Slave; } g_Encoders[] =
@@ -687,6 +700,23 @@ BOOLEAN Gen3WatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
     return TRUE;
 }
 
+BOOLEAN Gen3Answers(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pins, _In_ UCHAR Address)
+{
+    PAGED_CODE();
+
+    const ULONG Saved = IntelRead32(Dev, Pins) & GEN3_GPIO_PULLUP_DISABLE;
+    BOOLEAN Answer = FALSE;
+    if (SwitchToMonitor(Dev, Pins))
+    {
+        I2cStart(Dev, Pins);
+        Answer = I2cWrite(Dev, Pins, Address);
+        I2cStop(Dev, Pins);
+    }
+    IntelWrite32(Dev, Pins, Saved);
+    IntelPostingRead32(Dev, Pins);
+    return Answer;
+}
+
 // Only whether something answers on the pins, which takes a millisecond. A TV takes a few frames.
 ULONG Gen3SeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
 {
@@ -700,15 +730,7 @@ ULONG Gen3SeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
     for (ULONG i = 0; i < RTL_NUMBER_OF(Pins); ++i)
     {
         if (i == 1 && Dev->SdvoDdcBus == 0 && !Dev->DviPins) break;
-        const ULONG Saved = IntelRead32(Dev, Pins[i]) & GEN3_GPIO_PULLUP_DISABLE;
-        if (SwitchToMonitor(Dev, Pins[i]))
-        {
-            I2cStart(Dev, Pins[i]);
-            if (I2cWrite(Dev, Pins[i], 0xA0)) Seen |= 1u << i;
-            I2cStop(Dev, Pins[i]);
-        }
-        IntelWrite32(Dev, Pins[i], Saved);
-        IntelPostingRead32(Dev, Pins[i]);
+        if (Gen3Answers(Dev, Pins[i], 0xA0)) Seen |= 1u << i;
     }
     return Seen;
 }

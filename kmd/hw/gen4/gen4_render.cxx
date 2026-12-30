@@ -52,11 +52,17 @@ BOOLEAN Gen4FinishStream(_In_ const INTEL_HW_DEVICE* Dev, _Inout_ INTEL_STREAM* 
     if (!Validator.Run(Stream->Words, Stream->Commands, Stream->StateWord, Stream->StateWords, Stream->Relocs, Stream->RelocCount,
                        Stream->Buffers, Stream->BufferCount, &Stream->BadWord))
         return FALSE;
+    Gen4EndStream(Stream);
+    return TRUE;
+}
+
+VOID Gen4EndStream(_Inout_ INTEL_STREAM* Stream)
+{
+    PAGED_CODE();
 
     // What lies between the two belongs to nobody. Do not leave old kernel memory there.
     const UINT32 End = Stream->StateWords ? Stream->StateWord : Stream->WordCount;
     Stream->Words[Stream->Commands] = GEN4_MI_BATCH_BUFFER_END;
     for (UINT32 i = Stream->Commands + 1; i < End; ++i) Stream->Words[i] = GEN4_MI_NOOP;
     if (Stream->StateWords & 1) Stream->Words[Stream->StateWord + Stream->StateWords] = 0;
-    return TRUE;
 }
