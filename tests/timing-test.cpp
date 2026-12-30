@@ -1,4 +1,4 @@
-// Checks kmd/hw/gen3_timing.hxx on the build PC: the clock of every mode on every chip, panel
+// Checks kmd/hw/gen3/gen3_timing.hxx on the build PC: the clock of every mode on every chip, panel
 // scaling and the FIFO levels.
 // cl /nologo /W4 /O2 /EHsc timing-test.cpp
 #include <windows.h>
@@ -9,8 +9,8 @@ struct INTEL_DISPLAY_TIMING
     ULONG PixelClockKHz, HActive, HSyncStart, HSyncEnd, HTotal, VActive, VSyncStart, VSyncEnd, VTotal;
     USHORT Left, Right, Top, Bottom;
 };
-#include "../kmd/hw/gen3_timing.hxx"
-#include "../kmd/hw/gen3_dimming.hxx"
+#include "../kmd/hw/gen3/gen3_timing.hxx"
+#include "../kmd/hw/gen3/gen3_dimming.hxx"
 
 static int checks, failures;
 static void Check(bool ok, const char* what, ULONG a, ULONG b, ULONG c)

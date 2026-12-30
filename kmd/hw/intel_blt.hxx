@@ -26,13 +26,15 @@ struct INTEL_BLT_RECT
     ULONG Left, Top, Right, Bottom, SrcX, SrcY;
 };
 
+#define INTEL_PICTURE_TILED 0x80000000u // In INTEL_BLT_PICTURE.Layout
+
 // The stream only copies a finished picture into a primary, see IGFX_EXEC_PICTURE.
 struct INTEL_BLT_PICTURE
 {
     ULONG Set;
     ULONG Original, Primary;             // In the allocation list
     ULONG OriginalOffset, PrimaryOffset; // Valid with ExecReady
-    ULONG Layout;                        // Pitch of the original, and GEN3_TWIN_TILED
+    ULONG Layout;                        // Pitch of the original, and INTEL_PICTURE_TILED
     ULONG Width, Height, Pitch, Bits;    // Of the primary
     ULONG Pipe;                          // That shows it
 };

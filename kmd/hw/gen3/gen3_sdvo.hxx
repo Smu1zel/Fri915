@@ -4,7 +4,7 @@
 #ifndef _GEN3_SDVO_HXX_
 #define _GEN3_SDVO_HXX_
 
-#include "intel_hw.hxx"
+#include "../intel_hw.hxx"
 
 // Find the panel or the encoder on the SDVO link. Call once after MMIO is mapped.
 VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev);

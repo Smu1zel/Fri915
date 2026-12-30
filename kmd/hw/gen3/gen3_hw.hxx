@@ -19,7 +19,7 @@ Environment:
 #ifndef _GEN3_HW_HXX_
 #define _GEN3_HW_HXX_
 
-#include "intel_hw.hxx"
+#include "../intel_hw.hxx"
 #include "gen3_regs.hxx"
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID);

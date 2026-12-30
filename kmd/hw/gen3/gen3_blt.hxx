@@ -1,6 +1,6 @@
 // MS-PL. Gen 3 linear XRGB/ARGB and RGB565 packet encoding.
 #pragma once
-#include "intel_blt.hxx"
+#include "../intel_blt.hxx"
 #include "gen3_regs.hxx"
 
 #define GEN3_STRETCH_STATE 62u // DWORDs before the first rectangle

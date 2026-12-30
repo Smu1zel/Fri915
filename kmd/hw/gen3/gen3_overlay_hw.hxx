@@ -15,7 +15,7 @@ Abstract:
 #ifndef _GEN3_OVERLAY_HW_HXX_
 #define _GEN3_OVERLAY_HW_HXX_
 
-#include "intel_hw.hxx"
+#include "../intel_hw.hxx"
 
 // Without memory for its settings there is no overlay.
 VOID Gen3OverlayInit(_Inout_ INTEL_HW_DEVICE* Dev);

@@ -47,7 +47,7 @@ Notes:
 #ifndef _GEN3_REGS_HXX_
 #define _GEN3_REGS_HXX_
 
-#include "intel_regs_common.hxx"
+#include "../intel_regs_common.hxx"
 
 // 915G / Gen 3 MMIO & GTT constants
 #define GEN3_MMIO_SIZE                  (512 * 1024)

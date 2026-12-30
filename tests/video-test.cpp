@@ -4,11 +4,14 @@
 #include <cstdio>
 #include <vector>
 typedef unsigned int UINT32;
-#include "../kmd/hw/gen3_video.hxx"
+typedef unsigned short UINT16;
+typedef unsigned char UINT8;
+typedef int INT32;
+#include "../kmd/hw/gen3/gen3_video.hxx"
 
 // A 720x576 frame with its chroma planes behind it, all at one pitch
 static const UINT32 Pitch = 768, Size = Pitch * 576 * 2;
-static const GEN3_EXEC_BUFFER buffers[] = {{0, 0}, {Size, 1}, {Size, 0}, {Size, 0}, {4096, 0}};
+static const INTEL_EXEC_BUFFER buffers[] = {{0, 0}, {Size, 1}, {Size, 0}, {Size, 0}, {4096, 0}};
 
 static IGFX_EXEC_VIDEO frame()
 {

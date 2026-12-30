@@ -15,7 +15,7 @@ Abstract:
 #ifndef _GEN3_CURSOR_HXX_
 #define _GEN3_CURSOR_HXX_
 
-#include "intel_hw.hxx"
+#include "../intel_hw.hxx"
 
 // Without memory for the images Windows keeps drawing the pointer itself.
 VOID Gen3CursorInit(_Inout_ INTEL_HW_DEVICE* Dev);

@@ -3,10 +3,13 @@
 #include <cstdio>
 typedef unsigned long ULONG;
 typedef unsigned int UINT32;
+typedef unsigned short UINT16;
+typedef unsigned char UINT8;
+typedef int INT32;
 typedef unsigned short USHORT;
 typedef unsigned char UCHAR, BOOLEAN;
 typedef unsigned long long ULONGLONG;
-#include "../kmd/hw/gen3_smoke.hxx"
+#include "../kmd/hw/gen3/gen3_smoke.hxx"
 
 int main()
 {

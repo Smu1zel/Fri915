@@ -1,11 +1,11 @@
-// Checks kmd/hw/gen3_overlay.hxx on the build PC: nothing may be read outside of the surface or
+// Checks kmd/hw/gen3/gen3_overlay.hxx on the build PC: nothing may be read outside of the surface or
 // shown outside of the screen, and every pixel must come from the right place.
 // cl /nologo /W4 /O2 /EHsc overlay-test.cpp
 #include <windows.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "../kmd/hw/gen3_overlay.hxx"
+#include "../kmd/hw/gen3/gen3_overlay.hxx"
 
 static int checks, failures;
 static void Check(bool ok, const char* what, double a, double b, int c)

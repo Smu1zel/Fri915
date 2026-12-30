@@ -4,14 +4,17 @@
 #include <cstdio>
 #include <vector>
 typedef unsigned int UINT32;
-#include "../kmd/hw/gen3_exec.hxx"
+typedef unsigned short UINT16;
+typedef unsigned char UINT8;
+typedef int INT32;
+#include "../kmd/hw/gen3/gen3_exec.hxx"
 
 struct Stream
 {
     std::vector<UINT32> w;
     std::vector<IGFX_EXEC_RELOC> r;
     // 0 unused, 1 color, 2 depth, 3 vertices, 4 texture (read only)
-    std::vector<GEN3_EXEC_BUFFER> b = {{0, 0}, {65536, 1}, {65536, 1}, {4096, 0}, {16384, 0}};
+    std::vector<INTEL_EXEC_BUFFER> b = {{0, 0}, {65536, 1}, {65536, 1}, {4096, 0}, {16384, 0}};
 
     void emit(std::initializer_list<UINT32> l) { w.insert(w.end(), l); }
     void reloc(UINT32 buffer, UINT32 offset, UINT32 flags)

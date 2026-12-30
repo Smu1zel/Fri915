@@ -6,7 +6,7 @@
 #include "sim.h"
 #include "gen3_tv.hxx"
 #include "gen3_dimming.hxx"
-#include "gen3_gamma.hxx"
+#include "intel_gamma.hxx"
 #include <math.h>
 
 static INTEL_HW_DEVICE Dev;
@@ -1120,7 +1120,7 @@ static void CustomModes()
         {
             const ULONG Base = INTEL_REG_PALETTE_A + (Dev.Pipes[Pipe].PipeB ? 0x800 : 0);
             bool Right = true;
-            for (ULONG i = 0; i < 256; ++i) Right = Right && Reg(Base + i * 4) == (Curve ? Gen3CurveEntry(Dev.Pipes[Pipe].Gamma[i], Curve) : Dev.Pipes[Pipe].Gamma[i]);
+            for (ULONG i = 0; i < 256; ++i) Right = Right && Reg(Base + i * 4) == (Curve ? IntelCurveEntry(Dev.Pipes[Pipe].Gamma[i], Curve) : Dev.Pipes[Pipe].Gamma[i]);
             Check(Right, What, Reg(Base + 4), Reg(Base + 255 * 4));
         };
         IGFX_COLOR_SETTINGS Colors = { 10, -20, 150 }, None = {};

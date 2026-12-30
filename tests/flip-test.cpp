@@ -11,7 +11,7 @@
 #define FALSE 0
 typedef unsigned int ULONG;
 typedef unsigned char BOOLEAN;
-#include "../kmd/hw/gen3_flip.hxx"
+#include "../kmd/hw/gen3/gen3_flip.hxx"
 
 struct Setup
 {

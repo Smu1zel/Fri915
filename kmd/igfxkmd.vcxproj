@@ -95,7 +95,7 @@
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <ClCompile>
-      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)core;$(ProjectDir)hw;$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH);$(KIT_SHARED_INC_PATH_WDK)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)core;$(ProjectDir)hw;$(ProjectDir)hw\gen3;$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH);$(KIT_SHARED_INC_PATH_WDK)</AdditionalIncludeDirectories>
       <WarningLevel>Level4</WarningLevel>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -120,19 +120,20 @@
     <ClCompile Include="core\monitor.cxx" />
     <ClCompile Include="core\settings.cxx" />
     <ClCompile Include="core\saving.cxx" />
-    <ClCompile Include="core\wddm_render.cxx">
+    <ClCompile Include="core\wddm_render.cxx" />
+    <ClCompile Include="hw\intel_hw.cxx" />
+    <ClCompile Include="hw\gen3\gen3_hw.cxx" />
+    <ClCompile Include="hw\gen3\gen3_sdvo.cxx" />
+    <ClCompile Include="hw\gen3\gen3_tv.cxx" />
+    <ClCompile Include="hw\intel_edid.cxx" />
+    <ClCompile Include="hw\gen3\gen3_cursor.cxx" />
+    <ClCompile Include="hw\gen3\gen3_overlay.cxx" />
+    <ClCompile Include="hw\gen3\gen3_power.cxx" />
+    <ClCompile Include="hw\gen3\gen3_panel.cxx" />
+    <ClCompile Include="hw\gen3\gen3_render.cxx">
       <!-- Checks every command stream, which costs too much without this -->
       <Optimization Condition="'$(Configuration)'=='Debug'">MaxSpeed</Optimization>
     </ClCompile>
-    <ClCompile Include="hw\intel_hw.cxx" />
-    <ClCompile Include="hw\gen3_hw.cxx" />
-    <ClCompile Include="hw\gen3_sdvo.cxx" />
-    <ClCompile Include="hw\gen3_tv.cxx" />
-    <ClCompile Include="hw\intel_edid.cxx" />
-    <ClCompile Include="hw\gen3_cursor.cxx" />
-    <ClCompile Include="hw\gen3_overlay.cxx" />
-    <ClCompile Include="hw\gen3_power.cxx" />
-    <ClCompile Include="hw\gen3_panel.cxx" />
     <ResourceCompile Include="igfxkmd.rc" />
   </ItemGroup>
   <ItemGroup>
@@ -142,26 +143,29 @@
     <ClInclude Include="hw\intel_hw.hxx" />
     <ClInclude Include="hw\intel_blt.hxx" />
     <ClInclude Include="hw\intel_render.hxx" />
-    <ClInclude Include="hw\gen3_blt.hxx" />
-    <ClInclude Include="hw\gen3_exec.hxx" />
-    <ClInclude Include="hw\gen3_video.hxx" />
-    <ClInclude Include="hw\gen3_gdi.hxx" />
-    <ClInclude Include="hw\gen3_smoke.hxx" />
+    <ClInclude Include="hw\intel_exec.hxx" />
+    <ClInclude Include="hw\gen3\gen3_batch.hxx" />
+    <ClInclude Include="hw\gen3\gen3_blt.hxx" />
+    <ClInclude Include="hw\gen3\gen3_exec.hxx" />
+    <ClInclude Include="hw\gen3\gen3_video.hxx" />
+    <ClInclude Include="hw\gen3\gen3_gdi.hxx" />
+    <ClInclude Include="hw\gen3\gen3_smoke.hxx" />
     <ClInclude Include="hw\intel_regs_common.hxx" />
-    <ClInclude Include="hw\gen3_hw.hxx" />
-    <ClInclude Include="hw\gen3_regs.hxx" />
-    <ClInclude Include="hw\gen3_sdvo.hxx" />
-    <ClInclude Include="hw\gen3_cursor.hxx" />
-    <ClInclude Include="hw\gen3_overlay.hxx" />
-    <ClInclude Include="hw\gen3_overlay_hw.hxx" />
-    <ClInclude Include="hw\gen3_gamma.hxx" />
-    <ClInclude Include="hw\gen3_dimming.hxx" />
-    <ClInclude Include="hw\gen3_power.hxx" />
-    <ClInclude Include="hw\gen3_panel.hxx" />
-    <ClInclude Include="hw\gen3_timing.hxx" />
-    <ClInclude Include="hw\gen3_tv.hxx" />
-    <ClInclude Include="hw\gen3_tv_tables.hxx" />
-    <ClInclude Include="hw\gen3_flip.hxx" />
+    <ClInclude Include="hw\gen3\gen3_hw.hxx" />
+    <ClInclude Include="hw\gen3\gen3_regs.hxx" />
+    <ClInclude Include="hw\gen3\gen3_sdvo.hxx" />
+    <ClInclude Include="hw\gen3\gen3_cursor.hxx" />
+    <ClInclude Include="hw\gen3\gen3_overlay.hxx" />
+    <ClInclude Include="hw\gen3\gen3_overlay_hw.hxx" />
+    <ClInclude Include="hw\intel_gamma.hxx" />
+    <ClInclude Include="hw\gen3\gen3_dimming.hxx" />
+    <ClInclude Include="hw\gen3\gen3_power.hxx" />
+    <ClInclude Include="hw\gen3\gen3_panel.hxx" />
+    <ClInclude Include="hw\gen3\gen3_render.hxx" />
+    <ClInclude Include="hw\gen3\gen3_timing.hxx" />
+    <ClInclude Include="hw\gen3\gen3_tv.hxx" />
+    <ClInclude Include="hw\gen3\gen3_tv_tables.hxx" />
+    <ClInclude Include="hw\gen3\gen3_flip.hxx" />
     <ClInclude Include="..\common\igfx_shared.h" />
     <ClInclude Include="..\common\igfx_version.h" />
   </ItemGroup>

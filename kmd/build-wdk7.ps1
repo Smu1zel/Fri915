@@ -20,14 +20,14 @@ $env:LIB = "$Wdk\lib\win7\i386"
 
 $flags = @('/nologo','/c','/Zi',"/Fd$obj\igfxkmd.pdb",'/W3','/WX-','/Gz','/GR-','/GF','/Gy','/Zp8',
     '/Oy-','/std:c++17','/Zc:threadSafeInit-','/Zc:sizedDealloc-','/Zc:wchar_t-','/X','/arch:IA32','/GS',
-    '/FIwdk7_compat.h',"/I$kmd","/I$kmd\core","/I$kmd\hw","/I$kmd\..\common",
+    '/FIwdk7_compat.h',"/I$kmd","/I$kmd\core","/I$kmd\hw","/I$kmd\hw\gen3","/I$kmd\..\common",
     "/I$Wdk\inc\ddk","/I$Wdk\inc\api","/I$Wdk\inc\crt",
     '/D_X86_=1','/Di386=1','/DSTD_CALL','/DWIN32=100','/D_WIN32_WINNT=0x0601','/DWINVER=0x0601',
     '/DNTDDI_VERSION=0x06010000','/DWINNT=1','/D_NT1X_=100','/DCONDITION_HANDLING=1','/D_CRT_SECURE_CPP_OVERLOAD_SECURE_NAMES=0','/DWIN32_LEAN_AND_MEAN=1')
 if ($Configuration -eq 'Debug') { $flags += '/Od','/Oi','/DDBG=1' } else { $flags += '/O2','/DDBG=0','/DNDEBUG' }
 
-$sources = 'core\bdd.cxx','core\bdd_ddi.cxx','core\bdd_dmm.cxx','core\bdd_util.cxx','core\bltfuncs.cxx',
-    'core\memory.cxx','core\wddm_render.cxx','hw\intel_hw.cxx','hw\gen3_hw.cxx','hw\gen3_sdvo.cxx','hw\gen3_cursor.cxx','hw\gen3_power.cxx','hw\gen3_panel.cxx'
+# The files of the project
+$sources = ([xml](Get-Content "$kmd\igfxkmd.vcxproj")).Project.ItemGroup.ClCompile.Include | Where-Object { $_ }
 $objects = foreach ($source in $sources) {
     $object = "$obj\$([IO.Path]::GetFileNameWithoutExtension($source)).obj"
     & "$bin\cl.exe" @flags "/Fo$object" "$kmd\$source" | Out-Host

@@ -1,7 +1,7 @@
 // MS-PL. Fixed 915G smoke batches. See Mesa i915_reg.h and i915_state_emit.c.
 #pragma once
 #include "gen3_regs.hxx"
-#include "../../common/igfx_shared.h"
+#include "../../../common/igfx_shared.h"
 
 // The debug allocation extends beyond the hardware ring, inside the +8..9 MiB gap.
 #define GEN3_SMOKE_BATCH (GEN3_GTT_RING_OFFSET + GEN3_RING_SIZE)

@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <windows.h>
-#include "../kmd/hw/gen3_exec.hxx"
+#include "../kmd/hw/gen3/gen3_exec.hxx"
 #include "transport.h"
 
 struct Buffer { void* Data; UINT32 Size; };
@@ -45,7 +45,7 @@ static int Present(void*, i915_handle, void*, unsigned, unsigned) { ++presents; 
 static int Submit(void*, const uint32_t* words, unsigned count, const i915_reloc* relocs, unsigned nr,
                   const i915_handle* handles, const uint8_t* written, unsigned nh)
 {
-    GEN3_EXEC_BUFFER list[IGFX_EXEC_MAX_BUFFERS] = {};
+    INTEL_EXEC_BUFFER list[IGFX_EXEC_MAX_BUFFERS] = {};
     if (nh > IGFX_EXEC_MAX_BUFFERS) return 0;
     for (unsigned i = 0; i < nh; ++i)
     {

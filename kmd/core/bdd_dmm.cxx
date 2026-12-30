@@ -8,7 +8,7 @@
 \**************************************************************************/
 
 #include "BDD.hxx"
-#include "gen3_gamma.hxx"
+#include "intel_gamma.hxx"
 
 #pragma code_seg("PAGE")
 
@@ -752,10 +752,10 @@ VOID BASIC_DISPLAY_DRIVER::SetGammaRamp(CONST D3DKMDT_VIDPN_PRESENT_PATH* pPath)
 {
     PAGED_CODE();
 
-    ULONG Entries[GEN3_GAMMA_ENTRIES];
-    if (pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_RGB256x3x16) Gen3GammaFromRgb(*pPath->GammaRamp.Data.pRgb256x3x16, Entries);
-    else if (pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_DXGI_1) Gen3GammaFromDxgi(*pPath->GammaRamp.Data.pDxgi1, Entries);
-    else Gen3GammaLinear(Entries);
+    ULONG Entries[INTEL_GAMMA_ENTRIES];
+    if (pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_RGB256x3x16) IntelGammaFromRgb(*pPath->GammaRamp.Data.pRgb256x3x16, Entries);
+    else if (pPath->GammaRamp.Type == D3DDDI_GAMMARAMP_DXGI_1) IntelGammaFromDxgi(*pPath->GammaRamp.Data.pDxgi1, Entries);
+    else IntelGammaLinear(Entries);
     IntelHwSetGamma(&m_HwDevice, pPath->VidPnSourceId, Entries);
 }
 

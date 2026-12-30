@@ -19,13 +19,8 @@
 //  * Pixel shaders hold known instructions only and no more than there is room for.
 //    tests/hang-check.c probes all this on the hardware.
 #pragma once
-#include "../../common/igfx_shared.h"
-
-struct GEN3_EXEC_BUFFER
-{
-    UINT32 Size;     // Zero for an unused allocation list entry
-    UINT32 Writable;
-};
+#include "../../../common/igfx_shared.h"
+#include "../intel_exec.hxx"
 
 struct GEN3_EXEC_SURFACE
 {
@@ -90,7 +85,7 @@ public:
     // Returns true when the whole stream is safe to run. BadWord names the
     // packet that failed.
     bool Run(const UINT32* words, UINT32 count, const IGFX_EXEC_RELOC* relocs, UINT32 relocCount,
-             const GEN3_EXEC_BUFFER* buffers, UINT32 bufferCount, UINT32* badWord)
+             const INTEL_EXEC_BUFFER* buffers, UINT32 bufferCount, UINT32* badWord)
     {
         w = words;
         r = relocs;
@@ -124,7 +119,7 @@ private:
 
     const UINT32* w;
     const IGFX_EXEC_RELOC* r;
-    const GEN3_EXEC_BUFFER* b;
+    const INTEL_EXEC_BUFFER* b;
     UINT32 nr, nb, next;
     GEN3_EXEC_SURFACE color, depth, vertex;
     UINT32 s1, s2, s4, s5, s6, dstVars, xmax, ymax, clearFlags, vertexWords, immediates;
@@ -200,7 +195,7 @@ private:
         if (next >= nr || r[next].Word != word || w[word]) return false;
         const IGFX_EXEC_RELOC& reloc = r[next++];
         if (reloc.Buffer >= nb || (reloc.Flags & ~IGFX_EXEC_WRITE) || (reloc.Offset & 3)) return false;
-        const GEN3_EXEC_BUFFER& buffer = b[reloc.Buffer];
+        const INTEL_EXEC_BUFFER& buffer = b[reloc.Buffer];
         if (reloc.Offset >= buffer.Size) return false;
         if (write && (!buffer.Writable || !(reloc.Flags & IGFX_EXEC_WRITE))) return false;
         s->Set = 1;

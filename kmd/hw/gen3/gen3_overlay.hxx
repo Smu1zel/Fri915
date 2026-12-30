@@ -2,7 +2,7 @@
 // so tests/overlay-test.cpp can check them on the build PC.
 #pragma once
 
-#include "../../common/igfx_shared.h"
+#include "../../../common/igfx_shared.h"
 
 // The display reads its settings from a page in memory. Places in words.
 #define GEN3_OVERLAY_Y0         0

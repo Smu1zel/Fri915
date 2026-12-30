@@ -58,12 +58,16 @@ Notes:
 #include "gen3_timing.hxx"
 #include "gen3_cursor.hxx"
 #include "gen3_overlay_hw.hxx"
-#include "gen3_gamma.hxx"
+#include "../intel_gamma.hxx"
 #include "gen3_dimming.hxx"
 #include "gen3_power.hxx"
-#include "intel_render.hxx"
+#include "../intel_render.hxx"
 #include "gen3_smoke.hxx"
 #include "gen3_video.hxx"
+#include "gen3_batch.hxx"
+#include "gen3_render.hxx"
+
+static_assert(GEN3_TWIN_TILED == INTEL_PICTURE_TILED, "Both are in the layout of a picture");
 #if DBG
 #define GEN3_BACKING_SIZE (GEN3_RING_SIZE + PAGE_SIZE + sizeof(IGFX_SMOKE::Pixels))
 #else
@@ -435,7 +439,7 @@ static VOID Gen3InitPipes(_Inout_ INTEL_HW_DEVICE* Dev)
         P->Index = i;
         P->PipeB = !i == !!Dev->Panel;
         P->PlaneBase = i * GEN3_PLANE_B;
-        Gen3GammaLinear(P->Gamma);
+        IntelGammaLinear(P->Gamma);
     }
     IGFX_LOG_INFO("%lu pipes, ports %lx and %lx", Dev->PipeCount, Dev->MonitorPorts[0], Dev->MonitorPorts[1]);
 }
@@ -724,7 +728,7 @@ static __inline bool Gen3PipeRuns(_In_ const INTEL_HW_DEVICE* Dev, _In_ const IN
     return (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_ENABLE) != 0;
 }
 
-static VOID Gen3SetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_reads_(GEN3_GAMMA_ENTRIES) const ULONG* Entries)
+static VOID Gen3SetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_reads_(INTEL_GAMMA_ENTRIES) const ULONG* Entries)
 {
     PAGED_CODE();
 
@@ -759,9 +763,9 @@ VOID Gen3WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
     ExAcquireFastMutex(&Dev->PaletteMutex);
     const ULONG Step = Dev->Panel && P->PipeB ? Dev->DimStep : 0;
     const UINT8* Curve = Gen3CurveOf(Dev, P);
-    for (ULONG i = 0; i < GEN3_GAMMA_ENTRIES; ++i)
+    for (ULONG i = 0; i < INTEL_GAMMA_ENTRIES; ++i)
     {
-        const ULONG Entry = Curve ? Gen3CurveEntry(P->Gamma[i], Curve) : P->Gamma[i];
+        const ULONG Entry = Curve ? IntelCurveEntry(P->Gamma[i], Curve) : P->Gamma[i];
         IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PALETTE_A) + i * 4, Step ? Gen3DimEntry(Entry, Step) : Entry);
     }
     IntelPostingRead32(Dev, Gen3PipeReg(P, INTEL_REG_PALETTE_A));
@@ -2452,7 +2456,12 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3PanelSetBrightness,
     Gen3PanelBacklightMark,
     Gen3SavingCan,
-    Gen3SavePower
+    Gen3SavePower,
+    Gen3BatchValid,
+    Gen3IsOverlayValid,
+    Gen3LayoutStream,
+    Gen3FinishStream,
+    Gen3RenderGdi
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

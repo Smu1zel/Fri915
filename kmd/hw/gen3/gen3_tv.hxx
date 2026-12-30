@@ -9,7 +9,7 @@
 #ifndef _GEN3_TV_HXX_
 #define _GEN3_TV_HXX_
 
-#include "intel_hw.hxx"
+#include "../intel_hw.hxx"
 
 // Is there an encoder in the chip, with a socket on the board? Call once, before anything else.
 BOOLEAN Gen3TvFind(_Inout_ INTEL_HW_DEVICE* Dev);

@@ -4,7 +4,7 @@
 #ifndef _GEN3_PANEL_HXX_
 #define _GEN3_PANEL_HXX_
 
-#include "intel_hw.hxx"
+#include "../intel_hw.hxx"
 #include "gen3_timing.hxx"
 
 // Uses the panel if the BIOS has lit it. The clock and the port are then kept as they are.

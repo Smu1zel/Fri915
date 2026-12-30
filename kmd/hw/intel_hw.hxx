@@ -23,7 +23,9 @@ Environment:
 
 #include "intel_regs_common.hxx"
 #include "intel_blt.hxx"
-#include "gen3_flip.hxx"
+#include "intel_render.hxx"
+#include "intel_exec.hxx"
+#include "gen3/gen3_flip.hxx"
 #include "../../common/igfx_shared.h"
 
 #define IGFX_LOG_PREFIX "[igfxkmd] "
@@ -146,6 +148,15 @@ struct INTEL_OVERLAY
     ULONG        Offset;   // Of the allocation in the aperture
 };
 
+// What the backend has made of a list of GDI commands
+struct INTEL_GDI_STREAM
+{
+    ULONG   Words, Relocs;
+    BOOLEAN Ready; // Every address is known
+    BOOLEAN Full;  // Go on at Next, a MultipassOffset, in another DMA buffer
+    ULONG   Next;
+};
+
 typedef struct _INTEL_HW_OPS
 {
     NTSTATUS (*Init)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo);
@@ -192,6 +203,16 @@ typedef struct _INTEL_HW_OPS
     ULONG    (*BacklightMark)(_In_ const INTEL_HW_DEVICE* Dev);
     ULONG    (*SavingCan)(_In_ const INTEL_HW_DEVICE* Dev);
     ULONG    (*SavePower)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Battery);
+
+    // Commands in the language of the chip. Without BatchValid there are no fixed batches, without
+    // LayoutStream and FinishStream no streams, and without RenderGdi no GDI acceleration.
+    INTEL_BATCH_VALID BatchValid; // Up to DISPATCH_LEVEL
+    BOOLEAN  (*OverlayValid)(_In_ const IGFX_OVERLAY* Overlay, _In_ ULONG Size);
+    VOID     (*LayoutStream)(_Inout_ INTEL_STREAM* Stream, _In_ BOOLEAN Video);
+    // FALSE if the stream is not safe to run. Otherwise only its addresses are missing.
+    BOOLEAN  (*FinishStream)(_In_ const INTEL_HW_DEVICE* Dev, _Inout_ INTEL_STREAM* Stream);
+    // Into the DMA buffer and the patch list of Args, whose pointers stay as they are
+    NTSTATUS (*RenderGdi)(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDER* Args, _Out_ INTEL_GDI_STREAM* Stream);
 } INTEL_HW_OPS;
 
 // What the GPU was doing when it stopped
@@ -352,7 +373,7 @@ typedef struct _INTEL_HW_DEVICE
     IGFX_SAVING_SETTINGS   Saving;          // What the user wants
     BOOLEAN                SelfRefresh;     // Memory may sleep between the lines of the picture
     BOOLEAN                DimWatch;        // The chip counts bright pixels
-    ULONG                  DimStep;         // See gen3_dimming.hxx. Zero is all of BacklightLevel.
+    ULONG                  DimStep;         // See gen3/gen3_dimming.hxx. Zero is all of BacklightLevel.
     ULONG                  DimLevel;        // What is in the PWM register then
     FAST_MUTEX             PaletteMutex;    // Windows changes the colors at any time
     USHORT                 Gcfgc;           // Clock settings in the configuration space
@@ -360,7 +381,7 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  StolenBase;      // Physical address of that memory
     ULONG                  StolenSize;      // Zero if unknown
     ULONG                  CoreClockKHz;    // Of the display engine
-    // Flip tracking, see gen3_flip.hxx. Work that must wait stays in the ring, with all
+    // Flip tracking, see gen3/gen3_flip.hxx. Work that must wait stays in the ring, with all
     // that follows it, until the interrupt moves the tail.
     KSPIN_LOCK             FlipLock;        // Taken at HIGH_LEVEL outside the interrupt handler, after RingLock
     ULONG                  LateFlips;
@@ -504,6 +525,9 @@ VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev); // Before a bug check, at an
 // NULL turns it off. What cannot be shown for now appears as soon as that changes. Fails if
 // there is no overlay, or none in this mode. At PASSIVE_LEVEL.
 NTSTATUS IntelHwSetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERLAY* Overlay);
+
+// Can the display read an overlay like this from an allocation of this size?
+BOOLEAN IntelHwOverlayValid(_In_ const INTEL_HW_DEVICE* Dev, _In_ const IGFX_OVERLAY* Overlay, _In_ ULONG Size);
 
 // For the picture and the pointer. Stays through mode changes and sleep.
 VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_reads_(256) const ULONG* Entries);

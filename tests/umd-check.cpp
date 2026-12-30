@@ -19,7 +19,7 @@
 #include <d3d9caps.h>
 #include <d3dkmthk.h>
 #include <d3dumddi.h>
-#include "../kmd/hw/gen3_video.hxx"
+#include "../kmd/hw/gen3/gen3_video.hxx"
 
 #ifndef MAKEFOURCC
 #define MAKEFOURCC(a, b, c, d) ((DWORD)(a) | ((DWORD)(b) << 8) | ((DWORD)(c) << 16) | ((DWORD)(d) << 24))
@@ -136,7 +136,7 @@ static HRESULT APIENTRY cbRender(HANDLE, D3DDDICB_RENDER* a)
 {
     const IGFX_EXEC_COMMAND* h = (const IGFX_EXEC_COMMAND*)commands;
     const UINT32* words = (const UINT32*)(h + 1);
-    GEN3_EXEC_BUFFER buffers[IGFX_EXEC_MAX_BUFFERS + 1] = {};
+    INTEL_EXEC_BUFFER buffers[IGFX_EXEC_MAX_BUFFERS + 1] = {};
     ++streams;
     const bool picture = h->Version == IGFX_EXEC_PICTURE_VERSION && tiles;
     const bool video = h->Version == IGFX_EXEC_VIDEO_VERSION && tiles;

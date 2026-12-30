@@ -1,4 +1,4 @@
-// MS-PL. Host checks of the GDI acceleration streams (kmd/hw/gen3_gdi.hxx).
+// MS-PL. Host checks of the GDI acceleration streams (kmd/hw/gen3/gen3_gdi.hxx).
 // Every stream goes through the command validator. Blits are also executed on a
 // model of the blitter and compared with a plain software version.
 #undef NDEBUG
@@ -11,8 +11,8 @@ typedef struct _MDL MDL, *PMDL; // Kernel types the header mentions
 #include <cstdio>
 #include <cstring>
 #include <vector>
-#include "../kmd/hw/gen3_gdi.hxx"
-#include "../kmd/hw/gen3_exec.hxx"
+#include "../kmd/hw/gen3/gen3_gdi.hxx"
+#include "../kmd/hw/gen3/gen3_exec.hxx"
 
 struct Memory
 {
@@ -136,7 +136,7 @@ static void run(std::vector<Memory>& m, const DXGK_RENDERKM_COMMAND& c, GEN3_GDI
         result = writer.Command(c, progress);
         if (result == GEN3_GDI_BAD) break;
         if (k.w.empty()) { assert(result == GEN3_GDI_DONE); break; }
-        std::vector<GEN3_EXEC_BUFFER> buffers;
+        std::vector<INTEL_EXEC_BUFFER> buffers;
         for (const auto& s : m) buffers.push_back({ s.s.Size, 1 });
         std::vector<UINT32> words(k.w.begin(), k.w.end());
         GEN3_EXEC_VALIDATOR v;

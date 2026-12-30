@@ -19,9 +19,9 @@ Environment:
 
 #include "bdd.hxx"
 #include "intel_hw.hxx"
-#include "gen3_hw.hxx"
-#include "gen3_tv.hxx"
-#include "gen3_sdvo.hxx"
+#include "gen3/gen3_hw.hxx"
+#include "gen3/gen3_tv.hxx"
+#include "gen3/gen3_sdvo.hxx"
 
 #pragma code_seg("PAGE")
 
@@ -647,6 +647,13 @@ NTSTATUS IntelHwSetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OV
         return STATUS_NOT_SUPPORTED;
     }
     return Dev->Ops->SetOverlay(Dev, Overlay);
+}
+
+BOOLEAN IntelHwOverlayValid(_In_ const INTEL_HW_DEVICE* Dev, _In_ const IGFX_OVERLAY* Overlay, _In_ ULONG Size)
+{
+    PAGED_CODE();
+
+    return (Dev->Ops != NULL) && (Dev->Ops->OverlayValid != NULL) && Dev->Ops->OverlayValid(Overlay, Size);
 }
 
 VOID IntelHwReserveShadow(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)

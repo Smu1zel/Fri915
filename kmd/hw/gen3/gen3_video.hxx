@@ -32,7 +32,7 @@ inline UINT32 Gen3VideoRows(const IGFX_EXEC_VIDEO& v)
     return Gen3VideoFields(v) == IGFX_VIDEO_FRAME ? v.Height : v.Height / 2;
 }
 
-inline bool Gen3VideoPlanes(const IGFX_EXEC_VIDEO& v, const IGFX_EXEC_PLANES& p, const GEN3_EXEC_BUFFER* b,
+inline bool Gen3VideoPlanes(const IGFX_EXEC_VIDEO& v, const IGFX_EXEC_PLANES& p, const INTEL_EXEC_BUFFER* b,
                             UINT32 count, bool write)
 {
     if (p.Buffer >= count || (write && !b[p.Buffer].Writable)) return false;
@@ -46,7 +46,7 @@ inline bool Gen3VideoPlanes(const IGFX_EXEC_VIDEO& v, const IGFX_EXEC_PLANES& p,
     return true;
 }
 
-inline bool Gen3VideoValid(const IGFX_EXEC_VIDEO& v, const GEN3_EXEC_BUFFER* b, UINT32 count)
+inline bool Gen3VideoValid(const IGFX_EXEC_VIDEO& v, const INTEL_EXEC_BUFFER* b, UINT32 count)
 {
     if (!v.Width || v.Width > 127 || !v.Height || v.Height > 128 || (v.Pitch & 63) || v.Pitch < v.Width * 16 ||
         v.Pitch > 8192 || (v.Flags & ~IGFX_VIDEO_FLAGS) || !Gen3VideoFields(v) || !Gen3VideoType(v))

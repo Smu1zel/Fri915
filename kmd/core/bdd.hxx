@@ -212,6 +212,18 @@ typedef struct _IGFX_ALLOCATION
     ULONG        SourcePlusOne;  // The VidPn source that showed it last, zero if none did
 } IGFX_ALLOCATION;
 
+// GTT address of a place in an allocation, or zero if it is not in Segment 1. Base and Limit belong to
+// the segment.
+inline ULONG IgfxExecAddress(_In_ const DXGK_ALLOCATIONLIST& Entry, _In_ ULONG Offset, _In_ ULONG Base, _In_ ULONG Limit)
+{
+    const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)Entry.hDeviceSpecificAllocation;
+    if (!a || Entry.SegmentId != 1 || Entry.PhysicalAddress.HighPart ||
+        Entry.PhysicalAddress.LowPart > Limit || a->Size > Limit - Entry.PhysicalAddress.LowPart ||
+        Offset >= a->Size)
+        return 0;
+    return Base + Entry.PhysicalAddress.LowPart + Offset;
+}
+
 // What Windows knows as an overlay
 typedef struct _IGFX_OVERLAY_OBJECT
 {
