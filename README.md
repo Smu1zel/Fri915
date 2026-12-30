@@ -32,10 +32,10 @@ With the advent of new artificial intelligence technologies, could a small team 
 ## Current Limitations & Roadmap
 
 ### Gen 4 (GMA 3000, X3000, X3100, X3500, X4500, 4500MHD)
-The kernel driver has a backend for the 965 family (946GZ, Q963/Q965, G965, G35, GM965, GME965) and the 4 series (G41, G43, G45, Q43, Q45, B43, GM45) in `kmd/hw/gen4`. **It has only run against a simulated chip (`tests/gen4-test.cmd`), never on real hardware.** Try it only on a test system that you can recover without a picture.
+The kernel driver has a backend for the 965 family (946GZ, Q963/Q965, G965, G35, GM965, GME965) and the 4 series (G41, G43, G45, Q43, Q45, B43, GM45) in `kmd/hw/gen4`. **It runs on one real PC so far:** a Dell OptiPlex 780 (Q45) with Windows 7 x64 and an HDMI monitor at its DisplayPort socket, through a passive adapter. All its modes, the hardware cursor, gamma, own timings and sleep work there. The other chips, and on the Q45 also VGA, two monitors, hotplug and GPU reset, have only run against a simulated chip (`tests/gen4-test.cmd`). Try those only on a test system that you can recover without a picture.
 * **Written:** Setting modes on VGA, DVI (SDVO cards, and the DVI and HDMI sockets of 4 series boards) and laptop panels, two monitors, the hardware cursor, panel brightness, monitor hotplug, sleep, GPU reset, and 2D copies and fills.
 * **Missing:** Everything that needs the 3D engine: Direct3D, OpenGL, GDI acceleration, rotation, and scaled copies. Also the video overlay, TV output, the power saving options, and an external monitor on a laptop. Without Direct3D there is no Aero, and how Windows 8 and later behave is unknown.
-* **4 series:** DisplayPort does not work, and a monitor that is connected only there stays black. HDMI has no sound. Of two DVI or HDMI sockets, only the one with a monitor at startup is used.
+* **4 series:** Real DisplayPort monitors stay black. The socket works with a passive adapter to HDMI or DVI. HDMI has no sound. Of two DVI or HDMI sockets, only the one with a monitor at startup is used.
 
 ### Planned / Open Items
 * **Laptop external displays:** Internal LVDS panels and external VGA/DVI outputs cannot be used at the same time yet.

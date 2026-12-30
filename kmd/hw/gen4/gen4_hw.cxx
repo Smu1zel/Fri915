@@ -1170,6 +1170,53 @@ static NTSTATUS Gen4SetAgain(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_
     return Status;
 }
 
+// Moves the picture without a new signal, so that the monitor stays on while the user looks for the
+// right place. FALSE if this change needs more than that.
+static BOOLEAN Gen4MovePicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ const INTEL_DISPLAY_TIMING* Timing)
+{
+    PAGED_CODE();
+
+    if (P->Ports & ~(INTEL_PORT_VGA | INTEL_PORT_DVI)) return FALSE;
+    const INTEL_DISPLAY_TIMING Was = Gen3WholeTiming(P->Mode), Whole = Gen3WholeTiming(*Timing);
+    INTEL_DISPLAY_TIMING Same = P->Mode;
+    Same.Left = Timing->Left;
+    Same.Right = Timing->Right;
+    Same.Top = Timing->Top;
+    Same.Bottom = Timing->Bottom;
+    Same.HSyncStart = Timing->HSyncStart;
+    Same.HSyncEnd = Timing->HSyncEnd;
+    Same.VSyncStart = Timing->VSyncStart;
+    Same.VSyncEnd = Timing->VSyncEnd;
+    if (!Gen4HasMode(Dev, P, &P->Mode) || Whole.HActive != Was.HActive || Whole.VActive != Was.VActive) return FALSE;
+    // An encoder for DVI knows where the sync is in the whole signal. The ports of the 4 series do not care.
+    if ((P->Ports & INTEL_PORT_DVI) && !Dev->DviPins &&
+        (Whole.HSyncStart != Was.HSyncStart || Whole.HSyncEnd != Was.HSyncEnd ||
+         Whole.VSyncStart != Was.VSyncStart || Whole.VSyncEnd != Was.VSyncEnd)) return FALSE;
+    const INTEL_DISPLAY_TIMING Before = P->Mode;
+    P->Mode = Same;
+    const BOOLEAN Enough = Gen4HasMode(Dev, P, Timing);
+    P->Mode = Before;
+    if (!Enough) return FALSE;
+
+    // In the upper half of the picture, so that no pulse is lost
+    const GEN3_PIPE_TIMING Wire = Gen3PipeTiming(Same);
+    for (ULONG Waited = 0; Waited < 50000; Waited += 50)
+    {
+        if ((IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK) < Same.VActive / 2) break;
+        KeStallExecutionProcessor(50);
+    }
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VBLANK_A), ((Wire.VBlankEnd - 1) << 16) | (Wire.VBlankStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VSYNC_A),  ((Wire.VSyncEnd - 1) << 16) | (Wire.VSyncStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_HBLANK_A), ((Wire.HBlankEnd - 1) << 16) | (Wire.HBlankStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_HSYNC_A),  ((Wire.HSyncEnd - 1) << 16) | (Wire.HSyncStart - 1));
+    // The pipe keeps its old timing until somebody writes this register, even with the same value.
+    const ULONG Conf = Gen3PipeReg(P, INTEL_REG_PIPEACONF);
+    IntelWrite32(Dev, Conf, IntelRead32(Dev, Conf) & ~GEN4_PIPECONF_ACTIVE);
+    IntelPostingRead32(Dev, Conf);
+    P->ScanLines = Wire.VBlankStart;
+    P->Mode = Same;
+    return TRUE;
+}
 static NTSTATUS Gen4Retime(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const INTEL_DISPLAY_TIMING* Timing)
 {
     PAGED_CODE();
@@ -1184,6 +1231,7 @@ static NTSTATUS Gen4Retime(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ c
     Next.Pitch = Before.Pitch;
     Next.BitsPerPixel = Before.BitsPerPixel;
     Next.FbOffset = Before.FbOffset;
+    if (Gen4MovePicture(Dev, P, &Next)) return STATUS_SUCCESS;
     const NTSTATUS Status = Gen4SetAgain(Dev, Pipe, Ports, &Next);
     if (!NT_SUCCESS(Status) && !NT_SUCCESS(Gen4SetAgain(Dev, Pipe, Ports, &Before))) return Status;
     P->Unused = Unused;

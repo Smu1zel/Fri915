@@ -381,6 +381,26 @@ static void OwnPorts(USHORT Chip)
         Show(1, Dev.VidMmApertureOffset + (16u << 20), Two.Pitch);
         CheckPicture(0, INTEL_PORT_DVI, One);
         CheckPicture(1, INTEL_PORT_VGA, Two);
+        // Moving the picture keeps the signal, another clock does not.
+        for (ULONG i = 0; i < 2; ++i)
+        {
+            const ULONG Ports = i ? INTEL_PORT_VGA : INTEL_PORT_DVI;
+            const INTEL_DISPLAY_TIMING Before = i ? Two : One;
+            INTEL_DISPLAY_TIMING Moved = Before;
+            Moved.HSyncStart += 8;
+            Moved.HSyncEnd += 8;
+            Moved.VSyncStart += 1;
+            Moved.VSyncEnd += 1;
+            const auto Stops = Sim.PipeStop[i];
+            Check(NT_SUCCESS(IntelHwRetime(&Dev, i, &Moved)) && Sim.PipeStop[i] == Stops, "moved without a new signal");
+            CheckTiming(Pipes[i], Moved);
+            CheckPicture(i, Ports, Moved);
+            Moved.PixelClockKHz = Moved.PixelClockKHz * 9 / 10;
+            Check(NT_SUCCESS(IntelHwRetime(&Dev, i, &Moved)) && Sim.PipeStop[i] != Stops, "another clock");
+            CheckPicture(i, Ports, Moved);
+            Check(NT_SUCCESS(IntelHwRetime(&Dev, i, &Before)), "back");
+            CheckPicture(i, Ports, Before);
+        }
         IntelHwStopPipe(&Dev, 0);
         Check(!(Reg(Dev.SdvoPort) >> 31) && !(Reg(Pipes[0].Conf) >> 31), "first one stops");
         CheckPicture(1, INTEL_PORT_VGA, Two);
