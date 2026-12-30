@@ -19,7 +19,6 @@
     <ClCompile Include="core\bdd_ddi.cxx"><Filter>Core</Filter></ClCompile>
     <ClCompile Include="core\bdd_dmm.cxx"><Filter>Core</Filter></ClCompile>
     <ClCompile Include="core\bdd_util.cxx"><Filter>Core</Filter></ClCompile>
-    <ClCompile Include="core\bltfuncs.cxx"><Filter>Core</Filter></ClCompile>
     <ClCompile Include="core\memory.cxx"><Filter>Core</Filter></ClCompile>
     <ClCompile Include="core\wddm_render.cxx"><Filter>Core</Filter></ClCompile>
     <ClCompile Include="hw\intel_hw.cxx"><Filter>Hardware</Filter></ClCompile>

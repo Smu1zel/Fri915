@@ -421,11 +421,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVI
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate180 = 1;
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate270 = 1;
 
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM1_3_PATH_INDEPENDENT_ROTATION)
-                // Clones show the same memory, so there are no path-independent rotations
-                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Offset0 = 1;
-#endif
-
                 SupportFieldsModified = TRUE;
             }
         } // End: ROTATION
@@ -529,16 +524,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetVidPnSourceVisibility(_In_ CONST DXGKARG_SETVI
 
     for (UINT SourceId = StartVidPnSourceId; SourceId < MaxVidPnSourceId; ++SourceId)
     {
-        if (pSetVidPnSourceVisibility->Visible)
-        {
-            m_CurrentModes[SourceId].Flags.FullscreenPresent = TRUE;
-        }
         // Never paint the memory black: it holds the desktop, and Windows does not
         // draw it again after the monitor wakes up.
         IntelHwShowPrimary(&m_HwDevice, SourceId, pSetVidPnSourceVisibility->Visible);
-
-        // Store current visibility so it can be dealt with during Present call
-        m_CurrentModes[SourceId].Flags.SourceNotVisible = !(pSetVidPnSourceVisibility->Visible);
     }
 
     return STATUS_SUCCESS;
@@ -624,20 +612,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CommitVidPn(_In_ CONST DXGKARG_COMMITVIDPN* CONST
     {
         // This will cause the successful quit below
         pPinnedVidPnSourceModeInfo = NULL;
-    }
-
-    if (m_CurrentModes[pCommitVidPn->AffectedVidPnSourceId].FrameBuffer.Ptr &&
-        !m_CurrentModes[pCommitVidPn->AffectedVidPnSourceId].Flags.DoNotMapOrUnmap)
-    {
-        Status = UnmapFrameBuffer(m_CurrentModes[pCommitVidPn->AffectedVidPnSourceId].FrameBuffer.Ptr,
-                                  m_CurrentModes[pCommitVidPn->AffectedVidPnSourceId].DispInfo.Pitch * m_CurrentModes[pCommitVidPn->AffectedVidPnSourceId].DispInfo.Height);
-        m_CurrentModes[pCommitVidPn->AffectedVidPnSourceId].FrameBuffer.Ptr = NULL;
-        m_CurrentModes[pCommitVidPn->AffectedVidPnSourceId].Flags.FrameBufferIsActive = FALSE;
-
-        if (!NT_SUCCESS(Status))
-        {
-            goto CommitVidPnExit;
-        }
     }
 
     if (pPinnedVidPnSourceModeInfo == NULL)
@@ -733,9 +707,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::UpdateActiveVidPnPresentPath(_In_ CONST DXGKARG_U
 
     SetGammaRamp(&(pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo));
 
-    // Mark the next present as fullscreen to make sure the full rotation comes through
-    m_CurrentModes[pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.VidPnSourceId].Flags.FullscreenPresent = TRUE;
-
     m_CurrentModes[pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.VidPnSourceId].Rotation = pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.ContentTransformation.Rotation;
     IntelHwTurnPointer(&m_HwDevice, pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.VidPnSourceId,
                        TurnsOf(pUpdateActiveVidPnPresentPath->VidPnPresentPathInfo.ContentTransformation.Rotation));
@@ -808,7 +779,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     Timing.Pitch = IgfxPitch(Width * Timing.BitsPerPixel / 8); // Matches GetStandardAllocationDriverData
     Timing.FbOffset = m_HwDevice.VidMmApertureOffset;
 
-    pCurrentBddMode->Scaling = pPath->ContentTransformation.Scaling;
     pCurrentBddMode->SrcModeWidth = Width;
     pCurrentBddMode->SrcModeHeight = Height;
     pCurrentBddMode->Rotation = pPath->ContentTransformation.Rotation;
@@ -836,9 +806,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
         IGFX_LOG_ERR("SetSourceModeAndPath: IntelHwSetMode(%ux%u) failed: 0x%08X", Width, Height, Status);
         return Status;
     }
-
-    pCurrentBddMode->Flags.FrameBufferIsActive = TRUE;
-    pCurrentBddMode->Flags.FullscreenPresent = TRUE;
 
     return STATUS_SUCCESS;
 }

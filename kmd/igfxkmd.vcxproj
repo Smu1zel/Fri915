@@ -115,7 +115,6 @@
     <ClCompile Include="core\bdd_ddi.cxx" />
     <ClCompile Include="core\bdd_dmm.cxx" />
     <ClCompile Include="core\bdd_util.cxx" />
-    <ClCompile Include="core\bltfuncs.cxx" />
     <ClCompile Include="core\memory.cxx" />
     <ClCompile Include="core\monitor.cxx" />
     <ClCompile Include="core\settings.cxx" />

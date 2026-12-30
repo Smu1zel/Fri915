@@ -20,14 +20,11 @@
 
 
 BASIC_DISPLAY_DRIVER::BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceObject) : m_pPhysicalDevice(pPhysicalDeviceObject),
-                                                                                        m_MonitorPowerState(PowerDeviceD0),
                                                                                         m_AdapterPowerState(PowerDeviceD0)
 {
     PAGED_CODE();
     *((UINT*)&m_Flags) = 0;
-    m_Flags._LastFlag = TRUE;
     RtlZeroMemory(&m_DxgkInterface, sizeof(m_DxgkInterface));
-    RtlZeroMemory(&m_StartInfo, sizeof(m_StartInfo));
     RtlZeroMemory(m_CurrentModes, sizeof(m_CurrentModes));
     RtlZeroMemory(&m_DeviceInfo, sizeof(m_DeviceInfo));
     RtlZeroMemory(&m_HwDevice, sizeof(m_HwDevice));
@@ -53,19 +50,11 @@ BASIC_DISPLAY_DRIVER::BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceOb
     RtlZeroMemory(m_Desktops, sizeof(m_Desktops));
     RtlZeroMemory(m_DesktopLeft, sizeof(m_DesktopLeft));
 
-
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
-    for (UINT i=0;i<MAX_VIEWS;i++)
-    {
-        m_HardwareBlt[i].Initialize(this,i);
-    }
-#endif
 }
 
 BASIC_DISPLAY_DRIVER::~BASIC_DISPLAY_DRIVER()
 {
     PAGED_CODE();
-
 
     CleanUp();
 }
@@ -83,7 +72,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::StartDevice(_In_  DXGK_START_INFO*   pDxgkStartIn
     BDD_ASSERT(pNumberOfViews != NULL);
     BDD_ASSERT(pNumberOfChildren != NULL);
 
-    RtlCopyMemory(&m_StartInfo, pDxgkStartInfo, sizeof(m_StartInfo));
     RtlCopyMemory(&m_DxgkInterface, pDxgkInterface, sizeof(m_DxgkInterface));
     RtlZeroMemory(m_CurrentModes, sizeof(m_CurrentModes));
     for (ULONG i = 0; i < MAX_VIEWS; ++i) m_CurrentModes[i].DispInfo.TargetId = D3DDDI_ID_UNINITIALIZED;
@@ -167,16 +155,6 @@ VOID BASIC_DISPLAY_DRIVER::CleanUp()
 
     StopSavingThread();
     StopMonitorThread();
-
-    for (UINT Source = 0; Source < MAX_VIEWS; ++Source)
-    {
-        if (m_CurrentModes[Source].FrameBuffer.Ptr)
-        {
-            UnmapFrameBuffer(m_CurrentModes[Source].FrameBuffer.Ptr, m_CurrentModes[Source].DispInfo.Height * m_CurrentModes[Source].DispInfo.Pitch);
-            m_CurrentModes[Source].FrameBuffer.Ptr = NULL;
-            m_CurrentModes[Source].Flags.FrameBufferIsActive = FALSE;
-        }
-    }
 
     IntelHwCleanup(&m_HwDevice);
 }
@@ -782,116 +760,13 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             return STATUS_SUCCESS;
         }
 
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
-        case DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION:
-        {
-            DXGK_DISPLAY_DRIVERCAPS_EXTENSION* pDriverDisplayCaps;
-
-            if (pQueryAdapterInfo->OutputDataSize < sizeof(*pDriverDisplayCaps))
-            {
-                BDD_LOG_ERROR2("pQueryAdapterInfo->OutputDataSize (0x%I64x) is smaller than sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION) (0x%I64x)",
-                               pQueryAdapterInfo->OutputDataSize,
-                               sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION));
-
-                return STATUS_INVALID_PARAMETER;
-            }
-
-            pDriverDisplayCaps = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)pQueryAdapterInfo->pOutputData;
-
-            // Reset all caps values
-            RtlZeroMemory(pDriverDisplayCaps, pQueryAdapterInfo->OutputDataSize);
-
-            // We claim to support virtual display mode.
-            pDriverDisplayCaps->VirtualModeSupport = 1;
-
-            return STATUS_SUCCESS;
-        }
-#endif
-
         default:
         {
-            // BDD does not need to support any other adapter information types
+            // Windows 7 has no other types
             BDD_LOG_WARNING1("Unknown QueryAdapterInfo Type (0x%I64x) requested", pQueryAdapterInfo->Type);
             return STATUS_NOT_SUPPORTED;
         }
     }
-}
-
-
-NTSTATUS BASIC_DISPLAY_DRIVER::CheckHardware()
-{
-    PAGED_CODE();
-
-    NTSTATUS Status;
-    ULONG VendorID;
-    ULONG DeviceID;
-
-// TODO: If developing a driver for PCI based hardware, then use the second method to retrieve Vendor/Device IDs.
-// If developing for non-PCI based hardware (i.e. ACPI based hardware), use the first method to retrieve the IDs.
-#if 1 // ACPI-based device
-
-    // Get the Vendor & Device IDs on non-PCI system
-    ACPI_EVAL_INPUT_BUFFER_COMPLEX AcpiInputBuffer = {0};
-    AcpiInputBuffer.Signature = ACPI_EVAL_INPUT_BUFFER_COMPLEX_SIGNATURE;
-    AcpiInputBuffer.MethodNameAsUlong = ACPI_METHOD_HARDWARE_ID;
-    AcpiInputBuffer.Size = 0;
-    AcpiInputBuffer.ArgumentCount = 0;
-
-    BYTE OutputBuffer[sizeof(ACPI_EVAL_OUTPUT_BUFFER) + 0x10];
-    RtlZeroMemory(OutputBuffer, sizeof(OutputBuffer));
-    ACPI_EVAL_OUTPUT_BUFFER* pAcpiOutputBuffer = reinterpret_cast<ACPI_EVAL_OUTPUT_BUFFER*>(&OutputBuffer);
-
-    Status = m_DxgkInterface.DxgkCbEvalAcpiMethod(m_DxgkInterface.DeviceHandle,
-                                                  DISPLAY_ADAPTER_HW_ID,
-                                                  &AcpiInputBuffer,
-                                                  sizeof(AcpiInputBuffer),
-                                                  pAcpiOutputBuffer,
-                                                  sizeof(OutputBuffer));
-    if (!NT_SUCCESS(Status))
-    {
-        BDD_LOG_ERROR1("DxgkCbReadDeviceSpace failed to get hardware IDs with status 0x%I64x", Status);
-        return Status;
-    }
-
-    VendorID = ((ULONG*)(pAcpiOutputBuffer->Argument[0].Data))[0];
-    DeviceID = ((ULONG*)(pAcpiOutputBuffer->Argument[0].Data))[1];
-
-#else // PCI-based device
-
-    // Get the Vendor & Device IDs on PCI system
-    PCI_COMMON_HEADER Header = {0};
-    ULONG BytesRead;
-
-    Status = m_DxgkInterface.DxgkCbReadDeviceSpace(m_DxgkInterface.DeviceHandle,
-                                                   DXGK_WHICHSPACE_CONFIG,
-                                                   &Header,
-                                                   0,
-                                                   sizeof(Header),
-                                                   &BytesRead);
-
-    if (!NT_SUCCESS(Status))
-    {
-        BDD_LOG_ERROR1("DxgkCbReadDeviceSpace failed with status 0x%I64x", Status);
-        return Status;
-    }
-
-    VendorID = Header.VendorID;
-    DeviceID = Header.DeviceID;
-
-#endif
-
-    // TODO: Replace 0x1414 with your Vendor ID
-    if (VendorID == 0x1414)
-    {
-        switch (DeviceID)
-        {
-            // TODO: Replace the case statements below with the Device IDs supported by this driver
-            case 0x0000:
-            case 0xFFFF: return STATUS_SUCCESS;
-        }
-    }
-
-    return STATUS_GRAPHICS_DRIVER_MISMATCH;
 }
 
 // Windows calls this at any time, also while another call changes the mode.
@@ -915,90 +790,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetPointerShape(_In_ CONST DXGKARG_SETPOINTERSHAP
 
     return IntelHwSetPointerShape(&m_HwDevice, pSetPointerShape->VidPnSourceId, pSetPointerShape);
 }
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
-NTSTATUS BASIC_DISPLAY_DRIVER::PresentDisplayOnly(_In_ CONST DXGKARG_PRESENT_DISPLAYONLY* pPresentDisplayOnly)
-{
-    PAGED_CODE();
-
-    BDD_ASSERT(pPresentDisplayOnly != NULL);
-    BDD_ASSERT(pPresentDisplayOnly->VidPnSourceId < MAX_VIEWS);
-
-    if (pPresentDisplayOnly->BytesPerPixel < MIN_BYTES_PER_PIXEL_REPORTED)
-    {
-        // Only >=32bpp modes are reported, therefore this Present should never pass anything less than 4 bytes per pixel
-        BDD_LOG_ERROR1("pPresentDisplayOnly->BytesPerPixel is 0x%I64x, which is lower than the allowed.", pPresentDisplayOnly->BytesPerPixel);
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    // If it is in monitor off state or source is not supposed to be visible, don't present anything to the screen
-    if ((m_MonitorPowerState > PowerDeviceD0) ||
-        (m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].Flags.SourceNotVisible))
-    {
-        return STATUS_SUCCESS;
-    }
-
-    // Present is only valid if the target is actively connected to this source
-    if (m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].Flags.FrameBufferIsActive)
-    {
-
-        // If actual pixels are coming through, will need to completely zero out physical address next time in BlackOutScreen
-        m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].ZeroedOutStart.QuadPart = 0;
-        m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].ZeroedOutEnd.QuadPart = 0;
-
-
-        D3DKMDT_VIDPN_PRESENT_PATH_ROTATION RotationNeededByFb = pPresentDisplayOnly->Flags.Rotate ?
-                                                                 m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].Rotation :
-                                                                 D3DKMDT_VPPR_IDENTITY;
-            BYTE* pDst = (BYTE*)m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].FrameBuffer.Ptr;
-            UINT DstBitPerPixel = BPPFromPixelFormat(m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].DispInfo.ColorFormat);
-            if (m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].Scaling == D3DKMDT_VPPS_CENTERED)
-            {
-                UINT CenterShift = (m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].DispInfo.Height -
-                    m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].SrcModeHeight)*m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].DispInfo.Pitch;
-                CenterShift += (m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].DispInfo.Width -
-                    m_CurrentModes[pPresentDisplayOnly->VidPnSourceId].SrcModeWidth)*DstBitPerPixel/8;
-                pDst += (int)CenterShift/2;
-            }
-            return m_HardwareBlt[pPresentDisplayOnly->VidPnSourceId].ExecutePresentDisplayOnly(pDst,
-                                                                    DstBitPerPixel,
-                                                                    (BYTE*)pPresentDisplayOnly->pSource,
-                                                                    pPresentDisplayOnly->BytesPerPixel,
-                                                                    pPresentDisplayOnly->Pitch,
-                                                                    pPresentDisplayOnly->NumMoves,
-                                                                    pPresentDisplayOnly->pMoves,
-                                                                    pPresentDisplayOnly->NumDirtyRects,
-                                                                    pPresentDisplayOnly->pDirtyRect,
-                                                                    RotationNeededByFb);
-    }
-
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS BASIC_DISPLAY_DRIVER::StopDeviceAndReleasePostDisplayOwnership(_In_  D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
-                                                                        _Out_ DXGK_DISPLAY_INFORMATION*      pDisplayInfo)
-{
-    PAGED_CODE();
-
-    BDD_ASSERT(TargetId < MAX_CHILDREN);
-
-
-    D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId = FindSourceForTarget(TargetId, TRUE);
-
-    // In case BDD is the next driver to run, the monitor should not be off, since
-    // this could cause the BIOS to hang when the EDID is retrieved on Start.
-    if (m_MonitorPowerState > PowerDeviceD0)
-    {
-        SetPowerState(TargetId, PowerDeviceD0, PowerActionNone);
-    }
-
-    // The driver has to black out the display and ensure it is visible when releasing ownership
-    BlackOutScreen(SourceId);
-
-    *pDisplayInfo = m_CurrentModes[SourceId].DispInfo;
-
-    return StopDevice();
-}
-#endif
 
 NTSTATUS BASIC_DISPLAY_DRIVER::QueryVidPnHWCapability(_Inout_ DXGKARG_QUERYVIDPNHWCAPABILITY* pVidPnHWCaps)
 {
@@ -1136,59 +927,6 @@ VOID BASIC_DISPLAY_DRIVER::ReadMonitors(VOID)
         IGFX_LOG_INFO("Monitor %lu: connected=%u EDID=%u", i, m_Monitors[i].Connected, m_Monitors[i].HasEdid);
 }
 
-VOID BASIC_DISPLAY_DRIVER::BlackOutScreen(D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceId)
-{
-    PAGED_CODE();
-
-
-    UINT ScreenHeight = m_CurrentModes[SourceId].DispInfo.Height;
-    UINT ScreenPitch = m_CurrentModes[SourceId].DispInfo.Pitch;
-
-    PHYSICAL_ADDRESS NewPhysAddrStart = m_CurrentModes[SourceId].DispInfo.PhysicAddress;
-    PHYSICAL_ADDRESS NewPhysAddrEnd;
-    NewPhysAddrEnd.QuadPart = NewPhysAddrStart.QuadPart + (ScreenHeight * ScreenPitch);
-
-    if (m_CurrentModes[SourceId].Flags.FrameBufferIsActive &&
-        (m_CurrentModes[SourceId].FrameBuffer.Ptr != NULL))
-    {
-        BYTE* MappedAddr = reinterpret_cast<BYTE*>(m_CurrentModes[SourceId].FrameBuffer.Ptr);
-
-        // Zero any memory at the start that hasn't been zeroed recently
-        if (NewPhysAddrStart.QuadPart < m_CurrentModes[SourceId].ZeroedOutStart.QuadPart)
-        {
-            if (NewPhysAddrEnd.QuadPart < m_CurrentModes[SourceId].ZeroedOutStart.QuadPart)
-            {
-                // No overlap
-                RtlZeroMemory(MappedAddr, ScreenHeight * ScreenPitch);
-            }
-            else
-            {
-                RtlZeroMemory(MappedAddr, (UINT)(m_CurrentModes[SourceId].ZeroedOutStart.QuadPart - NewPhysAddrStart.QuadPart));
-            }
-        }
-
-        // Zero any memory at the end that hasn't been zeroed recently
-        if (NewPhysAddrEnd.QuadPart > m_CurrentModes[SourceId].ZeroedOutEnd.QuadPart)
-        {
-            if (NewPhysAddrStart.QuadPart > m_CurrentModes[SourceId].ZeroedOutEnd.QuadPart)
-            {
-                // No overlap
-                // NOTE: When actual pixels were the most recent thing drawn, ZeroedOutStart & ZeroedOutEnd will both be 0
-                // and this is the path that will be used to black out the current screen.
-                RtlZeroMemory(MappedAddr, ScreenHeight * ScreenPitch);
-            }
-            else
-            {
-                RtlZeroMemory(MappedAddr, (UINT)(NewPhysAddrEnd.QuadPart - m_CurrentModes[SourceId].ZeroedOutEnd.QuadPart));
-            }
-        }
-    }
-
-    m_CurrentModes[SourceId].ZeroedOutStart.QuadPart = NewPhysAddrStart.QuadPart;
-    m_CurrentModes[SourceId].ZeroedOutEnd.QuadPart = NewPhysAddrEnd.QuadPart;
-
-}
-
 NTSTATUS BASIC_DISPLAY_DRIVER::WriteHWInfoStr(_In_ HANDLE DevInstRegKeyHandle, _In_ PCWSTR pszwValueName, _In_ PCSTR pszValue)
 {
     PAGED_CODE();
@@ -1304,22 +1042,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RegisterHWInfo()
 //
 #pragma code_seg(push)
 #pragma code_seg()
-D3DDDI_VIDEO_PRESENT_SOURCE_ID BASIC_DISPLAY_DRIVER::FindSourceForTarget(D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, BOOLEAN DefaultToZero)
-{
-    UNREFERENCED_PARAMETER(TargetId);
-    BDD_ASSERT_CHK(TargetId < MAX_CHILDREN);
-
-    for (UINT SourceId = 0; SourceId < MAX_VIEWS; ++SourceId)
-    {
-        if (m_CurrentModes[SourceId].FrameBuffer.Ptr != NULL)
-        {
-            return SourceId;
-        }
-    }
-
-    return DefaultToZero ? 0 : D3DDDI_ID_UNINITIALIZED;
-}
-
 ULONG BASIC_DISPLAY_DRIVER::TargetsOf(_In_ ULONG SourceId) const
 {
     if (m_HwDevice.PipeCount == 1) return 1;
@@ -1419,108 +1141,6 @@ VOID BASIC_DISPLAY_DRIVER::ResetDevice(VOID)
 {
     IntelHwKillPointer(&m_HwDevice);
 }
-
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
-// Must be Non-Paged, as it sets up the display for a bugcheck
-NTSTATUS BASIC_DISPLAY_DRIVER::SystemDisplayEnable(_In_  D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
-                                                   _In_  PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS Flags,
-                                                   _Out_ UINT* pWidth,
-                                                   _Out_ UINT* pHeight,
-                                                   _Out_ D3DDDIFORMAT* pColorFormat)
-{
-    UNREFERENCED_PARAMETER(Flags);
-
-    m_SystemDisplaySourceId = D3DDDI_ID_UNINITIALIZED;
-
-    BDD_ASSERT((TargetId < MAX_CHILDREN) || (TargetId == D3DDDI_ID_UNINITIALIZED));
-
-    // Find the frame buffer for displaying the bugcheck, if it was successfully mapped
-    if (TargetId == D3DDDI_ID_UNINITIALIZED)
-    {
-        for (UINT SourceIdx = 0; SourceIdx < MAX_VIEWS; ++SourceIdx)
-        {
-            if (m_CurrentModes[SourceIdx].FrameBuffer.Ptr != NULL)
-            {
-                m_SystemDisplaySourceId = SourceIdx;
-                break;
-            }
-        }
-    }
-    else
-    {
-        m_SystemDisplaySourceId = FindSourceForTarget(TargetId, FALSE);
-    }
-
-    if (m_SystemDisplaySourceId == D3DDDI_ID_UNINITIALIZED)
-    {
-        {
-            return STATUS_UNSUCCESSFUL;
-        }
-    }
-
-    if ((m_CurrentModes[m_SystemDisplaySourceId].Rotation == D3DKMDT_VPPR_ROTATE90) ||
-        (m_CurrentModes[m_SystemDisplaySourceId].Rotation == D3DKMDT_VPPR_ROTATE270))
-    {
-        *pHeight = m_CurrentModes[m_SystemDisplaySourceId].DispInfo.Width;
-        *pWidth = m_CurrentModes[m_SystemDisplaySourceId].DispInfo.Height;
-    }
-    else
-    {
-        *pWidth = m_CurrentModes[m_SystemDisplaySourceId].DispInfo.Width;
-        *pHeight = m_CurrentModes[m_SystemDisplaySourceId].DispInfo.Height;
-    }
-
-    *pColorFormat = m_CurrentModes[m_SystemDisplaySourceId].DispInfo.ColorFormat;
-
-
-    return STATUS_SUCCESS;
-}
-
-// Must be Non-Paged, as it is called to display the bugcheck screen
-VOID BASIC_DISPLAY_DRIVER::SystemDisplayWrite(_In_reads_bytes_(SourceHeight * SourceStride) VOID* pSource,
-                                              _In_ UINT SourceWidth,
-                                              _In_ UINT SourceHeight,
-                                              _In_ UINT SourceStride,
-                                              _In_ INT PositionX,
-                                              _In_ INT PositionY)
-{
-
-    // Rect will be Offset by PositionX/Y in the src to reset it back to 0
-    RECT Rect;
-    Rect.left = PositionX;
-    Rect.top = PositionY;
-    Rect.right =  Rect.left + SourceWidth;
-    Rect.bottom = Rect.top + SourceHeight;
-
-    // Set up destination blt info
-    BLT_INFO DstBltInfo;
-    DstBltInfo.pBits = m_CurrentModes[m_SystemDisplaySourceId].FrameBuffer.Ptr;
-    DstBltInfo.Pitch = m_CurrentModes[m_SystemDisplaySourceId].DispInfo.Pitch;
-    DstBltInfo.BitsPerPel = BPPFromPixelFormat(m_CurrentModes[m_SystemDisplaySourceId].DispInfo.ColorFormat);
-    DstBltInfo.Offset.x = 0;
-    DstBltInfo.Offset.y = 0;
-    DstBltInfo.Rotation = m_CurrentModes[m_SystemDisplaySourceId].Rotation;
-    DstBltInfo.Width = m_CurrentModes[m_SystemDisplaySourceId].DispInfo.Width;
-    DstBltInfo.Height = m_CurrentModes[m_SystemDisplaySourceId].DispInfo.Height;
-
-    // Set up source blt info
-    BLT_INFO SrcBltInfo;
-    SrcBltInfo.pBits = pSource;
-    SrcBltInfo.Pitch = SourceStride;
-    SrcBltInfo.BitsPerPel = 32;
-
-    SrcBltInfo.Offset.x = -PositionX;
-    SrcBltInfo.Offset.y = -PositionY;
-    SrcBltInfo.Rotation = D3DKMDT_VPPR_IDENTITY;
-    SrcBltInfo.Width = SourceWidth;
-    SrcBltInfo.Height = SourceHeight;
-
-    BltBits(&DstBltInfo,
-            &SrcBltInfo,
-            1, // NumRects
-            &Rect);
-}
-#endif
 
 #pragma code_seg(pop) // End Non-Paged Code
 

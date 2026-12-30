@@ -19,9 +19,6 @@
 #ifndef _Outptr_
 #define _Outptr_
 #endif
-#ifndef _Outptr_result_bytebuffer_
-#define _Outptr_result_bytebuffer_(n)
-#endif
 #ifndef _In_reads_
 #define _In_reads_(n)
 #endif
@@ -34,11 +31,6 @@
 #ifndef _Out_writes_bytes_
 #define _Out_writes_bytes_(n)
 #endif
-
-// Referenced by version checks only. The build targets DXGKDDI_INTERFACE_VERSION_WIN7.
-#define DXGKDDI_INTERFACE_VERSION_WIN8 0x300E
-#define DXGKDDI_INTERFACE_VERSION_WDDM1_3_PATH_INDEPENDENT_ROTATION 0x4003
-#define DXGKDDI_INTERFACE_VERSION_WDDM2_0 0x5023
 
 // Private bookkeeping type here. Windows 7 never passes it across the DDI.
 #define IGFX_NEEDS_DISPLAY_INFORMATION 1

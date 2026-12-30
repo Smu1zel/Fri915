@@ -512,40 +512,6 @@ BddDdiSetPointerShape(
 }
 
 
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
-NTSTATUS
-APIENTRY
-BddDdiPresentDisplayOnly(
-    _In_ CONST HANDLE                       hAdapter,
-    _In_ CONST DXGKARG_PRESENT_DISPLAYONLY* pPresentDisplayOnly)
-{
-    PAGED_CODE();
-    BDD_ASSERT_CHK(hAdapter != NULL);
-
-    BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(hAdapter);
-    if (!pBDD->IsDriverActive())
-    {
-        BDD_LOG_ASSERTION1("BDD (0x%I64x) is being called when not active!", pBDD);
-        return STATUS_UNSUCCESSFUL;
-    }
-    return pBDD->PresentDisplayOnly(pPresentDisplayOnly);
-}
-
-NTSTATUS
-APIENTRY
-BddDdiStopDeviceAndReleasePostDisplayOwnership(
-    _In_  VOID*                          pDeviceContext,
-    _In_  D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
-    _Out_ DXGK_DISPLAY_INFORMATION*      DisplayInfo)
-{
-    PAGED_CODE();
-    BDD_ASSERT_CHK(pDeviceContext != NULL);
-
-    BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(pDeviceContext);
-    return pBDD->StopDeviceAndReleasePostDisplayOwnership(TargetId, DisplayInfo);
-}
-#endif
-
 NTSTATUS
 APIENTRY
 BddDdiIsSupportedVidPn(
@@ -997,41 +963,6 @@ BddDdiResetDevice(
     BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(pDeviceContext);
     pBDD->ResetDevice();
 }
-
-#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
-NTSTATUS
-APIENTRY
-BddDdiSystemDisplayEnable(
-    _In_  VOID* pDeviceContext,
-    _In_  D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
-    _In_  PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS Flags,
-    _Out_ UINT* Width,
-    _Out_ UINT* Height,
-    _Out_ D3DDDIFORMAT* ColorFormat)
-{
-    BDD_ASSERT_CHK(pDeviceContext != NULL);
-
-    BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(pDeviceContext);
-    return pBDD->SystemDisplayEnable(TargetId, Flags, Width, Height, ColorFormat);
-}
-
-VOID
-APIENTRY
-BddDdiSystemDisplayWrite(
-    _In_  VOID* pDeviceContext,
-    _In_  VOID* Source,
-    _In_  UINT  SourceWidth,
-    _In_  UINT  SourceHeight,
-    _In_  UINT  SourceStride,
-    _In_  UINT  PositionX,
-    _In_  UINT  PositionY)
-{
-    BDD_ASSERT_CHK(pDeviceContext != NULL);
-
-    BASIC_DISPLAY_DRIVER* pBDD = reinterpret_cast<BASIC_DISPLAY_DRIVER*>(pDeviceContext);
-    pBDD->SystemDisplayWrite(Source, SourceWidth, SourceHeight, SourceStride, PositionX, PositionY);
-}
-#endif
 
 // END: Non-Paged Code
 #pragma code_seg(pop)
