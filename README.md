@@ -58,6 +58,7 @@ To build it yourself, install Visual Studio 2019, the SDK and WDK for Windows 10
 * [Smu1zel](https://github.com/Smu1zel), for initial KMD bringup, project direction, and code review. Google's Gemini was used for general assistance when needed.
 
 * [Bob Pony](https://github.com/TheBobPony) & [EAZY BLACK](https://github.com/EAZYBLACK), for contributions assisted with Anthropic's Claude.
+* LightBulbFun, for discovering the bug in GPU-Z's render test (fixed in 8.14.1.58).
 
 ## Works Cited & Licenses
 * Linux 2.6.39's i915: MIT.
