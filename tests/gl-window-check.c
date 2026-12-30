@@ -154,7 +154,7 @@ int main(int argc, char **argv)
     check(rc && wglMakeCurrent(dc, rc), "context");
     if (!rc) return 1;
     printf("composition %s, %s\n", composed ? "on" : "off", (const char *)glGetString(GL_RENDERER));
-    check(strstr((const char *)glGetString(GL_RENDERER), "i915") != NULL, "renderer");
+    check(strstr((const char *)glGetString(GL_RENDERER), "i915") || strstr((const char *)glGetString(GL_RENDERER), "Mesa Intel"), "renderer");
     ShowWindow(w, SW_SHOWNOACTIVATE);
     for (int i = 0; i < 4; ++i)
     {

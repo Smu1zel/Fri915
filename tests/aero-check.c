@@ -170,6 +170,8 @@ int main(void)
     wc.lpszClassName = "aero-check";
     RegisterClassA(&wc);
 
+    Sleep(500); /* The window of the test before may still fade out here. */
+
     /* Window contents, also after they change */
     a = window(RGB(200, 40, 220), 100, 100, 300, 200, 0);
     settle(4);
