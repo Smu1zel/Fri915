@@ -8,7 +8,7 @@
 ;
 ; Abstract:
 ;
-;    Gen 3 graphics appear as two PCI functions. igfxkmd.inf drives the first one, and it
+;    These graphics appear as two PCI functions. igfxkmd.inf drives the first one, and it
 ;    controls both display pipes. The second one needs no driver. Without this file Windows
 ;    lists it as another display adapter, or installs its own display driver on it.
 ;
@@ -35,6 +35,12 @@ CatalogFile=igfxkmd.cat
 %Second_Q33%   = NoDriver_Inst, PCI\VEN_8086&DEV_29D3
 %Second_PNV_D% = NoDriver_Inst, PCI\VEN_8086&DEV_A002
 %Second_PNV_M% = NoDriver_Inst, PCI\VEN_8086&DEV_A012
+%Second_946GZ%  = NoDriver_Inst, PCI\VEN_8086&DEV_2973
+%Second_Q965%   = NoDriver_Inst, PCI\VEN_8086&DEV_2993
+%Second_G965%   = NoDriver_Inst, PCI\VEN_8086&DEV_29A3
+%Second_G35%    = NoDriver_Inst, PCI\VEN_8086&DEV_2983
+%Second_GM965%  = NoDriver_Inst, PCI\VEN_8086&DEV_2A03
+%Second_GME965% = NoDriver_Inst, PCI\VEN_8086&DEV_2A13
 
 [IntelGfx.NTamd64]
 %Second_915G%  = NoDriver_Inst, PCI\VEN_8086&DEV_2782
@@ -46,6 +52,12 @@ CatalogFile=igfxkmd.cat
 %Second_Q33%   = NoDriver_Inst, PCI\VEN_8086&DEV_29D3
 %Second_PNV_D% = NoDriver_Inst, PCI\VEN_8086&DEV_A002
 %Second_PNV_M% = NoDriver_Inst, PCI\VEN_8086&DEV_A012
+%Second_946GZ%  = NoDriver_Inst, PCI\VEN_8086&DEV_2973
+%Second_Q965%   = NoDriver_Inst, PCI\VEN_8086&DEV_2993
+%Second_G965%   = NoDriver_Inst, PCI\VEN_8086&DEV_29A3
+%Second_G35%    = NoDriver_Inst, PCI\VEN_8086&DEV_2983
+%Second_GM965%  = NoDriver_Inst, PCI\VEN_8086&DEV_2A03
+%Second_GME965% = NoDriver_Inst, PCI\VEN_8086&DEV_2A13
 
 [NoDriver_Inst]
 FeatureScore=F6
@@ -65,3 +77,9 @@ Second_Q35       = "Intel(R) GMA 3100 (Q35) - second function, not used"
 Second_Q33       = "Intel(R) GMA 3100 (Q33) - second function, not used"
 Second_PNV_D     = "Intel(R) GMA 3150 (Pineview Desktop) - second function, not used"
 Second_PNV_M     = "Intel(R) GMA 3150 (Pineview Mobile) - second function, not used"
+Second_946GZ     = "Intel(R) GMA 3000 (946GZ) - second function, not used"
+Second_Q965      = "Intel(R) GMA 3000 (Q963/Q965) - second function, not used"
+Second_G965      = "Intel(R) GMA X3000 (G965) - second function, not used"
+Second_G35       = "Intel(R) GMA X3500 (G35) - second function, not used"
+Second_GM965     = "Intel(R) GMA X3100 (GM965) - second function, not used"
+Second_GME965    = "Intel(R) GMA X3100 (GME965) - second function, not used"

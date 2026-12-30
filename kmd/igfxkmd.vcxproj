@@ -95,7 +95,7 @@
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <ClCompile>
-      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)core;$(ProjectDir)hw;$(ProjectDir)hw\gen3;$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH);$(KIT_SHARED_INC_PATH_WDK)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(ProjectDir)core;$(ProjectDir)hw;$(ProjectDir)hw\gen3;$(ProjectDir)hw\gen4;$(ProjectDir)..\common;$(DDK_INC_PATH);$(SDK_INC_PATH);$(KIT_SHARED_INC_PATH_WDK)</AdditionalIncludeDirectories>
       <WarningLevel>Level4</WarningLevel>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -133,6 +133,10 @@
       <!-- Checks every command stream, which costs too much without this -->
       <Optimization Condition="'$(Configuration)'=='Debug'">MaxSpeed</Optimization>
     </ClCompile>
+    <ClCompile Include="hw\gen4\gen4_hw.cxx" />
+    <ClCompile Include="hw\gen4\gen4_cursor.cxx" />
+    <ClCompile Include="hw\gen4\gen4_panel.cxx" />
+    <ClCompile Include="hw\gen4\gen4_power.cxx" />
     <ResourceCompile Include="igfxkmd.rc" />
   </ItemGroup>
   <ItemGroup>
@@ -165,6 +169,12 @@
     <ClInclude Include="hw\gen3\gen3_tv.hxx" />
     <ClInclude Include="hw\gen3\gen3_tv_tables.hxx" />
     <ClInclude Include="hw\gen3\gen3_flip.hxx" />
+    <ClInclude Include="hw\gen4\gen4_hw.hxx" />
+    <ClInclude Include="hw\gen4\gen4_regs.hxx" />
+    <ClInclude Include="hw\gen4\gen4_timing.hxx" />
+    <ClInclude Include="hw\gen4\gen4_cursor.hxx" />
+    <ClInclude Include="hw\gen4\gen4_panel.hxx" />
+    <ClInclude Include="hw\gen4\gen4_power.hxx" />
     <ClInclude Include="..\common\igfx_shared.h" />
     <ClInclude Include="..\common\igfx_version.h" />
   </ItemGroup>

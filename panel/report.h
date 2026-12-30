@@ -44,6 +44,12 @@ inline const wchar_t* ChipName(UINT32 Device)
         case 0x29D2: return L"GMA 3100 (Q33)";
         case 0xA001: return L"GMA 3150 (Atom D400 or D500)";
         case 0xA011: return L"GMA 3150 (Atom N400, mobile)";
+        case 0x2972: return L"GMA 3000 (82946GZ)";
+        case 0x2992: return L"GMA 3000 (82Q963 or 82Q965)";
+        case 0x29A2: return L"GMA X3000 (82G965)";
+        case 0x2982: return L"GMA X3500 (82G35)";
+        case 0x2A02: return L"GMA X3100 (82GM965, mobile)";
+        case 0x2A12: return L"GMA X3100 (82GME965, mobile)";
     }
     return L"unknown";
 }

@@ -1,10 +1,11 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
-// A PC with a Gen 3 chip for kmd/hw, see sim.hxx. It decodes the I2C signals of the driver bit by
+// A PC with a Gen 3 or Gen 4 chip for kmd/hw, see sim.hxx. It decodes the I2C signals of the driver bit by
 // bit. The register model is written down separately from the driver.
 #include "sim.h"
 
 SIM Sim;
 static UCHAR Fake[0x200000]; // Aperture and page table, which nobody looks at
+static ULONG Flush[1024];    // A write to it empties the bridge
 
 static void Fault(const char* What)
 {
@@ -34,6 +35,7 @@ PVOID SimMap(PHYSICAL_ADDRESS Address, SIZE_T Size)
 {
     if (Address.QuadPart == 0xC0000) return Sim.Rom;
     if (Address.QuadPart == 0xF0000000) return Sim.Regs;
+    if (Address.QuadPart == 0xFED13000) return Flush;
     return Size <= sizeof(Fake) ? Fake : NULL;
 }
 
@@ -50,6 +52,21 @@ ULONG SimBridge(ULONG* Value, ULONG Length)
 {
     memset(Value, 0, Length);
     if (Length >= 4) Value[0] = 0xFED13001;
+    return Length;
+}
+
+// Gen 4 loses its display with a reset. The request is done when it is read again.
+ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length)
+{
+    if (!Sim.Gen4 || Slot != 2 || Offset != 0xC0 || Length != 1) return Length;
+    const UCHAR v = *(const UCHAR*)Value;
+    if (!(v & 1)) return Length;
+    if (Reg(INTEL_REG_PRB0_CTL) & 1) Fault("reset while the ring runs");
+    Sim.Resets.push_back((UCHAR)(v >> 2 & 3));
+    memset(Sim.Regs + 0x2000 / 4, 0, 0x1000);
+    memset(Sim.Regs + 0x6000 / 4, 0, 0x1000);
+    memset(Sim.Regs + 0x60000 / 4, 0, 0x20000);
+    Sim.PipeStop[0] = Sim.PipeStop[1] = 0;
     return Length;
 }
 
@@ -275,6 +292,8 @@ static void Lines(int Index, bool Clock, bool Data)
 static int Gpio(ULONG r) { return r == INTEL_REG_GPIOA ? 0 : r == INTEL_REG_GPIOC ? 1 : r == INTEL_REG_GPIOE ? 2 : -1; }
 static bool InChip(volatile ULONG* a) { return a >= Sim.Regs && a < Sim.Regs + RTL_NUMBER_OF(Sim.Regs); }
 static bool PipeOn(int b) { return Reg(b ? INTEL_REG_PIPEBCONF : INTEL_REG_PIPEACONF) >> 31 != 0; }
+// Gen 4: also until its last frame is over
+static bool PipeRuns(int b) { return PipeOn(b) || (Sim.Gen4 && Sim.Time < Sim.PipeStop[b]); }
 static LONGLONG TvStart;
 static ULONG TvLoads;
 
@@ -320,9 +339,63 @@ ULONG SimRead(volatile ULONG* Address)
             const ULONG i = (r - INTEL_REG_BRIGHT_COUNT) / 2;
             return min(Sim.Bright[i] / 16, 0xFFFFu) | min(Sim.Bright[i + 1] / 16, 0xFFFFu) << 16;
         }
+        case INTEL_REG_PIPEACONF: case INTEL_REG_PIPEBCONF:
+            if (Sim.Gen4) return (v & ~(1u << 30)) | (PipeRuns(r == INTEL_REG_PIPEBCONF) ? 1u << 30 : 0);
+            break;
         case INTEL_REG_PP_STATUS: return Reg(INTEL_REG_PP_CONTROL) & 1 ? 1u << 31 : 0;
     }
     return v;
+}
+
+// What is different on Gen 4. Returns false if the write does nothing.
+static bool Write4(ULONG r, ULONG Value, ULONG Before)
+{
+    const bool Mobile = Sim.Device == PCI_DEVICE_ID_INTEL_GM965 || Sim.Device == PCI_DEVICE_ID_INTEL_GME965;
+    const bool Lit = Mobile && (Reg(INTEL_REG_PP_CONTROL) & 1), Locked = Lit && Reg(INTEL_REG_PP_CONTROL) >> 16 != 0xABCD;
+    switch (r)
+    {
+        case INTEL_REG_PRB0_TAIL:
+            Sim.Regs[INTEL_REG_PRB0_HEAD / 4] = Value; // It is that fast
+            break;
+        case INTEL_REG_HWS_PGA: if (Value & 0xF0F) Fault("status page address"); break;
+        case INTEL_REG_DPLL_A: case INTEL_REG_DPLL_B:
+            if (Value & 0xF0) Fault("multiplier of Gen 3 in the clock");
+            if (Locked) { Fault("clock of a lit panel without the key"); return false; }
+            break;
+        case 0x601C: case 0x6020:
+            if (!(Reg(r == 0x601C ? INTEL_REG_DPLL_A : INTEL_REG_DPLL_B) >> 31)) { Fault("multiplier without a clock"); return false; }
+            break;
+        case INTEL_REG_PIPEACONF: case INTEL_REG_PIPEBCONF:
+        {
+            const int b = r == INTEL_REG_PIPEBCONF;
+            if ((Value >> 30 & 3) == 3) Fault("pipe with two pixels per clock");
+            if ((Before >> 31) && !(Value >> 31))
+            {
+                Sim.PipeStop[b] = Sim.Time + 17000;
+                for (ULONG Plane = 0; Plane <= 0x1000; Plane += 0x1000)
+                    if ((Reg(INTEL_REG_DSPACNTR + Plane) >> 31) && (int)(Reg(INTEL_REG_DSPACNTR + Plane) >> 24 & 3) == b) Fault("pipe off before its plane");
+            }
+            break;
+        }
+        case INTEL_REG_DSPACNTR: case INTEL_REG_DSPBCNTR:
+            if ((Value >> 31) && !(Before >> 31) && !PipeOn(Value >> 24 & 3)) Fault("plane on without a pipe");
+            break;
+        case 0x7019C: case 0x7119C: if (Value & 0x1FFFF) Fault("surface address between two steps"); break;
+        case INTEL_REG_PFIT_CONTROL: if (Lit && Value != Before) Fault("fitter changed while the panel has power"); break;
+        case INTEL_REG_LVDS:
+            if (Locked) { Fault("port of a lit panel without the key"); return false; }
+            if ((Value >> 31) && !(Before >> 31) && PipeRuns(Value >> 30 & 1)) Fault("panel port on while its pipe runs");
+            break;
+        case INTEL_REG_FW_BLC_SELF:
+            if (!Mobile) Fault("write to a register that this chip does not have");
+            if (Value >> 15 & 1) Fault("memory may sleep");
+            break;
+        case INTEL_REG_PP_CONTROL: case INTEL_REG_BLC_PWM_CTL: case 0x61250:
+            if (!Mobile) Fault("panel register of a chip without a panel");
+            break;
+    }
+    if (r >= INTEL_REG_CURACNTR && r <= INTEL_REG_CURBBASE && (r == INTEL_REG_CURABASE || r == INTEL_REG_CURBBASE) && (Value & 0xFFF)) Fault("pointer image address");
+    return true;
 }
 
 void SimWrite(volatile ULONG* Address, ULONG Value)
@@ -356,6 +429,11 @@ void SimWrite(volatile ULONG* Address, ULONG Value)
         if (!Clock) { Lines(g, false, Buses[g].Data); Lines(g, false, Data); }
         else { Lines(g, Buses[g].Clock, Data); Lines(g, true, Data); }
     }
+    if (Sim.Gen4)
+    {
+        if (!Write4(r, Value, Before)) return;
+        if (r == INTEL_REG_FW_BLC_SELF) { Sim.Regs[r / 4] = Value; return; }
+    }
     const bool Mobile945 = Sim.Device == PCI_DEVICE_ID_INTEL_945GM || Sim.Device == PCI_DEVICE_ID_INTEL_945GME;
     if (r >= INTEL_REG_BRIGHT_CTL && r <= INTEL_REG_BRIGHT_MARGIN && !Mobile945) Fault("write to counters that this chip does not have");
     if (r == INTEL_REG_FW_BLC_SELF)
@@ -381,7 +459,7 @@ void SimWrite(volatile ULONG* Address, ULONG Value)
         Sim.TvAtPipe = Sim.HasTv ? Reg(0x68000) : 0;
         if (!(Sim.PllAtPipe >> 31)) Fault("pipe on without a clock");
     }
-    if ((r == INTEL_REG_DPLL_A || r == INTEL_REG_DPLL_B) && !(Value >> 31) && (Before >> 31) && PipeOn(r == INTEL_REG_DPLL_B))
+    if ((r == INTEL_REG_DPLL_A || r == INTEL_REG_DPLL_B) && !(Value >> 31) && (Before >> 31) && PipeRuns(r == INTEL_REG_DPLL_B))
         Fault("clock off while the pipe runs");
     Sim.Regs[r / 4] = Value;
 }
@@ -407,11 +485,15 @@ void SimMakeEdid(UCHAR* e, bool Digital)
 void SimReset(USHORT Device)
 {
     const bool Verbose = Sim.Verbose;
-    Sim = SIM();
+    static const SIM Blank = {}; // Too big for the stack
+    Sim = Blank;
     Sim.Verbose = Verbose;
     Sim.Device = Device;
     Sim.TvBounce = 8;
     Sim.HasTv = Device == PCI_DEVICE_ID_INTEL_915GM || Device == PCI_DEVICE_ID_INTEL_945GM || Device == PCI_DEVICE_ID_INTEL_945GME;
+    Sim.Gen4 = IntelHwLookupChip(Device) && IntelHwLookupChip(Device)->Generation == INTEL_GEN_4;
+    Sim.Factor = 0xFF;
+    if (Sim.Gen4) Sim.Regs[INTEL_REG_PGTBL_CTL / 4] = 0x7F800001;
     for (BUS& b : Buses)
     {
         b = BUS();
@@ -426,8 +508,22 @@ static NTSTATUS ReadConfig(HANDLE, ULONG, PVOID Buffer, ULONG Offset, ULONG Leng
     *(USHORT*)Config = 0x8086;
     *(USHORT*)(Config + 2) = Sim.Device;
     Config[0xF0] = 0x40; // 915GM: 333 MHz
+    Config[0xF4] = Sim.Factor;
+    if (Sim.Gen4)
+    {
+        Config[0x52] = 0x30; // 8 MB
+        *(ULONG*)(Config + 0x5C) = 0x7F800001;
+    }
     memcpy(Buffer, Config + Offset, Length);
     *BytesRead = Length;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS WriteConfig(HANDLE, ULONG, PVOID Buffer, ULONG Offset, ULONG Length, PULONG BytesWritten)
+{
+    if (Offset != 0xF4 || Length != 1) Fault("write to the configuration space");
+    else Sim.Factor = *(UCHAR*)Buffer;
+    *BytesWritten = Length;
     return STATUS_SUCCESS;
 }
 
@@ -438,8 +534,10 @@ NTSTATUS SimStart(INTEL_HW_DEVICE* Dev)
     CM_RESOURCE_LIST* Resources = (CM_RESOURCE_LIST*)List;
     Resources->Count = 1;
     CM_PARTIAL_RESOURCE_LIST& p = Resources->List[0].PartialResourceList;
-    static const struct { ULONG Start, Length; } Bars[] = { { 0xF0000000, 0x80000 }, { 0xD0000000, 0x8000000 }, { 0xF0100000, 0x20000 } };
-    p.Count = RTL_NUMBER_OF(Bars);
+    static const struct { ULONG Start, Length; } Bars3[] = { { 0xF0000000, 0x80000 }, { 0xD0000000, 0x8000000 }, { 0xF0100000, 0x20000 } };
+    static const struct { ULONG Start, Length; } Bars4[] = { { 0xF0000000, 0x100000 }, { 0xD0000000, 0x10000000 }, { 0, 0 } };
+    const auto& Bars = Sim.Gen4 ? *(decltype(Bars3)*)&Bars4 : Bars3;
+    p.Count = Sim.Gen4 ? 2 : 3;
     for (ULONG i = 0; i < p.Count; ++i)
     {
         p.PartialDescriptors[i].Type = CmResourceTypeMemory;
@@ -450,5 +548,6 @@ NTSTATUS SimStart(INTEL_HW_DEVICE* Dev)
     Info.TranslatedResourceList = Resources;
     DXGKRNL_INTERFACE Dxgk = {};
     Dxgk.DxgkCbReadDeviceSpace = (DXGKCB_READ_DEVICE_SPACE)ReadConfig;
+    Dxgk.DxgkCbWriteDeviceSpace = (DXGKCB_WRITE_DEVICE_SPACE)WriteConfig;
     return IntelHwInitialize(Dev, &Dxgk, &Info);
 }

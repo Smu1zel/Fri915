@@ -57,7 +57,7 @@ fri915-menu.msix=0
 %ManufacturerName%=IntelGfx,NTx86,NTamd64,NTx86.6.1,NTamd64.6.1
 
 ;
-; Intel Gen 3 Graphics Controllers (Function 0 display adapters)
+; Intel Gen 3 and Gen 4 Graphics Controllers (Function 0 display adapters)
 ; Windows 7 and later take the sections with 6.1, Windows Vista the others. Only the menu of the desktop differs.
 ;
 [IntelGfx.NTx86.6.1]
@@ -72,6 +72,12 @@ fri915-menu.msix=0
 %GMA3100_Q33%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_29D2
 %GMA3150_D%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A001
 %GMA3150_M%     = IgfxKmd_Inst, PCI\VEN_8086&DEV_A011
+%GMA3000_946GZ% = IgfxKmd_Inst, PCI\VEN_8086&DEV_2972
+%GMA3000_Q965%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_2992
+%GMAX3000_G965% = IgfxKmd_Inst, PCI\VEN_8086&DEV_29A2
+%GMAX3500_G35%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_2982
+%GMAX3100_GM%   = IgfxKmd_Inst, PCI\VEN_8086&DEV_2A02
+%GMAX3100_GME%  = IgfxKmd_Inst, PCI\VEN_8086&DEV_2A12
 
 [IntelGfx.NTamd64.6.1]
 %GMA900_915G%   = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2582
@@ -85,6 +91,12 @@ fri915-menu.msix=0
 %GMA3100_Q33%   = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_29D2
 %GMA3150_D%     = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_A001
 %GMA3150_M%     = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_A011
+%GMA3000_946GZ% = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2972
+%GMA3000_Q965%  = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2992
+%GMAX3000_G965% = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_29A2
+%GMAX3500_G35%  = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2982
+%GMAX3100_GM%   = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2A02
+%GMAX3100_GME%  = IgfxKmd_Inst_x64, PCI\VEN_8086&DEV_2A12
 
 [IntelGfx.NTx86]
 %GMA900_915G%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2582
@@ -98,6 +110,12 @@ fri915-menu.msix=0
 %GMA3100_Q33%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_29D2
 %GMA3150_D%     = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_A001
 %GMA3150_M%     = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_A011
+%GMA3000_946GZ% = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2972
+%GMA3000_Q965%  = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2992
+%GMAX3000_G965% = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_29A2
+%GMAX3500_G35%  = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2982
+%GMAX3100_GM%   = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2A02
+%GMAX3100_GME%  = IgfxKmd_Inst_Vista, PCI\VEN_8086&DEV_2A12
 
 [IntelGfx.NTamd64]
 %GMA900_915G%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2582
@@ -111,6 +129,12 @@ fri915-menu.msix=0
 %GMA3100_Q33%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_29D2
 %GMA3150_D%     = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_A001
 %GMA3150_M%     = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_A011
+%GMA3000_946GZ% = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2972
+%GMA3000_Q965%  = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2992
+%GMAX3000_G965% = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_29A2
+%GMAX3500_G35%  = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2982
+%GMAX3100_GM%   = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2A02
+%GMAX3100_GME%  = IgfxKmd_Inst_x64_Vista, PCI\VEN_8086&DEV_2A12
 
 [IgfxKmd_Inst]
 FeatureScore=F6
@@ -256,6 +280,12 @@ GMA3100_Q35      = "Intel(R) GMA 3100 (Q35) - Open WDDM 1.1"
 GMA3100_Q33      = "Intel(R) GMA 3100 (Q33) - Open WDDM 1.1"
 GMA3150_D        = "Intel(R) GMA 3150 (Pineview Desktop) - Open WDDM 1.1"
 GMA3150_M        = "Intel(R) GMA 3150 (Pineview Mobile) - Open WDDM 1.1"
+GMA3000_946GZ    = "Intel(R) GMA 3000 (946GZ) - Open WDDM 1.1"
+GMA3000_Q965     = "Intel(R) GMA 3000 (Q963/Q965) - Open WDDM 1.1"
+GMAX3000_G965    = "Intel(R) GMA X3000 (G965) - Open WDDM 1.1"
+GMAX3500_G35     = "Intel(R) GMA X3500 (G35) - Open WDDM 1.1"
+GMAX3100_GM      = "Intel(R) GMA X3100 (GM965) - Open WDDM 1.1"
+GMAX3100_GME     = "Intel(R) GMA X3100 (GME965) - Open WDDM 1.1"
 
 SERVICE_BOOT_START     = 0x0
 SERVICE_SYSTEM_START   = 0x1

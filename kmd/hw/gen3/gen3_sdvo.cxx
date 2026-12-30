@@ -257,7 +257,7 @@ static BOOLEAN SdvoSet16(_In_ INTEL_HW_DEVICE* Dev, _In_ UCHAR Opcode, _In_ USHO
 }
 
 // The BIOS writes both ports twice because a single write does not always stick.
-static VOID SdvoWritePort(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ ULONG Value)
+VOID Gen3SdvoWritePort(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ ULONG Value)
 {
     const ULONG B = (Port == INTEL_REG_SDVOB) ? Value : IntelRead32(Dev, INTEL_REG_SDVOB);
     const ULONG C = (Port == INTEL_REG_SDVOC) ? Value : IntelRead32(Dev, INTEL_REG_SDVOC);
@@ -277,7 +277,7 @@ static ULONG CountBits(_In_ ULONG Value)
     return n;
 }
 
-static VOID ForgetSdvo(_Inout_ INTEL_HW_DEVICE* Dev)
+VOID Gen3ForgetSdvo(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     Dev->SdvoPort = Dev->SdvoDdcBus = 0;
     Dev->SdvoTvOutputs = 0;
@@ -548,36 +548,23 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
     if (IntelHasDvi(Dev)) LogEdid("DVI", Dvi);
 }
 
-// Is there a panel, and which encoder drives DVI or a TV? The port registers may hold what this driver
-// wrote before a restart, so they say nothing.
-VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
+static const struct { ULONG Port; UCHAR Slave; } g_Encoders[] =
+{
+    { INTEL_REG_SDVOB, 0x70 },
+    { INTEL_REG_SDVOC, 0x72 },
+};
+
+BOOLEAN Gen3FindDviMonitor(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Encoder)
 {
     PAGED_CODE();
 
-    static const struct { ULONG Port; UCHAR Slave; } Candidates[] =
-    {
-        { INTEL_REG_SDVOB, 0x70 },
-        { INTEL_REG_SDVOC, 0x72 },
-    };
-
-    IGFX_LOG_INFO("Display before: SDVOB=%08X SDVOC=%08X ADPA=%08X PIPEA=%08X PIPEB=%08X DPLLA=%08X DPLLB=%08X",
-                  IntelRead32(Dev, INTEL_REG_SDVOB), IntelRead32(Dev, INTEL_REG_SDVOC), IntelRead32(Dev, INTEL_REG_ADPA),
-                  IntelRead32(Dev, INTEL_REG_PIPEACONF), IntelRead32(Dev, INTEL_REG_PIPEBCONF),
-                  IntelRead32(Dev, INTEL_REG_DPLL_A), IntelRead32(Dev, INTEL_REG_DPLL_B));
-
-    // Release the pins from the hardware I2C engine before bit-banging them.
-    IntelWrite32(Dev, INTEL_REG_GMBUS0, 0);
-
-    if (Dev->ChipInfo->HasPanelPort && Gen3PanelLit(Dev)) return;
-    const BOOLEAN DacOn = (IntelRead32(Dev, INTEL_REG_ADPA) & GEN3_ADPA_DAC_ENABLE) != 0;
-
     // Of two encoders the one with a monitor, or else the one with a TV
-    ULONG First = RTL_NUMBER_OF(Candidates);
+    ULONG First = RTL_NUMBER_OF(g_Encoders);
     BOOLEAN Attached, TvFound = FALSE;
-    for (ULONG i = 0; i < RTL_NUMBER_OF(Candidates); ++i)
+    for (ULONG i = 0; i < RTL_NUMBER_OF(g_Encoders); ++i)
     {
-        if (!SdvoProbe(Dev, Candidates[i].Port, Candidates[i].Slave, &Attached)) continue;
-        if (First == RTL_NUMBER_OF(Candidates)) First = i;
+        if (!SdvoProbe(Dev, g_Encoders[i].Port, g_Encoders[i].Slave, &Attached)) continue;
+        if (First == RTL_NUMBER_OF(g_Encoders)) First = i;
         if (Dev->Tv == INTEL_TV_SDVO)
         {
             if (Attached && !TvFound) First = i;
@@ -590,10 +577,43 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
             if (Try) SdvoDelay(50);
             if ((!ReadEdidOver(Dev, INTEL_REG_GPIOE, Edid) || !EdidIsDigital(Edid)) &&
                 (!ReadEdidOver(Dev, INTEL_REG_GPIOA, Edid) || !EdidIsDigital(Edid))) continue;
-            IGFX_LOG_INFO("DVI monitor on SDVO%c", Candidates[i].Port == INTEL_REG_SDVOB ? 'B' : 'C');
-            return;
+            IGFX_LOG_INFO("DVI monitor on SDVO%c", g_Encoders[i].Port == INTEL_REG_SDVOB ? 'B' : 'C');
+            *Encoder = i;
+            return TRUE;
         }
     }
+    *Encoder = First;
+    return FALSE;
+}
+
+VOID Gen3UseEncoder(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Encoder)
+{
+    PAGED_CODE();
+
+    BOOLEAN Attached;
+    if (Encoder < RTL_NUMBER_OF(g_Encoders) && SdvoProbe(Dev, g_Encoders[Encoder].Port, g_Encoders[Encoder].Slave, &Attached))
+        IGFX_LOG_INFO("%s on SDVO%c", Dev->Tv == INTEL_TV_SDVO ? "TV" : "No monitor yet, DVI", g_Encoders[Encoder].Port == INTEL_REG_SDVOB ? 'B' : 'C');
+    else Gen3ForgetSdvo(Dev); // Only VGA
+}
+
+// Is there a panel, and which encoder drives DVI or a TV? The port registers may hold what this driver
+// wrote before a restart, so they say nothing.
+VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    IGFX_LOG_INFO("Display before: SDVOB=%08X SDVOC=%08X ADPA=%08X PIPEA=%08X PIPEB=%08X DPLLA=%08X DPLLB=%08X",
+                  IntelRead32(Dev, INTEL_REG_SDVOB), IntelRead32(Dev, INTEL_REG_SDVOC), IntelRead32(Dev, INTEL_REG_ADPA),
+                  IntelRead32(Dev, INTEL_REG_PIPEACONF), IntelRead32(Dev, INTEL_REG_PIPEBCONF),
+                  IntelRead32(Dev, INTEL_REG_DPLL_A), IntelRead32(Dev, INTEL_REG_DPLL_B));
+
+    // Release the pins from the hardware I2C engine before bit-banging them.
+    IntelWrite32(Dev, INTEL_REG_GMBUS0, 0);
+
+    if (Dev->ChipInfo->HasPanelPort && Gen3PanelLit(Dev)) return;
+    const BOOLEAN DacOn = (IntelRead32(Dev, INTEL_REG_ADPA) & GEN3_ADPA_DAC_ENABLE) != 0;
+    ULONG Encoder;
+    if (Gen3FindDviMonitor(Dev, &Encoder)) return;
 
     // Nothing is lit, for example after the monitor was off or another driver was replaced.
     if (Dev->ChipInfo->HasPanelPort && !DacOn)
@@ -602,13 +622,11 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev)
         if ((NT_SUCCESS(Gen3ReadPanelEdid(Dev, Edid)) && Gen3PanelFromEdid(Dev, Edid)) ||
             (Gen3PanelWakeEdid(Dev, Edid) && Gen3PanelFromEdid(Dev, Edid)))
         {
-            ForgetSdvo(Dev);
+            Gen3ForgetSdvo(Dev);
             return;
         }
     }
-    if (First < RTL_NUMBER_OF(Candidates) && SdvoProbe(Dev, Candidates[First].Port, Candidates[First].Slave, &Attached))
-        IGFX_LOG_INFO("%s on SDVO%c", Dev->Tv == INTEL_TV_SDVO ? "TV" : "No monitor yet, DVI", Candidates[First].Port == INTEL_REG_SDVOB ? 'B' : 'C');
-    else ForgetSdvo(Dev); // Only VGA
+    Gen3UseEncoder(Dev, Encoder);
 }
 
 BOOLEAN Gen3WatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
@@ -676,7 +694,7 @@ VOID Gen3SdvoDisable(_Inout_ INTEL_HW_DEVICE* Dev)
     for (ULONG i = 0; i < RTL_NUMBER_OF(Ports); ++i)
     {
         const ULONG v = IntelRead32(Dev, Ports[i]);
-        if (v & GEN3_SDVO_ENABLE) SdvoWritePort(Dev, Ports[i], v & ~GEN3_SDVO_ENABLE);
+        if (v & GEN3_SDVO_ENABLE) Gen3SdvoWritePort(Dev, Ports[i], v & ~GEN3_SDVO_ENABLE);
     }
 }
 
@@ -944,7 +962,7 @@ NTSTATUS Gen3SdvoProgram(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ 
         SdvoSetPicture(Dev);
     }
     if (!Dev->ChipInfo->HasDpllMultiplier) Port |= (Multiplier - 1) << GEN3_SDVO_PORT_MULTIPLY_SHIFT;
-    SdvoWritePort(Dev, Dev->SdvoPort, Port);
+    Gen3SdvoWritePort(Dev, Dev->SdvoPort, Port);
     return Ok ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
 }
 
@@ -952,7 +970,7 @@ VOID Gen3SdvoEnable(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    SdvoWritePort(Dev, Dev->SdvoPort, IntelRead32(Dev, Dev->SdvoPort) | GEN3_SDVO_ENABLE);
+    Gen3SdvoWritePort(Dev, Dev->SdvoPort, IntelRead32(Dev, Dev->SdvoPort) | GEN3_SDVO_ENABLE);
 
     // Give the encoder at least two frames to lock to the link.
     SdvoDelay(50);

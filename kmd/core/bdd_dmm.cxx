@@ -417,9 +417,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::EnumVidPnCofuncModality(_In_ CONST DXGKARG_ENUMVI
                 // The display shows surfaces as they are. Whoever draws into the primary turns the picture:
                 // Present, the compositor, or igfxumd32.dll for a fullscreen program.
                 LocalVidPnPresentPath.ContentTransformation.RotationSupport.Identity = 1;
-                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate90 = 1;
-                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate180 = 1;
-                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate270 = 1;
+                const BOOLEAN CanTurn = IntelHasStretch(&m_HwDevice);
+                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate90 = CanTurn;
+                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate180 = CanTurn;
+                LocalVidPnPresentPath.ContentTransformation.RotationSupport.Rotate270 = CanTurn;
 
                 SupportFieldsModified = TRUE;
             }
@@ -845,9 +846,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::IsVidPnPathFieldsValid(CONST D3DKMDT_VIDPN_PRESEN
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     }
     else if ((pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_IDENTITY) &&
-             (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_ROTATE90) &&
-             (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_ROTATE180) &&
-             (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_ROTATE270) &&
+             (!IntelHasStretch(&m_HwDevice) || TurnsOf(pPath->ContentTransformation.Rotation) == 0) &&
              (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_NOTSPECIFIED) &&
              (pPath->ContentTransformation.Rotation != D3DKMDT_VPPR_UNINITIALIZED))
     {

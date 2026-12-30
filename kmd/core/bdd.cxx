@@ -643,7 +643,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             // GDI hardware acceleration, which is what makes this a WDDM 1.1 driver.
             // The 3D pipeline cannot sample the surface it draws to. The blitter can.
             // Vista draws GDI with the CPU, and these bits are reserved there.
-            if (!g_IsVista)
+            if (!g_IsVista && m_HwDevice.Ops->RenderGdi != NULL)
             {
                 pDriverCaps->PresentationCaps.SupportKernelModeCommandBuffer = 1;
                 pDriverCaps->PresentationCaps.SupportAllBltRops = 1;
@@ -712,7 +712,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pOut->pSegmentDescriptor[0].Flags.Value = 0;
             pOut->pSegmentDescriptor[0].Flags.Aperture = 1;
             pOut->pSegmentDescriptor[0].Flags.CpuVisible = 1;
-            pOut->pSegmentDescriptor[0].Flags.CacheCoherent = 1; // Page by page, see MAP_APERTURE_SEGMENT
+            pOut->pSegmentDescriptor[0].Flags.CacheCoherent = IntelCanSnoop(&m_HwDevice); // Page by page, see MAP_APERTURE_SEGMENT
 
             if (Segments > 1)
             {

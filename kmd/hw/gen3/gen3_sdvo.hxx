@@ -9,6 +9,13 @@
 // Find the panel or the encoder on the SDVO link. Call once after MMIO is mapped.
 VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev);
 
+// Parts of that. Find returns FALSE if no DVI monitor answers. Then Encoder is the one to use anyway,
+// and Use takes it, or none if there is none.
+BOOLEAN Gen3FindDviMonitor(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Encoder);
+VOID Gen3UseEncoder(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Encoder);
+VOID Gen3ForgetSdvo(_Inout_ INTEL_HW_DEVICE* Dev);
+VOID Gen3SdvoWritePort(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ ULONG Value);
+
 // Which monitors are at the two ports now? Not with a panel.
 VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Out_ INTEL_MONITOR* Dvi);
 // Of the internal panel, with the right checksum

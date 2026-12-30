@@ -295,7 +295,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
         pInfo->Flags.CpuVisible = 1;
         if (Overlay && !Alloc->IsPrimary) pInfo->Flags.Overlay = 1;
         // The CPU reads and writes these all the time. The rest stays write-combined.
-        if (!Alloc->IsPrimary && (Alloc->GdiType == D3DKMDT_GDISURFACE_STAGING_CPUVISIBLE ||
+        if (!Alloc->IsPrimary && IntelCanSnoop(&m_HwDevice) && (Alloc->GdiType == D3DKMDT_GDISURFACE_STAGING_CPUVISIBLE ||
                                   Alloc->GdiType == D3DKMDT_GDISURFACE_EXISTINGSYSMEM))
         {
             pInfo->Flags.Cached = 1;
@@ -661,6 +661,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
         if (b->Turn || b->Src.Map != b->Dst.Map || (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
             (LONGLONG)s.bottom - s.top != (LONGLONG)d.bottom - d.top)
         {
+            if (!IntelHasStretch(&m_HwDevice)) return STATUS_ILLEGAL_INSTRUCTION;
             b->Copy = INTEL_BLT_STRETCH;
             b->From = s;
             b->To = d;

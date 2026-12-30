@@ -51,11 +51,15 @@ struct SIM
     LONGLONG Time;          // Microseconds
     std::string Trace;      // Writes to the registers from now on
     bool     Tracing, Verbose;
-    ULONG    Regs[0x80000 / 4];
+    ULONG    Regs[0x100000 / 4]; // The page table of Gen 4 is in the upper half
     std::vector<std::string> Faults; // Things that no driver should do
     ULONG    PllAtPipe, TvAtPipe;    // When a pipe was turned on
     ULONG    Bright[8];     // Pixels that the 945GM counts, from 192 to 199 and so on
     bool     Sleeps;        // Memory may, between the lines of the picture
+    bool     Gen4;
+    LONGLONG PipeStop[2];   // Gen 4: a pipe that was turned off runs until then
+    UCHAR    Factor;        // Gen 4: of the backlight, in the configuration space
+    std::vector<UCHAR> Resets; // Gen 4: the parts, in order
 };
 extern SIM Sim;
 

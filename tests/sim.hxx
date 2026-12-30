@@ -32,6 +32,7 @@ PVOID SimMap(PHYSICAL_ADDRESS Address, SIZE_T Size);
 PMDL SimPages(SIZE_T Size);
 LARGE_INTEGER SimCounter(LARGE_INTEGER* Frequency);
 ULONG SimBridge(ULONG* Value, ULONG Length);
+ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length);
 
 #undef DbgPrintEx
 #undef READ_REGISTER_ULONG
@@ -103,7 +104,7 @@ ULONG SimBridge(ULONG* Value, ULONG Length);
 #define ExFreePoolWithTag(Address, Tag) free(Address)
 #define ExFreePool(Address) free(Address)
 #define HalGetBusDataByOffset(Type, Bus, Slot, Data, Offset, Length) SimBridge((ULONG*)(Data), Length)
-#define HalSetBusDataByOffset(Type, Bus, Slot, Data, Offset, Length) ((ULONG)(Length))
+#define HalSetBusDataByOffset(Type, Bus, Slot, Data, Offset, Length) SimSetConfig(Slot, Data, Offset, Length)
 
 inline PHYSICAL_ADDRESS SimPhysical()
 {

@@ -438,10 +438,23 @@ static __inline bool IntelHasUnfencedTiles(_In_ const INTEL_HW_DEVICE* Dev)
 }
 
 // Highest memory address the page table reaches: 36 bits on the G33 family and Pineview, 32 on
-// the 915 and 945.
+// the 915 and 945. Gen 4 has 36 as well, but some of its units lose the upper ones.
 static __inline ULONGLONG IntelHighestAddress(_In_ const INTEL_HW_DEVICE* Dev)
 {
     return Dev->ChipInfo != NULL && Dev->ChipInfo->NeedsGfxHws ? 0xFFFFFFFFFull : 0xFFFFFFFFull;
+}
+
+// Drawing as a texture: scaled, turned, or into another format. It takes the 3D pipeline, which is
+// only driven on Gen 3.
+static __inline bool IntelHasStretch(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3;
+}
+
+// Can the page table make the chip look into the caches of the processor? The 965 family cannot.
+static __inline bool IntelCanSnoop(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3;
 }
 
 // Motion compensation loads its state from graphics addresses. The 915 only takes physical
@@ -647,7 +660,7 @@ static __inline bool IntelIsPanelOn(_In_ const INTEL_HW_DEVICE* Dev)
 
 static __inline bool IntelIs945(_In_ const INTEL_HW_DEVICE* Dev)
 {
-    return Dev->ChipInfo->HasDpllMultiplier && !Dev->ChipInfo->NeedsGfxHws;
+    return Dev->ChipInfo->Generation == INTEL_GEN_3 && Dev->ChipInfo->HasDpllMultiplier && !Dev->ChipInfo->NeedsGfxHws;
 }
 
 static __inline bool IntelIs915Mobile(_In_ const INTEL_HW_DEVICE* Dev)

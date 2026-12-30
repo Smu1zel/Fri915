@@ -10,6 +10,9 @@
     <Filter Include="Hardware\Gen3">
       <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Hardware\Gen4">
+      <UniqueIdentifier>{d682b34d-efdb-41e9-9a37-552e72a9128f}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Driver Files">
       <UniqueIdentifier>{8E41214B-6785-4CFE-B992-037D68949A14}</UniqueIdentifier>
     </Filter>
@@ -34,6 +37,10 @@
     <ClCompile Include="core\saving.cxx"><Filter>Core</Filter></ClCompile>
     <ClCompile Include="hw\gen3\gen3_overlay.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
     <ClCompile Include="hw\gen3\gen3_render.cxx"><Filter>Hardware\Gen3</Filter></ClCompile>
+    <ClCompile Include="hw\gen4\gen4_hw.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
+    <ClCompile Include="hw\gen4\gen4_cursor.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
+    <ClCompile Include="hw\gen4\gen4_panel.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
+    <ClCompile Include="hw\gen4\gen4_power.cxx"><Filter>Hardware\Gen4</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="core\bdd.hxx"><Filter>Core</Filter></ClInclude>
@@ -66,6 +73,12 @@
     <ClInclude Include="hw\gen3\gen3_overlay_hw.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3\gen3_dimming.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
     <ClInclude Include="hw\gen3\gen3_render.hxx"><Filter>Hardware\Gen3</Filter></ClInclude>
+    <ClInclude Include="hw\gen4\gen4_hw.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
+    <ClInclude Include="hw\gen4\gen4_regs.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
+    <ClInclude Include="hw\gen4\gen4_timing.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
+    <ClInclude Include="hw\gen4\gen4_cursor.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
+    <ClInclude Include="hw\gen4\gen4_panel.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
+    <ClInclude Include="hw\gen4\gen4_power.hxx"><Filter>Hardware\Gen4</Filter></ClInclude>
     <ClInclude Include="..\common\igfx_version.h"><Filter>Core</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>

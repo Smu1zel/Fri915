@@ -62,6 +62,14 @@ Notes:
 #define PCI_DEVICE_ID_INTEL_PNV_D   0xA001
 #define PCI_DEVICE_ID_INTEL_PNV_M   0xA011
 
+// Intel Gen 4 PCI Device IDs, the same function
+#define PCI_DEVICE_ID_INTEL_946GZ   0x2972
+#define PCI_DEVICE_ID_INTEL_G35     0x2982
+#define PCI_DEVICE_ID_INTEL_Q965    0x2992
+#define PCI_DEVICE_ID_INTEL_G965    0x29A2
+#define PCI_DEVICE_ID_INTEL_GM965   0x2A02
+#define PCI_DEVICE_ID_INTEL_GME965  0x2A12
+
 // Common GTT / Page Table Control
 #define INTEL_REG_PGTBL_CTL         0x02020
 

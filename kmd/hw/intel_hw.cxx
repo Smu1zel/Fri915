@@ -22,6 +22,7 @@ Environment:
 #include "gen3/gen3_hw.hxx"
 #include "gen3/gen3_tv.hxx"
 #include "gen3/gen3_sdvo.hxx"
+#include "gen4/gen4_hw.hxx"
 
 #pragma code_seg("PAGE")
 
@@ -46,6 +47,15 @@ static const INTEL_CHIP_INFO g_IntelChipTable[] =
     { PCI_DEVICE_ID_INTEL_Q33_D,  INTEL_GEN_3, FALSE, FALSE, TRUE, TRUE,  TRUE,  FALSE, FALSE, "Intel GMA 3100 (Q33)" },
     { PCI_DEVICE_ID_INTEL_PNV_D,  INTEL_GEN_3, FALSE, TRUE,  TRUE, TRUE,  TRUE,  TRUE,  FALSE, "Intel GMA 3150 (Pineview Desktop)" },
     { PCI_DEVICE_ID_INTEL_PNV_M,  INTEL_GEN_3, TRUE,  TRUE,  TRUE, TRUE,  TRUE,  TRUE,  FALSE, "Intel GMA 3150 (Pineview Mobile)" },
+
+    // Gen 4 (965 family). The page table is in the upper half of BAR 0. The mobile chips do have a TV
+    // encoder, but nothing drives it yet.
+    { PCI_DEVICE_ID_INTEL_946GZ,  INTEL_GEN_4, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA 3000 (946GZ)" },
+    { PCI_DEVICE_ID_INTEL_Q965,   INTEL_GEN_4, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA 3000 (Q965)" },
+    { PCI_DEVICE_ID_INTEL_G965,   INTEL_GEN_4, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA X3000 (G965)" },
+    { PCI_DEVICE_ID_INTEL_G35,    INTEL_GEN_4, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, "Intel GMA X3500 (G35)" },
+    { PCI_DEVICE_ID_INTEL_GM965,  INTEL_GEN_4, TRUE,  FALSE, FALSE, FALSE, TRUE, TRUE,  FALSE, "Intel GMA X3100 (GM965)" },
+    { PCI_DEVICE_ID_INTEL_GME965, INTEL_GEN_4, TRUE,  FALSE, FALSE, FALSE, TRUE, TRUE,  FALSE, "Intel GMA X3100 (GME965)" },
 };
 
 // Standard VESA DMT / CEA modes at 60 Hz. A display without an EDID is offered all of them,
@@ -475,7 +485,9 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
             Dev->Ops = Gen3GetHwOps();
             break;
 
-        // Future: case INTEL_GEN_4: Dev->Ops = Gen4GetHwOps(); break;
+        case INTEL_GEN_4:
+            Dev->Ops = Gen4GetHwOps();
+            break;
 
         default:
             IGFX_LOG_ERR("No backend ops registered for Intel Gen %d", Dev->ChipInfo->Generation);
