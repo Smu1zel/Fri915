@@ -4,7 +4,7 @@
   <img src="repo_assets/gma900.png" alt="GMA 900" width="640">
 </p>
 
-Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 (1.0 on Vista) graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150). Support for the next generation (GMA 3000, X3000, X3100, X3500) has begun, see below.
+Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 (1.0 on Vista) graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150). Support for the next generation (GMA 3000, X3000, X3100, X3500, X4500, 4500MHD) has begun, see below.
 
 ## Why?
 Intel's proprietary drivers for this series of hardware are notorious for being pretty poor. The final ones removed whatever OpenGL support they had (GL 1.4), their vertex shader emulation is slow, Windows 10 and 11 have DWM consume half the CPU and crash when opening the Microsoft Store, the GMA 900 is stranded on an even worse XPDM driver, I could go on.
@@ -31,11 +31,11 @@ With the advent of new artificial intelligence technologies, could a small team 
 
 ## Current Limitations & Roadmap
 
-### Gen 4 (GMA 3000, X3000, X3100, X3500)
-The kernel driver has a backend for the 946GZ, Q963/Q965, G965, G35, GM965 and GME965 in `kmd/hw/gen4`. **It has only run against a simulated chip (`tests/gen4-test.cmd`), never on real hardware.** Try it only on a test system that you can recover without a picture.
-* **Written:** Setting modes on VGA, DVI (SDVO) and laptop panels, two monitors, the hardware cursor, panel brightness, monitor hotplug, sleep, GPU reset, and 2D copies and fills.
+### Gen 4 (GMA 3000, X3000, X3100, X3500, X4500, 4500MHD)
+The kernel driver has a backend for the 965 family (946GZ, Q963/Q965, G965, G35, GM965, GME965) and the 4 series (G41, G43, G45, Q43, Q45, B43, GM45) in `kmd/hw/gen4`. **It has only run against a simulated chip (`tests/gen4-test.cmd`), never on real hardware.** Try it only on a test system that you can recover without a picture.
+* **Written:** Setting modes on VGA, DVI (SDVO cards, and the DVI and HDMI sockets of 4 series boards) and laptop panels, two monitors, the hardware cursor, panel brightness, monitor hotplug, sleep, GPU reset, and 2D copies and fills.
 * **Missing:** Everything that needs the 3D engine: Direct3D, OpenGL, GDI acceleration, rotation, and scaled copies. Also the video overlay, TV output, the power saving options, and an external monitor on a laptop. Without Direct3D there is no Aero, and how Windows 8 and later behave is unknown.
-* The 4 series (G41, G43, G45, Q45, GM45) is not supported.
+* **4 series:** DisplayPort does not work, and a monitor that is connected only there stays black. HDMI has no sound. Of two DVI or HDMI sockets, only the one with a monitor at startup is used.
 
 ### Planned / Open Items
 * **Laptop external displays:** Internal LVDS panels and external VGA/DVI outputs cannot be used at the same time yet.

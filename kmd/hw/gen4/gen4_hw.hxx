@@ -43,6 +43,7 @@ VOID Gen4PlaneOff(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG PlaneBase);
 BOOLEAN Gen4PipeOff(_In_ const INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB);
 
 // Chip settings that a sleep or a reset loses
+VOID Gen4PageTableOn(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Control);
 VOID Gen4InitClockGating(_In_ const INTEL_HW_DEVICE* Dev);
 VOID Gen4GetChipsetFlush(_Out_writes_(2) ULONG* Value);
 VOID Gen4RestoreChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev);

@@ -280,6 +280,7 @@ static ULONG CountBits(_In_ ULONG Value)
 VOID Gen3ForgetSdvo(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     Dev->SdvoPort = Dev->SdvoDdcBus = 0;
+    Dev->DviPins = 0;
     Dev->SdvoTvOutputs = 0;
     Dev->Tv = INTEL_TV_NOWHERE;
 }
@@ -334,11 +335,29 @@ static BOOLEAN SdvoProbe(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ UCH
     return TRUE;
 }
 
+BOOLEAN Gen3HasEncoder(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port)
+{
+    PAGED_CODE();
+
+    UCHAR Caps[8];
+    const UCHAR Before = Dev->SdvoSlave;
+    Dev->SdvoSlave = Port == INTEL_REG_SDVOB ? 0x70 : 0x72;
+    const BOOLEAN Found = SdvoCommand(Dev, SDVO_GET_DEVICE_CAPS, NULL, 0, Caps, sizeof(Caps));
+    Dev->SdvoSlave = Before;
+    return Found;
+}
+
+// The pins of the monitor at the DVI port
+static __inline ULONG DviPins(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->DviPins ? Dev->DviPins : INTEL_REG_GPIOE;
+}
+
 // The encoder uses GPIOE for the monitor behind it. It forwards only the next transaction, so this
 // must come right before that, with no status read between.
 static BOOLEAN SwitchToMonitor(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Gpio)
 {
-    return Gpio != INTEL_REG_GPIOE || SdvoSend(Dev, SDVO_SET_CONTROL_BUS_SWITCH, &Dev->SdvoDdcBus, 1);
+    return Gpio != INTEL_REG_GPIOE || Dev->DviPins || SdvoSend(Dev, SDVO_SET_CONTROL_BUS_SWITCH, &Dev->SdvoDdcBus, 1);
 }
 
 static BOOLEAN IsBlockGood(_In_reads_(128) const UCHAR* Block)
@@ -445,6 +464,14 @@ static __inline BOOLEAN EdidIsDigital(_In_reads_(128) const UCHAR* Edid)
     return (Edid[20] & 0x80) != 0;
 }
 
+BOOLEAN Gen3HasDigitalMonitor(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pins)
+{
+    PAGED_CODE();
+
+    UCHAR Edid[128];
+    return ReadEdidOver(Dev, Pins, Edid) && EdidIsDigital(Edid);
+}
+
 NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* Edid)
 {
     PAGED_CODE();
@@ -477,12 +504,17 @@ static BOOLEAN SenseVga(_In_ INTEL_HW_DEVICE* Dev)
     const ULONG Mask = IntelRead32(Dev, INTEL_REG_IMR);
     IntelWrite32(Dev, INTEL_REG_IMR, Mask | GEN3_IRQ_HOTPLUG);
     const ULONG Before = IntelRead32(Dev, INTEL_REG_HOTPLUG_EN) & ~GEN3_HOTPLUG_VGA_SENSE;
-    IntelWrite32(Dev, INTEL_REG_HOTPLUG_EN, Before | GEN3_HOTPLUG_VGA_SETTINGS | GEN3_HOTPLUG_VGA_SENSE);
     BOOLEAN Done = FALSE;
-    for (ULONG Waited = 0; Waited < 1000 && !Done; Waited += 5)
+    // The desktop chips of the 4 series only get it right the second time.
+    for (ULONG Times = IntelIs4Series(Dev) && !Dev->ChipInfo->IsMobile ? 2 : 1; Times; --Times)
     {
-        SdvoDelay(5);
-        Done = !(IntelRead32(Dev, INTEL_REG_HOTPLUG_EN) & GEN3_HOTPLUG_VGA_SENSE);
+        IntelWrite32(Dev, INTEL_REG_HOTPLUG_EN, Before | GEN3_HOTPLUG_VGA_SETTINGS | GEN3_HOTPLUG_VGA_SENSE);
+        Done = FALSE;
+        for (ULONG Waited = 0; Waited < 1000 && !Done; Waited += 5)
+        {
+            SdvoDelay(5);
+            Done = !(IntelRead32(Dev, INTEL_REG_HOTPLUG_EN) & GEN3_HOTPLUG_VGA_SENSE);
+        }
     }
     const ULONG Found = IntelRead32(Dev, INTEL_REG_HOTPLUG_STAT);
     IntelWrite32(Dev, INTEL_REG_HOTPLUG_EN, Before);
@@ -499,6 +531,7 @@ static BOOLEAN SdvoAttached(_In_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
+    if (Dev->DviPins) return (IntelRead32(Dev, INTEL_REG_HOTPLUG_STAT) & GEN3_HOTPLUG_DVI_LIVE) != 0;
     UCHAR Reply[2] = { 0, 0 };
     return SdvoCommand(Dev, SDVO_GET_ATTACHED_DISPLAYS, NULL, 0, Reply, sizeof(Reply)) &&
            ((Reply[0] | (Reply[1] << 8)) & Dev->SdvoOutput) != 0;
@@ -523,7 +556,7 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
         for (ULONG Try = 0; Try < (Attached && !OnAnalog ? 3u : 1u) && !OnLink; ++Try)
         {
             if (Try) SdvoDelay(50);
-            OnLink = ReadEdidOver(Dev, INTEL_REG_GPIOE, Link);
+            OnLink = ReadEdidOver(Dev, DviPins(Dev), Link);
         }
     }
     const BOOLEAN Sensed = SenseVga(Dev);
@@ -531,7 +564,7 @@ VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Ou
     if (OnLink)
     {
         INTEL_MONITOR* Owner = EdidIsDigital(Link) ? Dvi : Vga;
-        AdoptEdid(Dev, INTEL_REG_GPIOE, Link, Owner);
+        AdoptEdid(Dev, DviPins(Dev), Link, Owner);
         // The other half of the same socket, or the same pins twice
         if (OnAnalog && RtlCompareMemory(Link, Analog, 128) == 128) OnAnalog = FALSE;
     }
@@ -643,6 +676,7 @@ BOOLEAN Gen3WatchMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
             !SdvoSet16(Dev, SDVO_SET_ACTIVE_HOT_PLUG, Output)) return FALSE;
         Enable |= Dev->SdvoSlave == 0x70 ? GEN3_HOTPLUG_SDVOB : GEN3_HOTPLUG_SDVOC;
     }
+    if (Dev->DviPins) Enable |= Dev->SdvoPort == INTEL_REG_SDVOB ? GEN3_HOTPLUG_DVIB : GEN3_HOTPLUG_DVIC;
     IntelWrite32(Dev, INTEL_REG_HOTPLUG_EN, Enable);
     IntelWrite32(Dev, INTEL_REG_HOTPLUG_STAT, IntelRead32(Dev, INTEL_REG_HOTPLUG_STAT));
     Dev->MonitorIrq = TRUE;
@@ -658,16 +692,16 @@ ULONG Gen3SeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    static const ULONG Pins[] = { INTEL_REG_GPIOA, INTEL_REG_GPIOE };
+    const ULONG Pins[] = { INTEL_REG_GPIOA, DviPins(Dev) };
     ULONG Seen = 0;
     const ULONG Cable = Gen3TvLook(Dev);
     if (Cable != INTEL_TV_NONE) Seen |= 2u << Cable;
     if (Dev->Panel) return Seen;
     for (ULONG i = 0; i < RTL_NUMBER_OF(Pins); ++i)
     {
-        if (i == 1 && Dev->SdvoDdcBus == 0) break;
+        if (i == 1 && Dev->SdvoDdcBus == 0 && !Dev->DviPins) break;
         const ULONG Saved = IntelRead32(Dev, Pins[i]) & GEN3_GPIO_PULLUP_DISABLE;
-        if (i == 0 || SdvoSend(Dev, SDVO_SET_CONTROL_BUS_SWITCH, &Dev->SdvoDdcBus, 1))
+        if (SwitchToMonitor(Dev, Pins[i]))
         {
             I2cStart(Dev, Pins[i]);
             if (I2cWrite(Dev, Pins[i], 0xA0)) Seen |= 1u << i;
@@ -689,7 +723,7 @@ VOID Gen3SdvoDisable(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    if (Dev->SdvoPort) SdvoSet16(Dev, SDVO_SET_ACTIVE_OUTPUTS, 0);
+    if (Dev->SdvoPort && !Dev->DviPins) SdvoSet16(Dev, SDVO_SET_ACTIVE_OUTPUTS, 0);
     static const ULONG Ports[] = { INTEL_REG_SDVOB, INTEL_REG_SDVOC };
     for (ULONG i = 0; i < RTL_NUMBER_OF(Ports); ++i)
     {

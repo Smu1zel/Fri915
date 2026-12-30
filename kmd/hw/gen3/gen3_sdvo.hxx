@@ -14,6 +14,10 @@ VOID Gen3DetectOutput(_Inout_ INTEL_HW_DEVICE* Dev);
 BOOLEAN Gen3FindDviMonitor(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Encoder);
 VOID Gen3UseEncoder(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Encoder);
 VOID Gen3ForgetSdvo(_Inout_ INTEL_HW_DEVICE* Dev);
+// Does an encoder answer for SDVOB or SDVOC?
+BOOLEAN Gen3HasEncoder(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port);
+// Does a monitor with a digital EDID answer on these pins?
+BOOLEAN Gen3HasDigitalMonitor(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pins);
 VOID Gen3SdvoWritePort(_In_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port, _In_ ULONG Value);
 
 // Which monitors are at the two ports now? Not with a panel.

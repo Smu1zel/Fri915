@@ -69,6 +69,13 @@ Notes:
 #define PCI_DEVICE_ID_INTEL_G965    0x29A2
 #define PCI_DEVICE_ID_INTEL_GM965   0x2A02
 #define PCI_DEVICE_ID_INTEL_GME965  0x2A12
+#define PCI_DEVICE_ID_INTEL_GM45    0x2A42
+#define PCI_DEVICE_ID_INTEL_4_E     0x2E02 // Known only by its number
+#define PCI_DEVICE_ID_INTEL_Q45     0x2E12
+#define PCI_DEVICE_ID_INTEL_G45     0x2E22
+#define PCI_DEVICE_ID_INTEL_G41     0x2E32
+#define PCI_DEVICE_ID_INTEL_B43     0x2E42
+#define PCI_DEVICE_ID_INTEL_B43_2   0x2E92
 
 // Common GTT / Page Table Control
 #define INTEL_REG_PGTBL_CTL         0x02020
@@ -136,7 +143,9 @@ Notes:
 #define INTEL_REG_GPIOA             0x05010
 // GPIO pair wired to the DDC bus of a laptop panel
 #define INTEL_REG_GPIOC             0x05018
-// GPIO pair wired to the SDVO encoder control bus
+// GPIO pair wired to the monitor at the second DVI port of a 4 series chip
+#define INTEL_REG_GPIOD             0x0501C
+// GPIO pair wired to the SDVO encoder control bus, or to the monitor at the first of these ports
 #define INTEL_REG_GPIOE             0x05020
 #define INTEL_REG_GMBUS0            0x05100
 
