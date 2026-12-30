@@ -12,12 +12,13 @@ struct INTEL_EXEC_BUFFER
 struct INTEL_STREAM
 {
     UINT32 Commands;   // Words that came from the program
+    UINT32 StateWords; // Tables that came with them, see IGFX_EXEC_STATE_VERSION
     UINT32 RelocCount; // Those of the program, then all that the stream has
 
     // Filled in by LayoutStream, in words
     UINT32 FirstWord;  // Where the commands go
     UINT32 WordCount;  // Of the whole stream
-    UINT32 StateWord;  // Where the state for motion compensation begins, or zero
+    UINT32 StateWord;  // Where the tables or the state for motion compensation begin, or zero
 
     // For FinishStream
     UINT32*                  Words;

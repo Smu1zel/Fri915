@@ -2,7 +2,8 @@
 // no graphics hardware:
 //   umd-check pixels [dll]   draws with softpipe and checks the results
 //   umd-check streams [dll]  runs the i915 driver and passes every command
-//                            stream through the kernel's validator
+//                            stream through the kernel's validator. With "gen4"
+//                            behind the name it is the crocus driver.
 //   umd-check threads [dll]  the same, and deletes vertex shaders and devices
 //                            while they are compiled. "exit" ends in the middle.
 // "vista" as the last argument tells the driver that this is Windows Vista.
@@ -20,12 +21,14 @@
 #include <d3dkmthk.h>
 #include <d3dumddi.h>
 #include "../kmd/hw/gen3/gen3_video.hxx"
+#include "../kmd/hw/gen4/gen4_exec.hxx"
 
 #ifndef MAKEFOURCC
 #define MAKEFOURCC(a, b, c, d) ((DWORD)(a) | ((DWORD)(b) << 8) | ((DWORD)(c) << 16) | ((DWORD)(d) << 24))
 #endif
 
 static bool pixels, raw_caps, threads;
+static bool gen4;  // A G45
 static bool tiles; // What the kernel driver says about tiled surfaces
 static int failures, checks;
 static const char* step = "start";
@@ -54,7 +57,19 @@ static void expect(bool ok, const char* format, ...)
 #define DDCAPS_NOHARDWARE 0x02000000
 #endif
 
-struct Allocation { std::vector<BYTE> Data; HANDLE Resource; bool Locked; bool Opened; };
+// Windows maps allocations at whole pages, and the aligned SSE copies count on that.
+template <class T> struct Pages
+{
+    typedef T value_type;
+    Pages() {}
+    template <class U> Pages(const Pages<U>&) {}
+    T* allocate(size_t n) { return (T*)VirtualAlloc(NULL, n * sizeof(T), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
+    void deallocate(T* p, size_t) { VirtualFree(p, 0, MEM_RELEASE); }
+    template <class U> bool operator==(const Pages<U>&) const { return true; }
+    template <class U> bool operator!=(const Pages<U>&) const { return false; }
+};
+
+struct Allocation { std::vector<BYTE, Pages<BYTE>> Data; HANDLE Resource; bool Locked; bool Opened; };
 static std::vector<Allocation*> table(1);
 static unsigned live, streams, refused, presents, denied;
 static D3DKMT_HANDLE presented;
@@ -62,7 +77,7 @@ static unsigned videos;           // Streams for the MPEG-2 decoder
 static unsigned pictures;         // Streams that say they only copy a finished picture
 static D3DKMT_HANDLE picture_to;  // The surface of the last one
 static BYTE commands[256 * 1024];
-static D3DDDI_ALLOCATIONLIST list[512];
+static D3DDDI_ALLOCATIONLIST list[IGFX_EXEC_STATE_MAX_BUFFERS];
 static D3DDDI_PATCHLOCATIONLIST patches[1024];
 static int contexts;
 
@@ -125,25 +140,46 @@ static HRESULT APIENTRY cbCreateContext(HANDLE, D3DDDICB_CREATECONTEXT* c)
     c->pCommandBuffer = commands;
     c->CommandBufferSize = sizeof(commands);
     c->pAllocationList = list;
-    c->AllocationListSize = 512;
+    c->AllocationListSize = ARRAYSIZE(list);
     c->pPatchLocationList = patches;
     c->PatchLocationListSize = 1024;
     return S_OK;
 }
 static HRESULT APIENTRY cbDestroyContext(HANDLE, const D3DDDICB_DESTROYCONTEXT*) { --contexts; return S_OK; }
 
+// The kernel puts the tables behind the commands, see gen4_render.cxx.
+static bool gen4_valid(const IGFX_EXEC_COMMAND* h, const UINT32* words, const INTEL_EXEC_BUFFER* buffers, UINT count, UINT32* bad)
+{
+    const IGFX_EXEC_RELOC* from = (const IGFX_EXEC_RELOC*)(words + h->WordCount);
+    const UINT32 commands = h->Version == IGFX_EXEC_STATE_VERSION ? ((const IGFX_EXEC_TABLES*)(from + h->RelocCount))->CommandWords : h->WordCount;
+    if (!commands || commands > h->WordCount) return false;
+    const UINT32 state = h->WordCount - commands;
+    if (commands > IGFX_EXEC_STATE_MAX_PART || state > IGFX_EXEC_STATE_MAX_PART || h->RelocCount > IGFX_EXEC_STATE_MAX_RELOCS) return false;
+    const UINT32 start = (commands + 2 + 1023) & ~1023u;
+    std::vector<UINT32> all(start + state + 2);
+    memcpy(&all[0], words, commands * 4);
+    memcpy(&all[start], words + commands, state * 4);
+    std::vector<IGFX_EXEC_RELOC> relocs(from, from + h->RelocCount);
+    for (size_t i = 0; i < relocs.size(); ++i) if (relocs[i].Word >= commands) relocs[i].Word += start - commands;
+    GEN4_EXEC_VALIDATOR v;
+    v.Is4Series = true;
+    return v.Run(&all[0], commands, start, state, relocs.data(), h->RelocCount, buffers, count, bad);
+}
+
 static HRESULT APIENTRY cbRender(HANDLE, D3DDDICB_RENDER* a)
 {
     const IGFX_EXEC_COMMAND* h = (const IGFX_EXEC_COMMAND*)commands;
     const UINT32* words = (const UINT32*)(h + 1);
-    INTEL_EXEC_BUFFER buffers[IGFX_EXEC_MAX_BUFFERS + 1] = {};
+    static INTEL_EXEC_BUFFER buffers[IGFX_EXEC_STATE_MAX_BUFFERS];
     ++streams;
-    const bool picture = h->Version == IGFX_EXEC_PICTURE_VERSION && tiles;
-    const bool video = h->Version == IGFX_EXEC_VIDEO_VERSION && tiles;
-    bool ok = h->Magic == IGFX_RENDER_MAGIC && (h->Version == IGFX_EXEC_VERSION || picture || video) &&
+    const bool picture = h->Version == IGFX_EXEC_PICTURE_VERSION && tiles && !gen4;
+    const bool video = h->Version == IGFX_EXEC_VIDEO_VERSION && tiles && !gen4;
+    const bool state = h->Version == IGFX_EXEC_STATE_VERSION && gen4;
+    bool ok = h->Magic == IGFX_RENDER_MAGIC && (h->Version == IGFX_EXEC_VERSION || picture || video || state) &&
               a->CommandLength == sizeof(*h) + h->WordCount * 4 + h->RelocCount * sizeof(IGFX_EXEC_RELOC) +
-                                  (picture ? sizeof(IGFX_EXEC_PICTURE) : video ? sizeof(IGFX_EXEC_VIDEO) : 0) &&
-              a->NumAllocations <= IGFX_EXEC_MAX_BUFFERS && a->hContext == (HANDLE)0x77;
+                                  (picture ? sizeof(IGFX_EXEC_PICTURE) : video ? sizeof(IGFX_EXEC_VIDEO) :
+                                   state ? sizeof(IGFX_EXEC_TABLES) : 0) &&
+              a->NumAllocations <= (gen4 ? IGFX_EXEC_STATE_MAX_BUFFERS : IGFX_EXEC_MAX_BUFFERS) && a->hContext == (HANDLE)0x77;
     for (UINT i = 0; ok && i < a->NumAllocations; ++i)
     {
         const Allocation* n = get(list[i].hAllocation);
@@ -160,6 +196,7 @@ static HRESULT APIENTRY cbRender(HANDLE, D3DDDICB_RENDER* a)
              Gen3VideoValid(*v, buffers, a->NumAllocations) &&
              Gen3VideoCommands(*v, buffers[v->Residual].Size, words, h->WordCount, &bad);
     }
+    else if (ok && gen4) ok = gen4_valid(h, words, buffers, a->NumAllocations, &bad);
     else if (ok)
     {
         GEN3_EXEC_VALIDATOR v;
@@ -185,7 +222,7 @@ static HRESULT APIENTRY cbRender(HANDLE, D3DDDICB_RENDER* a)
     a->pNewCommandBuffer = commands;
     a->NewCommandBufferSize = sizeof(commands);
     a->pNewAllocationList = list;
-    a->NewAllocationListSize = 512;
+    a->NewAllocationListSize = ARRAYSIZE(list);
     a->pNewPatchLocationList = patches;
     a->NewPatchLocationListSize = 1024;
     return ok ? S_OK : E_INVALIDARG;
@@ -202,6 +239,8 @@ static HRESULT APIENTRY cbSetDisplayMode(HANDLE, const D3DDDICB_SETDISPLAYMODE*)
 static HRESULT APIENTRY cbQuery(HANDLE, const D3DDDICB_QUERYADAPTERINFO* q)
 {
     IGFX_ADAPTER_INFO info = {0x8086, 0x29b2, 2, 3, 247u << 20, IGFX_FEATURE_TILES | IGFX_FEATURE_PICTURES | IGFX_FEATURE_VIDEO};
+    if (gen4) info = {0x8086, 0x2e12, 3, 4, 240u << 20, IGFX_FEATURE_STATE |
+                      (IGFX_SWIZZLE_9_10 | IGFX_SWIZZLE_9 << 4) << IGFX_FEATURE_SWIZZLE_SHIFT};
     memcpy(q->pPrivateDriverData, &info, tiles ? sizeof(info) : IGFX_ADAPTER_INFO_MIN_SIZE);
     return S_OK;
 }
@@ -432,7 +471,7 @@ static void caps(D3DDDI_ADAPTERFUNCS& af)
     OK(af.pfnGetCaps(adapter, &a));
     expect(c.VertexShaderVersion == D3DVS_VERSION(2, 0) && c.PixelShaderVersion == D3DPS_VERSION(2, 0),
            "shaders %lx %lx", c.VertexShaderVersion, c.PixelShaderVersion);
-    expect(c.MaxTextureWidth == 2048 || pixels, "texture width %lu", c.MaxTextureWidth);
+    expect(c.MaxTextureWidth == (gen4 ? 8192 : 2048) || pixels, "texture width %lu", c.MaxTextureWidth);
     printf("caps: Caps2 %08lx DevCaps %08lx DevCaps2 %08lx Raster %08lx Texture %08lx Misc %08lx\n"
            "  max %lux%lu volume %lu blend matrices %lu streams %lu primitives %lu point %g\n",
            c.Caps2, c.DevCaps, c.DevCaps2, c.RasterCaps, c.TextureCaps, c.PrimitiveMiscCaps, c.MaxTextureWidth,
@@ -994,7 +1033,7 @@ static void scenes()
         expect(streams == quiet, "opening a surface draws on it"); // It may be the desktop
         pixel(oa.hResource, 39, 29); // Through a copy, which this side doesn't draw
         pixel(oa.hResource, 0, 0);
-        expect(denied == 1, "asked %u times to lock an opened surface", denied);
+        expect(denied == !gen4, "asked %u times to lock an opened surface", denied);
         denied = 0;
         target(rt);
         OK(f.pfnSetTexture(dev, 0, oa.hResource));
@@ -1017,8 +1056,8 @@ static void scenes()
             target(screen);
             rect(0, 0, 64, 64, 0, 0xffffffff);
             OK(f.pfnPresent(dev, &p));
-            expect(pictures == old + (tiles && i), "flip %u: %u streams copy the picture", i, pictures - old);
-            expect(!i || !tiles || picture_to == presented, "the picture goes to another surface");
+            expect(pictures == old + (tiles && !gen4 && i), "flip %u: %u streams copy the picture", i, pictures - old);
+            expect(!i || !tiles || gen4 || picture_to == presented, "the picture goes to another surface");
         }
         const unsigned old = pictures;
         p.Flags.Value = 0;
@@ -1260,6 +1299,7 @@ int main(int argc, char** argv)
     pixels = argc > 1 && !strcmp(argv[1], "pixels");
     raw_caps = argc > 3 && !strcmp(argv[3], "caps");
     tiles = argc <= 3 || strcmp(argv[3], "linear");
+    gen4 = argc > 3 && !strcmp(argv[3], "gen4");
     threads = argc > 1 && !strcmp(argv[1], "threads");
     if (threads) SetEnvironmentVariableA("FRI915_SHADER_CACHE", "0");
     SetUnhandledExceptionFilter(crashed);

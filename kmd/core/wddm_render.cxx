@@ -545,11 +545,11 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateContext(_In_ HANDLE hDevice, _Inout_ DXGKAR
                   pCreateContext->NodeOrdinal, pCreateContext->EngineAffinity, Ctx);
 
     pCreateContext->hContext = Ctx;
-    pCreateContext->ContextInfo.DmaBufferSize = 64 * 1024;
+    pCreateContext->ContextInfo.DmaBufferSize = IntelDmaBufferSize(&m_HwDevice);
     pCreateContext->ContextInfo.DmaBufferSegmentSet = 1;
     pCreateContext->ContextInfo.DmaBufferPrivateDataSize = sizeof(INTEL_BLT);
-    pCreateContext->ContextInfo.AllocationListSize = IGFX_EXEC_MAX_BUFFERS;
-    pCreateContext->ContextInfo.PatchLocationListSize = IGFX_EXEC_MAX_RELOCS;
+    pCreateContext->ContextInfo.AllocationListSize = IntelMaxBuffers(&m_HwDevice);
+    pCreateContext->ContextInfo.PatchLocationListSize = IntelMaxRelocs(&m_HwDevice);
 
     return STATUS_SUCCESS;
 }
@@ -803,6 +803,14 @@ static void PlacePicture(INTEL_BLT_PICTURE& p, const DXGK_ALLOCATIONLIST* list, 
     p.PrimaryOffset = list[p.Primary].PhysicalAddress.LowPart;
 }
 
+// Where a stream lies for the GPU, or zero if nobody knows yet
+static ULONG StreamAddress(_In_ const INTEL_HW_DEVICE* Dev, _In_ UINT SegmentId, _In_ PHYSICAL_ADDRESS Address, _In_ ULONG Start, _In_ ULONG Bytes)
+{
+    const ULONG low = Address.LowPart, limit = Dev->VidMmApertureSize;
+    if (SegmentId != 1 || Address.HighPart || low > limit || Start > limit - low || Bytes > limit - low - Start) return 0;
+    return Dev->VidMmApertureOffset + low + Start;
+}
+
 // General command stream. User memory is read exactly once, into a kernel copy.
 // Only that copy is validated and written to the DMA buffer.
 NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
@@ -819,22 +827,44 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
     }
     const bool isPicture = head.Version == IGFX_EXEC_PICTURE_VERSION && IntelHasUnfencedTiles(&m_HwDevice);
     const bool isVideo = head.Version == IGFX_EXEC_VIDEO_VERSION && IntelHasVideo(&m_HwDevice);
-    if (head.Magic != IGFX_RENDER_MAGIC || (head.Version != IGFX_EXEC_VERSION && !isPicture && !isVideo) ||
-        !head.WordCount || head.WordCount > IGFX_EXEC_MAX_WORDS || head.RelocCount > IGFX_EXEC_MAX_RELOCS ||
-        !p->AllocationListSize || p->AllocationListSize > IGFX_EXEC_MAX_BUFFERS || (isVideo && head.RelocCount))
+    const bool hasTables = head.Version == IGFX_EXEC_STATE_VERSION && IntelHasStateStreams(&m_HwDevice);
+    if (head.Magic != IGFX_RENDER_MAGIC || (head.Version != IGFX_EXEC_VERSION && !isPicture && !isVideo && !hasTables) ||
+        !head.WordCount || head.WordCount > (hasTables ? IGFX_EXEC_STATE_MAX_WORDS : IGFX_EXEC_MAX_WORDS) ||
+        head.RelocCount > (hasTables ? IGFX_EXEC_STATE_MAX_RELOCS : IGFX_EXEC_MAX_RELOCS) ||
+        !p->AllocationListSize || p->AllocationListSize > IntelMaxBuffers(&m_HwDevice) || (isVideo && head.RelocCount))
         return STATUS_INVALID_PARAMETER;
     const ULONG wordBytes = head.WordCount * sizeof(UINT32);
-    const ULONG recordBytes = isPicture ? sizeof(IGFX_EXEC_PICTURE) : isVideo ? sizeof(IGFX_EXEC_VIDEO) : 0;
+    const ULONG recordBytes = isPicture ? sizeof(IGFX_EXEC_PICTURE) : isVideo ? sizeof(IGFX_EXEC_VIDEO) :
+                              hasTables ? sizeof(IGFX_EXEC_TABLES) : 0;
     if (p->CommandLength != sizeof(head) + wordBytes + head.RelocCount * sizeof(IGFX_EXEC_RELOC) + recordBytes)
         return STATUS_INVALID_PARAMETER;
     INTEL_STREAM stream = {};
     stream.Commands = head.WordCount;
     stream.RelocCount = head.RelocCount;
+    if (hasTables)
+    {
+        IGFX_EXEC_TABLES tables;
+        __try
+        {
+            RtlCopyMemory(&tables, (const UCHAR*)p->pCommand + p->CommandLength - sizeof(tables), sizeof(tables));
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+        if (!tables.CommandWords || tables.CommandWords > head.WordCount || tables.CommandWords > IGFX_EXEC_STATE_MAX_PART ||
+            head.WordCount - tables.CommandWords > IGFX_EXEC_STATE_MAX_PART)
+            return STATUS_INVALID_PARAMETER;
+        stream.Commands = tables.CommandWords;
+        stream.StateWords = head.WordCount - tables.CommandWords;
+    }
     m_HwDevice.Ops->LayoutStream(&stream, isVideo);
     const ULONG relocCount = stream.RelocCount;
     const ULONG relocBytes = relocCount * sizeof(IGFX_EXEC_RELOC);
 
-    const ULONG batchBytes = stream.WordCount * sizeof(UINT32);
+    const ULONG streamBytes = stream.WordCount * sizeof(UINT32);
+    // With a list of the addresses in the stream itself after it
+    ULONG batchBytes = streamBytes + (hasTables ? relocCount * sizeof(UINT32) : 0);
     if (!p->pDmaBuffer || p->DmaSize < batchBytes || !p->pDmaBufferPrivateData ||
         p->DmaBufferPrivateDataSize < sizeof(INTEL_BLT) || !p->pPatchLocationListOut ||
         p->PatchLocationListOutSize < relocCount)
@@ -854,7 +884,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
     __try
     {
         const UCHAR* source = (const UCHAR*)p->pCommand + sizeof(head);
-        RtlCopyMemory(commands, source, wordBytes);
+        const ULONG commandBytes = stream.Commands * sizeof(UINT32);
+        RtlCopyMemory(commands, source, commandBytes);
+        if (stream.StateWords) RtlCopyMemory(words + stream.StateWord, source + commandBytes, wordBytes - commandBytes);
         if (isVideo) RtlCopyMemory(&video, source + wordBytes, recordBytes);
         else
         {
@@ -865,6 +897,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         status = STATUS_INVALID_PARAMETER;
+    }
+    // The tables do not follow the commands directly.
+    for (UINT i = 0; hasTables && i < relocCount && NT_SUCCESS(status); ++i)
+    {
+        if (relocs[i].Word >= head.WordCount) status = STATUS_INVALID_PARAMETER;
+        else if (relocs[i].Word >= stream.Commands) relocs[i].Word += stream.StateWord - stream.Commands;
     }
     if (NT_SUCCESS(status))
     {
@@ -884,9 +922,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
             const UINT32 bad = stream.BadWord;
             static LONG samples = 0;
             if (InterlockedIncrement(&samples) <= 32)
-                IGFX_LOG_ERR("Rejected stream of %u words at word %u: %08X %08X %08X", head.WordCount, bad,
-                             commands[bad], bad + 1 < head.WordCount ? commands[bad + 1] : 0,
-                             bad + 2 < head.WordCount ? commands[bad + 2] : 0);
+                IGFX_LOG_ERR("Rejected stream of %u words at word %u: %08X %08X %08X", stream.Commands, bad,
+                             commands[bad], bad + 1 < stream.Commands ? commands[bad + 1] : 0,
+                             bad + 2 < stream.Commands ? commands[bad + 2] : 0);
             status = STATUS_INVALID_PARAMETER;
         }
         else if (isPicture && !DescribePicture(pictureCopy, p, picture)) status = STATUS_INVALID_PARAMETER;
@@ -897,21 +935,29 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
         RtlZeroMemory(b, FIELD_OFFSET(INTEL_BLT, Rects)); // The rectangles are not used
         b->Magic = INTEL_BLT_MAGIC;
         b->RenderOp = INTEL_RENDER_EXEC;
-        b->Count = relocCount;
-        b->ExecBytes = batchBytes;
-        b->VideoState = stream.StateWord * sizeof(UINT32);
+        b->VideoState = isVideo ? stream.StateWord * sizeof(UINT32) : 0;
 
         D3DDDI_PATCHLOCATIONLIST* patch = p->pPatchLocationListOut;
         RtlZeroMemory(patch, relocCount * sizeof(*patch));
         // VidSch skips Patch when every address given here is still current.
         b->ExecReady = 1;
+        UINT32* self = words + stream.WordCount;
+        b->SelfAddress = StreamAddress(&m_HwDevice, p->DmaBufferSegmentId, p->DmaBufferPhysicalAddress, 0, batchBytes);
+        UINT patches = 0;
         for (UINT i = 0; i < relocCount; ++i)
         {
             const IGFX_EXEC_RELOC& reloc = relocs[i];
-            patch[i].AllocationIndex = reloc.Buffer;
-            patch[i].SlotId = i;
-            patch[i].AllocationOffset = reloc.Offset;
-            patch[i].PatchOffset = reloc.Word * sizeof(UINT32);
+            if (reloc.Buffer == IGFX_EXEC_STATE)
+            {
+                self[b->SelfCount++] = reloc.Word;
+                words[reloc.Word] = b->SelfAddress + stream.StateWord * sizeof(UINT32) + reloc.Offset;
+                continue;
+            }
+            patch[patches].AllocationIndex = reloc.Buffer;
+            patch[patches].SlotId = patches;
+            patch[patches].AllocationOffset = reloc.Offset;
+            patch[patches].PatchOffset = reloc.Word * sizeof(UINT32);
+            ++patches;
             words[reloc.Word] = IgfxExecAddress(p->pAllocationList[reloc.Buffer], reloc.Offset,
                                                 m_HwDevice.VidMmApertureOffset, m_HwDevice.VidMmApertureSize);
             if (!words[reloc.Word]) b->ExecReady = 0;
@@ -919,17 +965,19 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
             else if (p->pAllocationList[reloc.Buffer].WriteOperation)
                 IntelBltAddWrite(*b, p->pAllocationList[reloc.Buffer].PhysicalAddress.LowPart);
         }
+        b->Count = patches;
+        b->ExecBytes = batchBytes = streamBytes + b->SelfCount * sizeof(UINT32);
         b->Picture = picture;
         if (b->ExecReady) PlacePicture(b->Picture, p->pAllocationList, p->AllocationListSize); // Else Patch does it
         RtlCopyMemory(p->pDmaBuffer, words, batchBytes);
 
-        p->pPatchLocationListOut = patch + relocCount;
+        p->pPatchLocationListOut = patch + patches;
         p->pDmaBuffer = (UCHAR*)p->pDmaBuffer + batchBytes;
         p->pDmaBufferPrivateData = b + 1;
         static LONG samples = 0;
         if (InterlockedIncrement(&samples) <= 8)
-            IGFX_LOG_INFO("Render v%u words=%u relocs=%u buffers=%u", head.Version, head.WordCount, relocCount,
-                          p->AllocationListSize);
+            IGFX_LOG_INFO("Render v%u words=%u relocs=%u+%u buffers=%u at %x ready=%u", head.Version, head.WordCount, patches,
+                          b->SelfCount, p->AllocationListSize, b->SelfAddress, b->ExecReady);
     }
     ExFreePoolWithTag(copy, 'xEgI');
     return status;
@@ -952,7 +1000,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
         {
             return STATUS_INVALID_PARAMETER;
         }
-        if (version == IGFX_EXEC_VERSION || version == IGFX_EXEC_PICTURE_VERSION || version == IGFX_EXEC_VIDEO_VERSION)
+        if (version == IGFX_EXEC_VERSION || version == IGFX_EXEC_PICTURE_VERSION || version == IGFX_EXEC_VIDEO_VERSION ||
+            version == IGFX_EXEC_STATE_VERSION)
             return RenderExec(p);
     }
     if (!hContext || !p || !p->pCommand ||
@@ -1201,6 +1250,18 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Patch(_In_ CONST DXGKARG_PATCH* p)
             if (entry.WriteOperation) IntelBltAddWrite(*b, entry.PhysicalAddress.LowPart);
         }
         PlacePicture(b->Picture, p->pAllocationList, p->AllocationListSize);
+        const ULONG address = StreamAddress(&m_HwDevice, p->DmaBufferSegmentId, p->DmaBufferPhysicalAddress, start, end - start);
+        if (b->SelfCount && address != b->SelfAddress)
+        {
+            // The DMA buffer has moved, or nobody knew where it was.
+            volatile ULONG* words = (volatile ULONG*)((UCHAR*)p->pDmaBuffer + start);
+            const ULONG count = b->ExecBytes / sizeof(ULONG), list = count - b->SelfCount;
+            for (ULONG i = list; address && i < count; ++i)
+                if (words[i] < list) words[words[i]] += address - b->SelfAddress;
+            static LONG moved = 0;
+            if (InterlockedIncrement(&moved) <= 8) IGFX_LOG_INFO("Stream moved from %x to %x", b->SelfAddress, address);
+            b->SelfAddress = address;
+        }
         b->ExecReady = 1;
         return STATUS_SUCCESS;
     }
@@ -1273,6 +1334,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
                     low <= m_HwDevice.VidMmApertureSize && end <= m_HwDevice.VidMmApertureSize - low &&
                     !((low + start) & 7);
             record->ExecAddress = m_HwDevice.VidMmApertureOffset + low + start;
+            // Tables start at a page of the stream, and that has to be one for the GPU as well.
+            if (b->SelfCount && (b->ExecAddress != b->SelfAddress || (b->ExecAddress & (PAGE_SIZE - 1)))) valid = false;
         }
         else valid = !(!b || !IntelSubmissionValid(*b, m_HwDevice.VidMmApertureSize,
                 m_HwDevice.Ops ? m_HwDevice.Ops->BatchValid : NULL) ||
@@ -1284,6 +1347,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
             IGFX_LOG_ERR("Invalid submission fence=%u private=%u..%u",
                          p->SubmissionFenceId, p->DmaBufferPrivateDataSubmissionStartOffset,
                          p->DmaBufferPrivateDataSubmissionEndOffset);
+            if (exec) IGFX_LOG_ERR("  stream at %x, its addresses are for %x", b->ExecAddress, b->SelfAddress);
             IGFX_LOG_ERR("  op=%lu ready=%lu bytes=%lu dma=%u..%u of %u at %u:%x flags=%x",
                          b ? b->RenderOp : 0, b ? b->ExecReady : 0, b ? b->ExecBytes : 0,
                          p->DmaBufferSubmissionStartOffset, p->DmaBufferSubmissionEndOffset, p->DmaBufferSize,

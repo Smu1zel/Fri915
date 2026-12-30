@@ -22,7 +22,7 @@ static void expect(int ok, const char *what, unsigned long value)
 
 static DWORD WINAPI watchdog(void *unused)
 {
-   Sleep(50000);
+   Sleep(120000); /* Some displays have many slow modes */
    printf("FAIL: hung after %d checks\n", checks);
    fflush(stdout);
    TerminateProcess(GetCurrentProcess(), 3);

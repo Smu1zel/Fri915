@@ -5,6 +5,8 @@
 #include "sim.h"
 #include "gen4_regs.hxx"
 #include "gen4_timing.hxx"
+#include "gen4_exec.hxx"
+#include "gen4_render.hxx"
 #include <math.h>
 
 static INTEL_HW_DEVICE Dev;
@@ -242,7 +244,7 @@ static void Startup(USHORT Chip)
     CheckClockGating();
     Check(Reg(0x20A0) == ~Reg(0x20A8) && (Reg(0x20A0) & 0x42) == 0x42, "interrupt sources");
     Check(Dev.StolenBase == 0x7F800000 && Dev.StolenSize == (Four ? 0 : (8u << 20) - 0x80000 - 0x1000), "memory of the BIOS", Dev.StolenSize);
-    Check(IntelHighestAddress(&Dev) == 0xFFFFFFFF, "highest address");
+    Check(IntelHighestAddress(&Dev) == (Four ? 0xFFFFFFFFFull : 0xFFFFFFFFull), "highest address");
 
     // Pages of Windows
     PMDL Mdl = SimPages(3 * PAGE_SIZE);
@@ -250,7 +252,7 @@ static void Startup(USHORT Chip)
     Pfn[0] = 0x12345; Pfn[1] = 0xFFFFF; Pfn[2] = 0x100000;
     const ULONG At = Dev.VidMmApertureOffset + 5 * PAGE_SIZE;
     Check(NT_SUCCESS(IntelHwGttMapPages(&Dev, At, Mdl, 0, 3, FALSE)), "map");
-    Check(Gtt[At / 4096] == 0x12345001 && Gtt[At / 4096 + 1] == 0xFFFFF001 && Gtt[At / 4096 + 2] == Dev.ScratchPagePte, "entries, and none above 4 GB");
+    Check(Gtt[At / 4096] == 0x12345001 && Gtt[At / 4096 + 1] == 0xFFFFF001 && Gtt[At / 4096 + 2] == (Four ? 0x11 : Dev.ScratchPagePte), "entries, and above 4 GB only on the 4 series");
     Check(!NT_SUCCESS(IntelHwGttMapPages(&Dev, (256u << 20) - PAGE_SIZE, Mdl, 0, 2, FALSE)), "nothing past the end");
     IntelHwGttUnmapPages(&Dev, At, 3);
     Check(Gtt[At / 4096] == Dev.ScratchPagePte, "unmap");
@@ -537,11 +539,14 @@ static void Flips(USHORT Chip)
     IntelHwCleanup(&Dev);
 }
 
+static ULONG Batch, Forgets, Writes; // What RunRing saw of a stream
+
 // Runs the ring as the chip would. Returns the last fence, and counts the rectangles.
 static ULONG RunRing(ULONG From, ULONG* Rects, ULONG* Interrupts, bool* Flushed)
 {
     ULONG Fence = 0;
     *Rects = *Interrupts = 0;
+    Batch = Forgets = Writes = 0;
     *Flushed = true;
     for (ULONG At = From; At != Reg(0x2030);)
     {
@@ -559,6 +564,24 @@ static ULONG RunRing(ULONG From, ULONG* Rects, ULONG* Interrupts, bool* Flushed)
             *Flushed = false;
         }
         else if (v == 0x02000000) *Flushed = true;
+        else if (v == (Is4(Sim.Device) ? 0x02000022u : 0x02000002u))
+        {
+            Check(!Batch, "forgets old state before the stream");
+            ++Forgets;
+        }
+        else if (v == 0x7A004002)
+        {
+            Length = 4;
+            Check((d[1] & 7) == 4 && Table()[d[1] >> 12] == 0x01000001 && (d[1] & 0xFFF) >= 0x100, "write goes to the status page", d[1]);
+            ++Writes;
+        }
+        else if (v == 0x18800180)
+        {
+            Length = 2;
+            Check(Forgets == 2 && Writes == 2, "nothing old left for the stream", Forgets, Writes);
+            Batch = d[1];
+            *Flushed = false;
+        }
         else if (v >> 23 == 0x21)
         {
             Length = 3;
@@ -612,6 +635,283 @@ static void Ring(USHORT Chip)
     Check(!IntelHwHandleInterrupt(&Dev, &Events, &Done), "interrupt of another device");
     NoFaults();
     IntelHwCleanup(&Dev);
+}
+
+// A drawing with everything that it needs. The tables follow at their own place.
+struct DRAWING
+{
+    UINT32 Words[2048];
+    IGFX_EXEC_RELOC Relocs[32];
+    INTEL_EXEC_BUFFER Buffers[2];
+    INTEL_STREAM Stream;
+    UINT32 n;
+
+    void Reloc(UINT32 Word, UINT32 Buffer, UINT32 Offset, UINT32 Flags = 0)
+    {
+        const IGFX_EXEC_RELOC r = { Word, Buffer, Offset, Flags };
+        Relocs[n++] = r;
+    }
+    UINT32* State(UINT32 Offset) { return Words + Stream.StateWord + Offset / 4; }
+    IGFX_EXEC_RELOC& At(UINT32 Word)
+    {
+        for (UINT32 i = 0; i < n; ++i) if (Relocs[i].Word == Word) return Relocs[i];
+        return Relocs[31];
+    }
+
+    DRAWING()
+    {
+        memset(this, 0, sizeof(*this));
+        const UINT32 Commands[] = {
+            Is4(Sim.Device) ? 0x69040000u : 0x61040000u,
+            0x61010004, 1, 0, 1, 0, 0,              // 1: where the tables are
+            0x78000005, 0, 0, 0, 0, 0, 0,           // 7: units
+            0x78010004, 0, 0, 0, 0, 256,            // 14: binding tables
+            0x60003F01, 8 | 8 << 10 | 8 << 20, 16 | 32 << 20, // 20: fences
+            0x60010000, 0,                          // 23
+            0x78080003, 0, 0, 0, 0,                 // 25: vertices
+            0x78090001, 0, 0,                       // 30
+            0x79000002, 0, 0x00FF00FF, 0,           // 33
+            0x7B001004, 3, 0, 1, 0, 0,              // 37
+            0x02000000 };
+        memcpy(Words, Commands, sizeof(Commands));
+        Stream.Commands = RTL_NUMBER_OF(Commands);
+        Stream.StateWords = 96;
+        Gen4LayoutStream(&Stream, FALSE);
+        Words[Stream.StateWord + 64] = 288; // The only entry of the binding table
+        Buffers[0].Size = 65536; Buffers[0].Writable = true;
+        Buffers[1].Size = 4096;
+        Reloc(3, IGFX_EXEC_STATE, 1);
+        Reloc(8, IGFX_EXEC_STATE, 0);
+        Reloc(11, IGFX_EXEC_STATE, 64);
+        Reloc(12, IGFX_EXEC_STATE, 128);
+        Reloc(13, IGFX_EXEC_STATE, 192);
+        Reloc(27, 1, 0);
+        Reloc(Stream.StateWord + 16, 1, 0x40);                 // The program of the setup unit
+        Reloc(Stream.StateWord + 32, 1, 0x80);                 // And of the pixels
+        Reloc(Stream.StateWord + 73, 0, 0, IGFX_EXEC_WRITE);   // The picture
+    }
+    bool Passes()
+    {
+        Stream.Words = Words;
+        Stream.Relocs = Relocs;
+        Stream.RelocCount = n;
+        Stream.Buffers = Buffers;
+        Stream.BufferCount = 2;
+        return Gen4FinishStream(&Dev, &Stream) != FALSE;
+    }
+};
+
+static void Streams(USHORT Chip)
+{
+    if (!Start(Chip, VGA)) return;
+    ULONG Rects, Interrupts;
+    bool Flushed;
+    static INTEL_BLT Blt;
+    for (ULONG Fence = 1; Fence < 1000; ++Fence) // Several times around the ring
+    {
+        memset(&Blt, 0, sizeof(Blt));
+        Blt.Magic = INTEL_BLT_MAGIC;
+        Blt.RenderOp = INTEL_RENDER_EXEC;
+        Blt.ExecReady = 1;
+        Blt.ExecAddress = 0x02345000 + Fence * 4096;
+        const ULONG Before = Reg(0x2030);
+        Check(NT_SUCCESS(IntelHwSubmitBlt(&Dev, Fence, &Blt)), "stream submitted", Fence);
+        Check(RunRing(Before, &Rects, &Interrupts, &Flushed) == Fence && Interrupts == 1, "fence after a stream", Fence);
+        Check(Batch == Blt.ExecAddress && !Rects, "address of the stream", Batch);
+    }
+
+#define REFUSED(What, ...) do { static DRAWING d; d = DRAWING(); __VA_ARGS__; Check(!d.Passes(), "refuses " What); } while (0)
+#define ACCEPTED(What, ...) do { static DRAWING d; d = DRAWING(); __VA_ARGS__; Check(d.Passes(), What, d.Stream.BadWord); } while (0)
+    ACCEPTED("a complete drawing");
+    {
+        static DRAWING d;
+        d = DRAWING();
+        const UINT32 End = d.Stream.Commands;
+        for (UINT32 i = End; i < d.Stream.StateWord; ++i) d.Words[i] = 0x12345678;
+        Check(d.Passes() && d.Stream.StateWord == 1024 && d.Words[End] == 0x05000000, "end of the commands", d.Words[End]);
+        bool Clean = true;
+        for (UINT32 i = End + 1; i < d.Stream.StateWord; ++i) Clean &= !d.Words[i];
+        Check(Clean, "nothing of the kernel between commands and tables");
+    }
+    const UINT32 S = 1024;
+    // What a drawing needs, one after another
+    REFUSED("a drawing without tables", d.Words[1] = d.Words[2] = d.Words[4] = 0; d.At(3).Word = 0);
+    REFUSED("a drawing without units", for (UINT32 i = 7; i < 14; ++i) d.Words[i] = 0; memmove(d.Relocs + 1, d.Relocs + 5, 5 * sizeof(d.Relocs[0])); d.n -= 4);
+    REFUSED("a drawing without binding tables", for (UINT32 i = 14; i < 20; ++i) d.Words[i] = 0);
+    REFUSED("a drawing without fences", for (UINT32 i = 20; i < 23; ++i) d.Words[i] = 0);
+    REFUSED("a drawing without constants", d.Words[23] = 0);
+    REFUSED("a drawing without elements", for (UINT32 i = 30; i < 33; ++i) d.Words[i] = 0);
+    REFUSED("a drawing without a rectangle", for (UINT32 i = 33; i < 37; ++i) d.Words[i] = 0);
+    // Addresses
+    REFUSED("an address without a relocation", d.Words[27] = 0x1000; d.At(27).Word = 26);
+    REFUSED("a number where the address goes", d.Words[27] = 0x1000);
+    REFUSED("a relocation in a word that is none", d.At(27).Word = 28);
+    REFUSED("tables somewhere else", d.At(3).Buffer = 1);
+    REFUSED("tables from the middle", d.At(3).Offset = 65);
+    REFUSED("another base for the surfaces", d.Words[2] = 0x1001);
+    REFUSED("another base for the indirect objects", d.Words[4] = 0x1001);
+    REFUSED("a unit past the end", d.Stream.StateWords = 90; d.At(13).Offset = 352);
+    REFUSED("an offset past the end of the tables", d.At(13).Offset = 96 * 4);
+    REFUSED("a unit in a buffer", d.At(11).Buffer = 1);
+    REFUSED("setup without a program", d.At(S + 16).Word = S + 17);
+    REFUSED("a program at a fixed address", d.State(128)[0] = 0x1000; d.At(S + 32).Word = S + 33);
+    REFUSED("a buffer that does not exist", d.At(27).Buffer = 2);
+    REFUSED("an address past the end of a buffer", d.At(27).Offset = 4096);
+    REFUSED("a write to what is only read", d.At(27).Flags = IGFX_EXEC_WRITE);
+    REFUSED("a write to the tables", d.At(13).Flags = IGFX_EXEC_WRITE);
+    REFUSED("unknown flags", d.At(27).Flags = 2);
+    REFUSED("relocations out of order", d.At(8).Word = 14);
+    REFUSED("a relocation between commands and tables", d.At(S + 16).Word = S - 1);
+    REFUSED("a relocation after the tables", d.At(S + 73).Word = S + 96);
+    REFUSED("a binding table past the end", d.Words[19] = 96 * 4);
+    REFUSED("a binding table between two places", d.Words[19] = 260);
+    // The buffer of the pipeline
+    REFUSED("fences that go backwards", d.Words[21] = 8 | 4 << 10 | 8 << 20);
+    REFUSED("no room for vertices", d.Words[21] = 8 << 10 | 8 << 20);
+    REFUSED("fences across a line of the cache", memmove(d.Words + 30, d.Words + 20, 3 * 4); d.Words[20] = d.Words[21] = d.Words[22] = 0);
+    // Lengths and commands
+    REFUSED("a drawing that is cut off", d.Stream.Commands = 41);
+    REFUSED("the wrong length", d.Words[37] = 0x7B001003);
+    REFUSED("an indirect drawing", d.Words[37] |= 0x200);
+    REFUSED("the media pipeline", d.Words[0] |= 1);
+    REFUSED("the command of the other chips", d.Words[0] ^= 0x08000000);
+    REFUSED("a handler for exceptions", d.Words[30] = 0x61020000; d.Words[31] = 0x1000; d.Words[32] = 0);
+    static const UINT32 Bad[] = { 0x05000000, 0x18800100, 0x0A000000, 0x11000001, 0x10400002, 0x01000000, 0x03000000, 0x02000040, 0x54400004,
+        0x44000000, 0x70000000, 0x71000000, 0x7C000000, 0x79020000, 0x20000000, 0xE0000000, 0xFFFFFFFF, 0x7A004002, 0x7A000002 | 1 << 16 };
+    for (UINT32 Command : Bad) REFUSED("other commands", d.Words[43] = Command);
+
+    // Copies and writes, which need no pipeline
+    static DRAWING d;
+    static const struct { UINT32 Words[8], Count; UINT32 Buffer, Offset, Flags, SrcBuffer, SrcOffset; bool Ok; const char* Name; } Copies[] =
+    {
+        { { 0x54300004, 0x03F00400, 0, 0x00400100, 0, 0xFF }, 6, 0, 0, 1, 0, 0, true, "fills a buffer exactly" },
+        { { 0x54300004, 0x03F00400, 0, 0x00410100, 0, 0xFF }, 6, 0, 0, 1, 0, 0, false, "fills a line too many" },
+        { { 0x54300004, 0x03F00400, 0, 0x00400100, 0, 0xFF }, 6, 0, 4, 1, 0, 0, false, "fills from too far in" },
+        { { 0x54300004, 0x03F00400, 0, 0x00400100, 0, 0xFF }, 6, 0, 0, 0, 0, 0, false, "fills without saying so" },
+        { { 0x54300004, 0x03F00400, 0, 0x00400101, 0, 0xFF }, 6, 0, 0, 1, 0, 0, false, "fills more than the pitch" },
+        { { 0x54300004, 0x03F08400, 0, 0x00400100, 0, 0xFF }, 6, 0, 0, 1, 0, 0, false, "fills backwards" },
+        { { 0x54F00006, 0x03CC0400, 0, 0x00040100, 0, 0, 0x400, 0 }, 8, 0, 0, 1, 1, 0, true, "copies all of the source" },
+        { { 0x54F00006, 0x03CC0400, 0, 0x00050100, 0, 0, 0x400, 0 }, 8, 0, 0, 1, 1, 0, false, "copies more than the source has" },
+        { { 0x54F00006, 0x03CC0400, 0, 0x00040100, 0, 0x00010000, 0x400, 0 }, 8, 0, 0, 1, 1, 0, false, "copies from a line further down" },
+        { { 0x7A004002, 0, 0, 0 }, 4, 0, 8, 1, 0, 0, true, "a write to a buffer" },
+        { { 0x7A004002, 0, 0, 0 }, 4, 1, 8, 0, 0, 0, false, "a write to what is only read" },
+    };
+    for (const auto& c : Copies)
+    {
+        d = DRAWING();
+        memset(d.Words, 0, sizeof(d.Words));
+        memcpy(d.Words, c.Words, c.Count * 4);
+        d.Stream.Commands = c.Count;
+        d.Stream.StateWords = 0;
+        Gen4LayoutStream(&d.Stream, FALSE);
+        d.n = 0;
+        d.Reloc(c.Count == 4 ? 1 : 4, c.Buffer, c.Offset, c.Flags);
+        if (c.Count == 8) d.Reloc(7, c.SrcBuffer, c.SrcOffset);
+        Check(d.Passes() == c.Ok, c.Name);
+    }
+
+    // Any damage to a single word: it must not crash, and what still passes has all its addresses in place
+    srand(Chip);
+    for (int i = 0; i < 20000; ++i)
+    {
+        d = DRAWING();
+        const int What = rand() % 3;
+        const UINT32 Value = rand() & 1 ? (UINT32)rand() << 17 ^ (UINT32)rand() << 8 ^ rand() : 1u << rand() % 32;
+        if (What == 0) d.Words[rand() % d.Stream.Commands] ^= Value;
+        else if (What == 1) d.State(0)[rand() % 96] ^= Value;
+        else ((UINT32*)d.Relocs)[rand() % (d.n * 4)] ^= Value;
+        if (!d.Passes()) continue;
+        bool Good = true;
+        for (UINT32 r = 0; r < d.n; ++r)
+            Good &= d.Relocs[r].Word < d.Stream.WordCount && !d.Words[d.Relocs[r].Word] &&
+                (d.Relocs[r].Buffer == IGFX_EXEC_STATE ? d.Relocs[r].Offset < 96 * 4 : d.Relocs[r].Buffer < 2 && d.Relocs[r].Offset < d.Buffers[d.Relocs[r].Buffer].Size);
+        Check(Good, "addresses of a damaged stream");
+    }
+    NoFaults();
+    IntelHwCleanup(&Dev);
+}
+
+// How the memory is built up decides how tiles look to a processor.
+static void Swizzle(USHORT Chip)
+{
+    static const struct { ULONG Dcc, Dcc2, X, Y; } Laptops[] =
+    {
+        { 0x000, 1 << 20, 0, 0 }, { 0x001, 1 << 20, 0, 0 }, { 0x402, 1 << 20, IGFX_SWIZZLE_9_10, IGFX_SWIZZLE_9 },
+        { 0x002, 1 << 20, IGFX_SWIZZLE_9_10_11, IGFX_SWIZZLE_9_11 }, { 0x202, 1 << 20, IGFX_SWIZZLE_UNKNOWN, IGFX_SWIZZLE_UNKNOWN },
+        { 0xFFFFFFFF, 1 << 20, IGFX_SWIZZLE_UNKNOWN, IGFX_SWIZZLE_UNKNOWN }
+    };
+    for (int i = 0; i < (Mobile(Chip) ? 6 : 2); ++i)
+    {
+        SimReset(Chip);
+        Sim.Vga = Analog;
+        ULONG X, Y;
+        if (Mobile(Chip))
+        {
+            Sim.Regs[0x10200 / 4] = Laptops[i].Dcc;
+            Sim.Regs[0x10204 / 4] = Laptops[i].Dcc2;
+            X = Laptops[i].X; Y = Laptops[i].Y;
+        }
+        else
+        {
+            Sim.Regs[0x10204 / 4] = 0x00400010;
+            Sim.Regs[0x10604 / 4] = i ? 0x00200010 : 0x00400020;
+            X = i ? IGFX_SWIZZLE_NONE : IGFX_SWIZZLE_9_10;
+            Y = i ? IGFX_SWIZZLE_NONE : IGFX_SWIZZLE_9;
+        }
+        Check(NT_SUCCESS(SimStart(&Dev)) && Dev.Swizzle == (X | Y << 4), "bit 6 of tiles", Dev.Swizzle, X | Y << 4);
+        IntelHwCleanup(&Dev);
+    }
+}
+
+// The driver finds a place for the flush page if the BIOS has not.
+static void FlushPage(USHORT Chip)
+{
+    const ULONG Lpc = 31, Engine = 3, Bridge = 30 | 1 << 5;
+    for (int i = 0; i < 6; ++i)
+    {
+        SimReset(Chip);
+        Sim.Vga = Analog;
+        auto Put = [](ULONG Slot, ULONG Offset, ULONG Value) { Sim.Config[Slot << 8 | Offset] = Value; };
+        // As in an OptiPlex 780
+        Put(0, 0, 0x2E108086); Put(0, 0x40, 0xFEDA5001); Put(0, 0x48, 0xFEDA0001); Put(0, 0x68, 0xFEDA4001);
+        Put(Engine, 0, 0x2E148086); Put(Engine, 0x10, 0xFEDA6004);
+        Put(Lpc, 0, 0x3A148086); Put(Lpc, 0xF0, 0xFED1C001);
+        ULONG Page = 0xFEDA7000;
+        if (i == 1) { Sim.Answers = 0xFEDA7000; Page = 0xFEDA8000; }      // Something without a BAR
+        if (i == 2) { Put(0, 0x40, 0); Page = 0; }                        // No window to go by
+        if (i == 3) { Put(0, 0x40, 0xFED19001); Put(0, 0x48, 0xFED14001); Put(0, 0x68, 0xFED18001); Page = 0xFED1A000; }
+        if (i == 4) { Put(Bridge, 0, 0x244E8086); Put(Bridge, 0xC, 0x00010000); Put(Bridge, 0x18, 0xFEDA7000); } // Not a BAR
+        if (i == 5) { Put(0, 0x70, 0xFED13001); Page = 0xFED13000; }      // The BIOS did it
+        const bool Four = IntelHwLookupChip(Chip)->NeedsGfxHws;
+        if (Four && i != 5) Page = 0; // It has no such register, so it is not looked for.
+        Check(NT_SUCCESS(SimStart(&Dev)), "start without a flush page");
+        Check((Dev.ChipsetFlushPage != NULL) == (Page != 0) && Sim.Config[0x70] == (Page ? Page | 1 : 0) && !Sim.Config[0x74],
+              "flush page", i, Sim.Config[0x70]);
+        for (ULONG Address : Sim.Probed)
+            Check(Address >> 16 != 0xFEDA && Address >> 16 != 0xFED1 || !Four && Address >= (Address >> 16 == 0xFEDA ? 0xFEDA7000 : 0xFED1A000), "probe of a page that belongs to somebody", i, Address);
+        IntelHwCleanup(&Dev);
+        NoFaults();
+    }
+    SimReset(Chip);
+}
+
+// Memory above 4 GB is out of reach for the 965 family, which then has no 3D.
+static void Memory(USHORT Chip)
+{
+    const bool Four = IntelHwLookupChip(Chip)->NeedsGfxHws;
+    for (ULONGLONG End : { 0ull, 0x100001000ull, 0x11C000000ull, 0x240000000ull })
+    {
+        SimReset(Chip);
+        Sim.Vga = Analog;
+        Sim.MemoryEnd = End;
+        Check(NT_SUCCESS(SimStart(&Dev)), "start with much memory");
+        const bool Wanted = Four || !End;
+        Check(IntelHasStateStreams(&Dev) == Wanted, "3D with memory above 4 GB");
+        Check(IntelMaxRelocs(&Dev) == (Wanted ? IGFX_EXEC_STATE_MAX_RELOCS : IGFX_EXEC_MAX_RELOCS), "its limits");
+        IntelHwCleanup(&Dev);
+        NoFaults();
+    }
+    SimReset(Chip);
 }
 
 static void Pointer(USHORT Chip)
@@ -814,6 +1114,10 @@ int main(int Count, char**)
         OwnPorts(Chip);
         Flips(Chip);
         Ring(Chip);
+        Streams(Chip);
+        Swizzle(Chip);
+        FlushPage(Chip);
+        Memory(Chip);
         Pointer(Chip);
         Power(Chip);
         Brightness(Chip);

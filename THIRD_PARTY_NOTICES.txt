@@ -18,10 +18,10 @@ license texts are included in LICENSE (MS-PL) and the licenses\ directory.
      Copyright (c) 2006-2010 Intel Corporation
        (Eric Anholt, Jesse Barnes, Chris Wilson)
 
-2. Direct3D 9 Driver (Gallium Nine) and OpenGL ICD (Mesa WGL / i915g / softpipe)
+2. Direct3D 9 Driver (Gallium Nine) and OpenGL ICD (Mesa WGL / i915g / crocus / softpipe)
    Files: igfxumd32.dll, igfxumd64.dll, igfxicd32.dll, igfxicd64.dll
    Built from mesa-fri915 (Mesa 26.3 branch):
-   - Core Mesa, i915g, softpipe, Gallium Nine, and WGL frontend:
+   - Core Mesa, i915g, crocus, softpipe, Gallium Nine, and WGL frontend:
      MIT license (licenses\Mesa-MIT.txt)
    - C11 threads emulation for Windows (src/c11/impl/threads_win32.c):
      Boost Software License 1.0 (licenses\Mesa-BSL-1.0.txt)

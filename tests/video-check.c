@@ -611,7 +611,14 @@ static void test_processor(D3DFORMAT f)
       if (plain)
          IDirect3DSurface9_Release(plain);
    }
-   if (f == D3DFMT_YUY2 || f == D3DFMT_UYVY) {
+   IDirect3D9 *d3d = NULL;
+   IDirect3DDevice9_GetDirect3D(device, &d3d);
+   const int texture = d3d && SUCCEEDED(IDirect3D9_CheckDeviceFormat(d3d, 0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, f));
+   if (d3d)
+      IDirect3D9_Release(d3d);
+   if ((f == D3DFMT_YUY2 || f == D3DFMT_UYVY) && !texture)
+      printf("%s texture: not offered\n", format_name(f));
+   else if (f == D3DFMT_YUY2 || f == D3DFMT_UYVY) {
       IDirect3DTexture9 *t = NULL, *staging = NULL;
       const RECT to = {0, 0, W, H};
       hr = IDirect3DDevice9_CreateTexture(device, W, H, 1, 0, f, D3DPOOL_SYSTEMMEM, &staging, NULL);

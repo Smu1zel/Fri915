@@ -109,7 +109,31 @@ static __inline ULONG Gen4TableBytes(_In_ ULONG PgtblCtl)
 #define GEN4_REG_MI_MODE                0x0209C // The high half selects the bits that a write changes
 #define GEN4_MI_MODE_VS_TIMER           (1u << 6)
 #define GEN4_REG_GFX_FLSH_CNTL          0x02170 // A write makes changes of the page table visible
+// CACHE_MODE_0, selected like the bits of MI_MODE
+#define GEN4_CACHE_RC_OP_FLUSH          (1u << 0)
+#define GEN4_CACHE_NO_PIPELINED_FLUSH   (1u << 8) // 4 series: a flush in the pipeline can hang the render cache
 #define GEN4_HWSTAM                     0xFFFFEFFEu
+
+// Commands around a stream of a program
+#define GEN4_MI_FLUSH_PROGRAMS          (1u << 1) // In MI_FLUSH: forget shaders and state that the chip has cached
+#define GEN4_MI_FLUSH_POINTERS          (1u << 5) // 4 series: and where the state was
+#define GEN4_MI_BATCH_NON_SECURE        (1u << 8) // In MI_BATCH_BUFFER_START. Gen 3 has it in the address.
+#define GEN4_PIPE_CONTROL_WRITE         0x7A004002u // Writes a QWORD when all before it is done
+#define GEN4_PIPE_CONTROL_GTT           (1u << 2)
+#define GEN4_HWS_SCRATCH_INDEX          0x40u     // In the status page. Nobody reads it.
+#define GEN4_LATENCY_FLUSHES            12u
+#define GEN4_STREAM_WORDS               26u       // All of them together, without the fence
+
+// How the memory is built up, for the tiles
+#define GEN4_REG_C0DRB3                 0x10206   // 16 bits each
+#define GEN4_REG_C1DRB3                 0x10606
+#define GEN4_REG_DCC                    0x10200   // Laptops
+#define GEN4_DCC_CHANNELS_MASK          3u
+#define GEN4_DCC_INTERLEAVED            2u
+#define GEN4_DCC_XOR_BIT_17             (1u << 9)
+#define GEN4_DCC_XOR_DISABLE            (1u << 10)
+#define GEN4_REG_DCC2                   0x10204
+#define GEN4_DCC2_NOT_ENHANCED          (1u << 20)
 
 // Clock gating
 #define GEN4_REG_RAMCLK_GATE_D          0x06210
@@ -184,5 +208,11 @@ static __inline ULONG Gen4TableBytes(_In_ ULONG PgtblCtl)
 #define GEN4_PCI_RESET_RENDER           (1u << 2)
 #define GEN4_PCI_RESET_MEDIA            (3u << 2)
 #define GEN4_PCI_RESET_PARTS            (3u << 2)
+
+// Windows of the chipset, in the host bridge and (the last) in the LPC bridge. Bit 0 enables them.
+#define GEN4_PCI_EPBAR                  0x40
+#define GEN4_PCI_MCHBAR                 0x48
+#define GEN4_PCI_DMIBAR                 0x68
+#define GEN4_PCI_RCBA                   0xF0
 
 #endif // _GEN4_REGS_HXX_

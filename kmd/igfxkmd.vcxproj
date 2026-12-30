@@ -103,7 +103,7 @@
     <Inf>
       <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in common\igfx_version.h. -->
       <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
-      <TimeStamp>8.14.1.59</TimeStamp>
+      <TimeStamp>8.14.1.60</TimeStamp>
     </Inf>
     <DriverSign>
       <!-- Windows 7 x64 only accepts sha256 after an update (KB3033929). The certificate uses sha1 as well. -->
@@ -138,6 +138,7 @@
     <ClCompile Include="hw\gen4\gen4_dvi.cxx" />
     <ClCompile Include="hw\gen4\gen4_panel.cxx" />
     <ClCompile Include="hw\gen4\gen4_power.cxx" />
+    <ClCompile Include="hw\gen4\gen4_render.cxx" />
     <ResourceCompile Include="igfxkmd.rc" />
   </ItemGroup>
   <ItemGroup>
@@ -177,6 +178,8 @@
     <ClInclude Include="hw\gen4\gen4_dvi.hxx" />
     <ClInclude Include="hw\gen4\gen4_panel.hxx" />
     <ClInclude Include="hw\gen4\gen4_power.hxx" />
+    <ClInclude Include="hw\gen4\gen4_exec.hxx" />
+    <ClInclude Include="hw\gen4\gen4_render.hxx" />
     <ClInclude Include="..\common\igfx_shared.h" />
     <ClInclude Include="..\common\igfx_version.h" />
   </ItemGroup>

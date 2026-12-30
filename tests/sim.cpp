@@ -36,6 +36,13 @@ PVOID SimMap(PHYSICAL_ADDRESS Address, SIZE_T Size)
     if (Address.QuadPart == 0xC0000) return Sim.Rom;
     if (Address.QuadPart == 0xF0000000) return Sim.Regs;
     if (Address.QuadPart == 0xFED13000) return Flush;
+    if (Sim.Config.size())
+    {
+        static ULONG Nobody[1024], Somebody[1024];
+        memset(Nobody, 0xFF, sizeof(Nobody));
+        Sim.Probed.push_back(Address.LowPart);
+        return Address.LowPart == Sim.Answers ? Somebody : Nobody;
+    }
     return Size <= sizeof(Fake) ? Fake : NULL;
 }
 
@@ -47,10 +54,30 @@ PMDL SimPages(SIZE_T Size)
     return Mdl;
 }
 
-// Its configuration space, only for the flush page
-ULONG SimBridge(ULONG* Value, ULONG Length)
+PPHYSICAL_MEMORY_RANGE SimMemory()
+{
+    PPHYSICAL_MEMORY_RANGE Ranges = (PPHYSICAL_MEMORY_RANGE)calloc(3, sizeof(*Ranges));
+    Ranges[0].BaseAddress.QuadPart = 0x1000;
+    Ranges[0].NumberOfBytes.QuadPart = 0x7F7FF000;
+    if (Sim.MemoryEnd)
+    {
+        Ranges[1].BaseAddress.QuadPart = 0x100000000;
+        Ranges[1].NumberOfBytes.QuadPart = Sim.MemoryEnd - 0x100000000;
+    }
+    return Ranges;
+}
+
+// The configuration space of the board, for the flush page
+ULONG SimBridge(ULONG Slot, ULONG* Value, ULONG Offset, ULONG Length)
 {
     memset(Value, 0, Length);
+    if (Sim.Config.size())
+    {
+        if (!Sim.Config.count(Slot << 8)) { memset(Value, 0xFF, Length); return 2; }
+        for (ULONG i = 0; i < Length / 4; ++i)
+            if (Sim.Config.count(Slot << 8 | (Offset + i * 4))) Value[i] = Sim.Config[Slot << 8 | (Offset + i * 4)];
+        return Length;
+    }
     if (Length >= 4) Value[0] = 0xFED13001;
     return Length;
 }
@@ -58,6 +85,12 @@ ULONG SimBridge(ULONG* Value, ULONG Length)
 // Gen 4 loses its display with a reset. The request is done when it is read again.
 ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length)
 {
+    if (Sim.Config.size() && Length == 4)
+    {
+        if (Slot || Offset != 0x70 && Offset != 0x74) Fault("write to the configuration of another device");
+        Sim.Config[Slot << 8 | Offset] = *(const ULONG*)Value;
+        return Length;
+    }
     if (!Sim.Gen4 || Slot != 2 || Offset != 0xC0 || Length != 1) return Length;
     const UCHAR v = *(const UCHAR*)Value;
     if (Sim.Is4 && !v) Sim.Resets.push_back(0xFF); // Back to normal

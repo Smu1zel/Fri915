@@ -2,6 +2,7 @@
 // What the simulated PC of sim.cpp has, and what the driver did with it.
 #pragma once
 #include "gen3_hw.hxx"
+#include <map>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,10 @@ struct SIM
     bool     Is4;           // The 4 series
     bool     HeadStuck;     // Its ring keeps the old head until it has an address
     int      Senses;        // Looks at VGA since the last answer
+    std::map<ULONG, ULONG> Config; // Slot << 8 | offset. Empty for a BIOS that sets up the flush page
+    std::vector<ULONG> Probed;     // Addresses in it that the driver mapped
+    ULONG    Answers;       // The one of them where something is
+    ULONGLONG MemoryEnd;    // Of a second range at 4 GB, zero for none
 };
 extern SIM Sim;
 

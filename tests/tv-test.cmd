@@ -13,5 +13,5 @@ cl /nologo /MP4 /W3 /wd4005 /Od /EHsc /DAMD64 /D_AMD64_ /D_WIN64 /DNDEBUG /DWINV
  /I"%root%\tests" /I"%root%\kmd\core" /I"%hw%" /I"%hw%\gen3" /I"%hw%\gen4" /I"%root%\common" /Fo"%out%\\" /Fe"%out%\tv-test.exe" ^
  "%root%\tests\tv-test.cpp" "%root%\tests\sim.cpp" /Tp"%hw%\gen3\gen3_cursor.cxx" /Tp"%hw%\gen3\gen3_hw.cxx" /Tp"%hw%\gen3\gen3_overlay.cxx" ^
  /Tp"%hw%\gen3\gen3_panel.cxx" /Tp"%hw%\gen3\gen3_power.cxx" /Tp"%hw%\gen3\gen3_render.cxx" /Tp"%hw%\gen3\gen3_sdvo.cxx" /Tp"%hw%\gen3\gen3_tv.cxx" /Tp"%hw%\gen4\gen4_cursor.cxx" /Tp"%hw%\gen4\gen4_dvi.cxx" /Tp"%hw%\gen4\gen4_hw.cxx" ^
- /Tp"%hw%\gen4\gen4_panel.cxx" /Tp"%hw%\gen4\gen4_power.cxx" /Tp"%hw%\intel_hw.cxx" /Tp"%hw%\intel_edid.cxx" || exit /b 1
+ /Tp"%hw%\gen4\gen4_panel.cxx" /Tp"%hw%\gen4\gen4_power.cxx" /Tp"%hw%\gen4\gen4_render.cxx" /Tp"%hw%\intel_hw.cxx" /Tp"%hw%\intel_edid.cxx" || exit /b 1
 "%out%\tv-test.exe" %*

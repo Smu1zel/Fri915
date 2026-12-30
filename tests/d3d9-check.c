@@ -846,6 +846,49 @@ static void deleted_shader_checks(void)
    IDirect3DSurface9_Release(source);
 }
 
+/* The registers of a vertex shader may leave some out, as those of the desktop compositor do. */
+static void input_checks(void)
+{
+   static const DWORD vs_code[] = {0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, /* dcl_position v0 */
+      0x0200001f, 0x80020005, 0x900f0002, 0x0200001f, 0x80050005, 0x900f0005, /* dcl_texcoord2 v2, dcl_texcoord5 v5 */
+      0x02000001, 0xc00f0000, 0x90e40000, 0x02000001, 0xe00f0001, 0x90e40002, /* mov oPos, v0; mov oT1, v2 */
+      0x02000001, 0xe00f0003, 0x90e40005, 0x0000ffff}; /* mov oT3, v5 */
+   static const DWORD ps_code[] = {0xffff0200, 0x0200001f, 0x80000000, 0xb00f0001, 0x0200001f, 0x80000000, 0xb00f0003,
+      0x02000001, 0x800f0000, 0xb0e40001, 0x03000002, 0x800f0000, 0x80e40000, 0xb0e40003, /* t1 + t3 */
+      0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff};
+   static const D3DVERTEXELEMENT9 elements[] = {
+      {0, 0, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_POSITION, 0}, {0, 16, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 1},
+      {0, 32, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 2}, {0, 48, D3DDECLTYPE_D3DCOLOR, 0, D3DDECLUSAGE_TEXCOORD, 5},
+      D3DDECL_END()};
+   static const struct { float position[4], unused[4], color[4]; DWORD other; } v[3] = {
+      {{-1, 1, .5f, 1}, {1, 1, 1, 1}, {1, .4f, 0, 1}, 0xff000099}, {{3, 1, .5f, 1}, {1, 1, 1, 1}, {1, .4f, 0, 1}, 0xff000099},
+      {{-1, -3, .5f, 1}, {1, 1, 1, 1}, {1, .4f, 0, 1}, 0xff000099}};
+   begin("vertex shader inputs with gaps");
+   IDirect3DVertexShader9 *vs = NULL;
+   IDirect3DPixelShader9 *ps = NULL;
+   IDirect3DVertexDeclaration9 *declaration = NULL;
+   OK(IDirect3DDevice9_CreateVertexShader(dev, vs_code, &vs));
+   OK(IDirect3DDevice9_CreatePixelShader(dev, ps_code, &ps));
+   OK(IDirect3DDevice9_CreateVertexDeclaration(dev, elements, &declaration));
+   if (!vs || !ps || !declaration) return;
+   clear(0);
+   OK(IDirect3DDevice9_BeginScene(dev));
+   OK(IDirect3DDevice9_SetVertexDeclaration(dev, declaration));
+   OK(IDirect3DDevice9_SetVertexShader(dev, vs));
+   OK(IDirect3DDevice9_SetPixelShader(dev, ps));
+   OK(IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, 1, v, sizeof(v[0])));
+   OK(IDirect3DDevice9_SetVertexShader(dev, NULL));
+   OK(IDirect3DDevice9_SetPixelShader(dev, NULL));
+   rect(0, 0, 50, 50, .5f, 0xff00ff00);
+   OK(IDirect3DDevice9_EndScene(dev));
+   fetch();
+   is(200, 200, 0xff6699);
+   is(20, 20, 0x00ff00);
+   IDirect3DVertexDeclaration9_Release(declaration);
+   IDirect3DPixelShader9_Release(ps);
+   IDirect3DVertexShader9_Release(vs);
+}
+
 static void pump(void)
 {
    MSG m;
@@ -986,6 +1029,8 @@ int main(int argc, char **argv)
    if (SUCCEEDED(open_device())) {
       draw_checks();
       deleted_shader_checks();
+      defaults();
+      input_checks();
       defaults();
       format_checks();
       defaults();

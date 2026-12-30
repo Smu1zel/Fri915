@@ -189,9 +189,9 @@ static void video()
     input.VideoDesc.SampleWidth = VIDEO_W;
     input.VideoDesc.SampleHeight = VIDEO_H;
     input.VideoDesc.Format = (D3DDDIFORMAT)imc3;
-    expect(video_caps(D3DDDICAPS_GETDECODEGUIDCOUNT, NULL) == tiles, "decoders");
-    expect(video_caps(D3DDDICAPS_GETDECODERTFORMATCOUNT, &motion) == tiles, "decoder formats");
-    expect(video_caps(D3DDDICAPS_GETDECODECONFIGURATIONCOUNT, &input) == tiles, "decoder settings");
+    expect(video_caps(D3DDDICAPS_GETDECODEGUIDCOUNT, NULL) == (tiles && !gen4), "decoders");
+    expect(video_caps(D3DDDICAPS_GETDECODERTFORMATCOUNT, &motion) == (tiles && !gen4), "decoder formats");
+    expect(video_caps(D3DDDICAPS_GETDECODECONFIGURATIONCOUNT, &input) == (tiles && !gen4), "decoder settings");
     input.VideoDesc.SampleWidth = 2048;
     expect(!video_caps(D3DDDICAPS_GETDECODECONFIGURATIONCOUNT, &input), "decoder for 128 macroblocks");
     DXVADDI_VIDEODESC desc = {};
@@ -209,7 +209,7 @@ static void video()
     cd.VideoDesc.SampleHeight = VIDEO_H;
     cd.pConfig = &settings;
     const HRESULT made = f.pfnCreateDecodeDevice(dev, &cd);
-    expect(SUCCEEDED(made) == tiles, "create: %08lx", (unsigned long)made);
+    expect(SUCCEEDED(made) == (tiles && !gen4), "create: %08lx", (unsigned long)made);
     HANDLE frames = create(imc3, 2, FLAG(DecodeRenderTarget),
                            {surf(VIDEO_W, VIDEO_H), surf(VIDEO_W, VIDEO_H), surf(VIDEO_W, VIDEO_H)});
     if (SUCCEEDED(made))

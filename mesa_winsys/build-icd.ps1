@@ -109,7 +109,7 @@ try {
     $options = @('-Dgallium-nine=true', "-Dgallium-d3d9umd-kmd-include=$common",
         "-Dgallium-d3d9umd-kit-include=['$k/um','$k/shared']",
         '--buildtype=release', '-Db_ndebug=true', '-Dprefer_static=true', '--wrap-mode=nodownload',
-        '-Dplatforms=windows', '-Dgallium-drivers=i915,softpipe', '-Dvulkan-drivers=[]', '-Dllvm=disabled',
+        '-Dplatforms=windows', '-Dgallium-drivers=i915,crocus,softpipe', '-Dvulkan-drivers=[]', '-Dllvm=disabled',
         '-Dmin-windows-version=7', '-Dglx=disabled', '-Degl=disabled', '-Dgles1=disabled', '-Dgles2=disabled',
         '-Dxmlconfig=disabled', '-Dzstd=disabled', '-Dshared-glapi=enabled', '-Dlibunwind=disabled',
         '-Dgallium-extra-hud=false', "-Dc_args=$compile", "-Dcpp_args=$compile", "-Dc_link_args=$link", "-Dcpp_link_args=$link")

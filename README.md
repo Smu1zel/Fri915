@@ -4,7 +4,7 @@
   <img src="repo_assets/gma900.png" alt="GMA 900" width="640">
 </p>
 
-Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 (1.0 on Vista) graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150). Support for the next generation (GMA 3000, X3000, X3100, X3500, X4500, 4500MHD) has begun, see below.
+Fri915 (fry-i915 or free-915; take your pick) is a fully open-source, 3D-accelerated, WDDM 1.1 (1.0 on Vista) graphics driver for the Intel i915 graphics hardware series (GMA 900, 950, 3100, 3150). The next generation (GMA 3000, X3000, X3100, X3500, X4500, 4500MHD) works on one PC so far, see below.
 
 ## Why?
 Intel's proprietary drivers for this series of hardware are notorious for being pretty poor. The final ones removed whatever OpenGL support they had (GL 1.4), their vertex shader emulation is slow, Windows 10 and 11 have DWM consume half the CPU and crash when opening the Microsoft Store, the GMA 900 is stranded on an even worse XPDM driver, I could go on.
@@ -32,9 +32,11 @@ With the advent of new artificial intelligence technologies, could a small team 
 ## Current Limitations & Roadmap
 
 ### Gen 4 (GMA 3000, X3000, X3100, X3500, X4500, 4500MHD)
-The kernel driver has a backend for the 965 family (946GZ, Q963/Q965, G965, G35, GM965, GME965) and the 4 series (G41, G43, G45, Q43, Q45, B43, GM45) in `kmd/hw/gen4`. **It runs on one real PC so far:** a Dell OptiPlex 780 (Q45) with Windows 7 x64 and an HDMI monitor at its DisplayPort socket, through a passive adapter. All its modes, the hardware cursor, gamma, own timings and sleep work there. The other chips, and on the Q45 also VGA, two monitors, hotplug and GPU reset, have only run against a simulated chip (`tests/gen4-test.cmd`). Try those only on a test system that you can recover without a picture.
-* **Written:** Setting modes on VGA, DVI (SDVO cards, and the DVI and HDMI sockets of 4 series boards) and laptop panels, two monitors, the hardware cursor, panel brightness, monitor hotplug, sleep, GPU reset, and 2D copies and fills.
-* **Missing:** Everything that needs the 3D engine: Direct3D, OpenGL, GDI acceleration, rotation, and scaled copies. Also the video overlay, TV output, the power saving options, and an external monitor on a laptop. Without Direct3D there is no Aero, and how Windows 8 and later behave is unknown.
+The 965 family (946GZ, Q963/Q965, G965, G35, GM965, GME965) and the 4 series (G41, G43, G45, Q43, Q45, B43, GM45) have a backend of their own in `kmd/hw/gen4`, and Mesa's `crocus` driver for 3D. **It runs on one real PC so far:** a Dell OptiPlex 780 (Q45) with Windows 7 x64 and an HDMI monitor at its DisplayPort socket, through a passive adapter. There, all modes, the hardware cursor, gamma, own timings, sleep, OpenGL, Direct3D 9, Aero, and the recovery from a hanging GPU work. The other chips, and on the Q45 also VGA, two monitors and hotplug, have only run against a simulated chip (`tests/gen4-test.cmd`). Try those only on a test system that you can recover without a picture.
+* **Written:** Setting modes on VGA, DVI (SDVO cards, and the DVI and HDMI sockets of 4 series boards) and laptop panels, two monitors, the hardware cursor, panel brightness, monitor hotplug, sleep, GPU reset, 2D copies and fills, OpenGL, and Direct3D 9 with Shader Model 2 for 32-bit and 64-bit programs.
+* **Missing:** GDI acceleration (Windows therefore calls the driver WDDM 1.0), rotation, scaled and converted copies by the kernel driver (a 32-bit Direct3D window on a 16-bit desktop fails), color keys of textures (some games for DirectX 7 and older), Shader Model 3, occlusion queries, MPEG-2 decoding, the video overlay, TV output, the power saving options, and an external monitor on a laptop.
+* **965 family:** No 3D if the PC has memory above the 4 GB boundary.
+* **Shaders:** The kernel driver checks the commands of programs, but not what their shaders do. A shader that never ends makes Windows reset the GPU.
 * **4 series:** Real DisplayPort monitors stay black. The socket works with a passive adapter to HDMI or DVI. HDMI has no sound. Of two DVI or HDMI sockets, only the one with a monitor at startup is used.
 
 ### Planned / Open Items

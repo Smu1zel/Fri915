@@ -622,7 +622,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             RtlZeroMemory(pDriverCaps, CapsSize);
 
             pDriverCaps->HighestAcceptableAddress.QuadPart = IntelHighestAddress(&m_HwDevice);
-            pDriverCaps->MaxAllocationListSlotId = IGFX_EXEC_MAX_RELOCS;
+            pDriverCaps->MaxAllocationListSlotId = IntelMaxRelocs(&m_HwDevice);
             pDriverCaps->ApertureSegmentCommitLimit = m_HwDevice.VidMmApertureSize;
             // Windows draws larger pointers itself.
             if (m_HwDevice.Pipes[0].CursorCpuBase != NULL)
@@ -750,6 +750,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
                 Info->Features = (IntelHasUnfencedTiles(&m_HwDevice) ? IGFX_FEATURE_TILES | IGFX_FEATURE_PICTURES : 0) |
                                  (IntelHasVideo(&m_HwDevice) ? IGFX_FEATURE_VIDEO : 0) |
                                  (m_HwDevice.OverlayPage != NULL ? IGFX_FEATURE_OVERLAY : 0) |
+                                 (IntelHasStateStreams(&m_HwDevice) ? IGFX_FEATURE_STATE | m_HwDevice.Swizzle << IGFX_FEATURE_SWIZZLE_SHIFT : 0) |
                                  (m_HwDevice.Fixed ? IGFX_FEATURE_SCALED : 0);
             if (pQueryAdapterInfo->OutputDataSize >= sizeof(IGFX_ADAPTER_STATS))
             {

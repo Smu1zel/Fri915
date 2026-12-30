@@ -57,6 +57,7 @@ Notes:
 #include "gen4_cursor.hxx"
 #include "gen4_dvi.hxx"
 #include "gen4_power.hxx"
+#include "gen4_render.hxx"
 #include "../gen3/gen3_blt.hxx"
 #include "../gen3/gen3_sdvo.hxx"
 #include "../gen3/gen3_timing.hxx"
@@ -203,6 +204,12 @@ static NTSTATUS Gen4InitRingBuffer(_Inout_ INTEL_HW_DEVICE* Dev)
         (VOID)READ_REGISTER_ULONG(Pte);
         Dev->HwsHwAddress = GEN3_GTT_HWS_OFFSET;
     }
+    else
+    {
+        // Only for the writes of PIPE_CONTROL, which know no physical addresses
+        WRITE_REGISTER_ULONG(&Dev->GttBase[GEN3_GTT_HWS_OFFSET >> PAGE_SHIFT], Dev->HwsHwAddress | GEN3_GTT_PTE_VALID);
+        (VOID)READ_REGISTER_ULONG(&Dev->GttBase[GEN3_GTT_HWS_OFFSET >> PAGE_SHIFT]);
+    }
 
     // 2. The ring, in the page table at +8 MB
     Dev->RingMdl = Gen4AllocatePages(GEN3_RING_SIZE, 0);
@@ -269,6 +276,9 @@ VOID Gen4ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelWrite32(Dev, INTEL_REG_PRB0_CTL, RingCtl);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
     IntelWrite32(Dev, GEN4_REG_MI_MODE, GEN4_MI_MODE_VS_TIMER << GEN3_MASK_SHIFT | GEN4_MI_MODE_VS_TIMER);
+    IntelWrite32(Dev, INTEL_REG_CACHE_MODE_0, IntelIs4Series(Dev) ?
+                     GEN4_CACHE_NO_PIPELINED_FLUSH << GEN3_MASK_SHIFT | GEN4_CACHE_NO_PIPELINED_FLUSH :
+                     GEN4_CACHE_RC_OP_FLUSH << GEN3_MASK_SHIFT);
 
     // Laptops: finish writes to memory while the processor sleeps deeply. Without this the fences
     // could stay behind until something else wakes it.
@@ -301,6 +311,49 @@ static VOID Gen4ReadState(_In_ const INTEL_HW_DEVICE* Dev, _Out_ INTEL_GPU_STATE
     for (ULONG i = 0; i < RTL_NUMBER_OF(State->Ring); ++i)
         State->Ring[i] = Dev->RingCpuBase[(Head + 4 - RTL_NUMBER_OF(State->Ring) + i) &
                                           (GEN3_RING_MASK / sizeof(ULONG))];
+    for (ULONG i = 0; i + 4 < RTL_NUMBER_OF(State->Ring); ++i)
+        if (State->Ring[i] == (GEN3_MI_BATCH_BUFFER_START | GEN4_MI_BATCH_NON_SECURE)) State->BatchAddress = State->Ring[i + 1] & ~3u;
+    if (!State->BatchAddress || State->BatchAddress > Dev->ApertureSize - sizeof(State->Batch)) return;
+    PHYSICAL_ADDRESS Phys = Dev->AperturePhys;
+    Phys.QuadPart += State->BatchAddress;
+    volatile ULONG* Batch = (volatile ULONG*)MmMapIoSpace(Phys, sizeof(State->Batch), MmWriteCombined);
+    if (!Batch) return;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(State->Batch); ++i) State->Batch[i] = Batch[i];
+    MmUnmapIoSpace((PVOID)Batch, sizeof(State->Batch));
+}
+
+// With two channels the memory controller takes more address bits into account than the number 6 to choose
+// between them. The GPU knows that when it writes tiles, and a processor that reads them has to know it too.
+static VOID Gen4DetectSwizzle(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    ULONG X = IGFX_SWIZZLE_NONE, Y = IGFX_SWIZZLE_NONE;
+    if (Dev->ChipInfo->IsMobile)
+    {
+        const ULONG Dcc = IntelRead32(Dev, GEN4_REG_DCC);
+        if (Dcc == 0xFFFFFFFFu || (IntelIs4Series(Dev) && !(IntelRead32(Dev, GEN4_REG_DCC2) & GEN4_DCC2_NOT_ENHANCED))) X = Y = IGFX_SWIZZLE_UNKNOWN;
+        else if ((Dcc & GEN4_DCC_CHANNELS_MASK) == GEN4_DCC_INTERLEAVED)
+        {
+            const bool Plain = (Dcc & GEN4_DCC_XOR_DISABLE) != 0;
+            const bool Bit11 = !Plain && !(Dcc & GEN4_DCC_XOR_BIT_17);
+            X = Plain ? IGFX_SWIZZLE_9_10 : Bit11 ? IGFX_SWIZZLE_9_10_11 : IGFX_SWIZZLE_UNKNOWN;
+            Y = Plain ? IGFX_SWIZZLE_9 : Bit11 ? IGFX_SWIZZLE_9_11 : IGFX_SWIZZLE_UNKNOWN;
+        }
+    }
+    else
+    {
+        // The end of the last row in both channels
+        const ULONG First = IntelRead32(Dev, GEN4_REG_C0DRB3 & ~3u) >> 16, Second = IntelRead32(Dev, GEN4_REG_C1DRB3 & ~3u) >> 16;
+        if (First == Second)
+        {
+            X = IGFX_SWIZZLE_9_10;
+            Y = IGFX_SWIZZLE_9;
+        }
+        IGFX_LOG_INFO("Memory rows end at %04X and %04X", First, Second);
+    }
+    Dev->Swizzle = X | Y << 4;
+    IGFX_LOG_INFO("Bit 6 of tiles: X %lu, Y %lu", X, Y);
 }
 
 // CPU writes to system memory can linger in the host bridge, where the GPU does
@@ -335,6 +388,84 @@ VOID Gen4RestoreChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev)
     HalSetBusDataByOffset(PCIConfiguration, 0, 0, &Value[0], 0x70, 4);
 }
 
+static ULONG Gen4ReadConfig(_In_ ULONG Device, _In_ ULONG Function, _In_ ULONG Offset)
+{
+    PAGED_CODE();
+
+    ULONG Value = 0;
+    PCI_SLOT_NUMBER Slot;
+    Slot.u.AsULONG = 0;
+    Slot.u.bits.DeviceNumber = Device;
+    Slot.u.bits.FunctionNumber = Function;
+#pragma warning(suppress : 4996)
+    return HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &Value, Offset, sizeof(Value)) == sizeof(Value) ? Value : 0xFFFFFFFFu;
+}
+
+// Marks the pages of a 64 KB block that a range of addresses touches.
+static __inline VOID Gen4TakePages(_Inout_ ULONG* Taken, _In_ ULONG Block, _In_ ULONG Address, _In_ ULONG Pages)
+{
+    Address &= ~(PAGE_SIZE - 1);
+    for (ULONG i = 0; i < Pages; ++i, Address += PAGE_SIZE)
+        if ((Address & 0xFFFF0000u) == Block) *Taken |= 1u << (Address >> PAGE_SHIFT & 15);
+}
+
+// For a 965 whose BIOS leaves the flush page to the driver. The chipset has
+// windows of its own close together, in a block that no device is moved to. This takes a page there that
+// is not part of them or of a device, and where nothing answers. Zero if there is none.
+static ULONG Gen4FindFlushPage()
+{
+    PAGED_CODE();
+
+    const ULONG Port = Gen4ReadConfig(0, 0, GEN4_PCI_EPBAR);
+    if (!(Port & 1) || Port == 0xFFFFFFFFu || Port < 0xF0000000u || Gen4ReadConfig(0, 0, GEN4_PCI_EPBAR + 4)) return 0;
+    const ULONG Block = Port & 0xFFFF0000u;
+    ULONG Taken = 0;
+    Gen4TakePages(&Taken, Block, Port, 1);
+    Gen4TakePages(&Taken, Block, Gen4ReadConfig(0, 0, GEN4_PCI_MCHBAR), 4);
+    Gen4TakePages(&Taken, Block, Gen4ReadConfig(0, 0, GEN4_PCI_DMIBAR), 1);
+    Gen4TakePages(&Taken, Block, Gen4ReadConfig(31, 0, GEN4_PCI_RCBA), 4);
+    for (ULONG Device = 0; Device < PCI_MAX_DEVICES; ++Device)
+        for (ULONG Function = 0; Function < PCI_MAX_FUNCTION; ++Function)
+        {
+            if ((Gen4ReadConfig(Device, Function, 0) & 0xFFFF) == 0xFFFF) continue;
+            const ULONG Bars = (Gen4ReadConfig(Device, Function, 0xC) >> 16 & 0x7F) ? 2 : 6; // A bridge has two.
+            for (ULONG i = 0; i < Bars; ++i)
+            {
+                const ULONG Bar = Gen4ReadConfig(Device, Function, 0x10 + i * 4);
+                if (!(Bar & 1)) Gen4TakePages(&Taken, Block, Bar, 1);
+            }
+        }
+
+    for (ULONG i = 1; i < 16; ++i)
+    {
+        const ULONG Index = ((Port >> PAGE_SHIFT) + i) & 15;
+        if (Taken >> Index & 1) continue;
+        PHYSICAL_ADDRESS Phys;
+        Phys.QuadPart = Block | Index << PAGE_SHIFT;
+        volatile ULONG* const Map = (volatile ULONG*)MmMapIoSpace(Phys, PAGE_SIZE, MmNonCached);
+        if (Map == NULL) return 0;
+        BOOLEAN Free = TRUE;
+        for (ULONG j = 0; Free && j < PAGE_SIZE / sizeof(ULONG); j += 16) Free = READ_REGISTER_ULONG(&Map[j]) == 0xFFFFFFFFu;
+        MmUnmapIoSpace((PVOID)Map, PAGE_SIZE);
+        if (Free) return Phys.LowPart;
+    }
+    return 0;
+}
+
+// Is there memory that the page table does not reach?
+static BOOLEAN Gen4MemoryBeyond(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    PPHYSICAL_MEMORY_RANGE const Ranges = MmGetPhysicalMemoryRanges();
+    if (Ranges == NULL) return !IntelIs4Series(Dev);
+    BOOLEAN Beyond = FALSE;
+    for (ULONG i = 0; Ranges[i].NumberOfBytes.QuadPart != 0; ++i)
+        if ((ULONGLONG)(Ranges[i].BaseAddress.QuadPart + Ranges[i].NumberOfBytes.QuadPart - 1) > IntelHighestAddress(Dev)) Beyond = TRUE;
+    ExFreePool(Ranges);
+    return Beyond;
+}
+
 static VOID Gen4InitChipsetFlush(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
@@ -342,6 +473,18 @@ static VOID Gen4InitChipsetFlush(_Inout_ INTEL_HW_DEVICE* Dev)
     ULONG Value[2];
     Dev->ChipsetFlushPage = NULL;
     Gen4GetChipsetFlush(Value);
+    const ULONG Page = (Value[0] & 1) || IntelIs4Series(Dev) ? 0 : Gen4FindFlushPage(); // The 4 series has no such register.
+    if (Page)
+    {
+        // The enable bit is in the low half, so that goes last.
+        ULONG Wanted[2] = { Page | 1, 0 };
+#pragma warning(suppress : 4996)
+        HalSetBusDataByOffset(PCIConfiguration, 0, 0, &Wanted[1], 0x74, 4);
+#pragma warning(suppress : 4996)
+        HalSetBusDataByOffset(PCIConfiguration, 0, 0, &Wanted[0], 0x70, 4);
+        Gen4GetChipsetFlush(Value);
+        IGFX_LOG_INFO("The BIOS has set up no chipset flush page, wanted %08X", Page);
+    }
     if ((Value[0] & 1) && (Value[0] & ~(PAGE_SIZE - 1)))
     {
         PHYSICAL_ADDRESS Phys;
@@ -350,8 +493,8 @@ static VOID Gen4InitChipsetFlush(_Inout_ INTEL_HW_DEVICE* Dev)
         Dev->ChipsetFlushPage = (volatile ULONG*)MmMapIoSpace(Phys, PAGE_SIZE, MmNonCached);
     }
     IGFX_LOG_INFO("Chipset flush page %08X%08X mapped=%p", Value[1], Value[0], Dev->ChipsetFlushPage);
-    if (Dev->ChipsetFlushPage == NULL)
-        IGFX_LOG_ERR("The BIOS has set up no chipset flush page. The GPU may miss the latest writes");
+    if (Dev->ChipsetFlushPage == NULL && !IntelIs4Series(Dev))
+        IGFX_LOG_ERR("There is no chipset flush page. The GPU may miss the latest writes");
 }
 
 // Some units of these chips lose work when their clock stops.
@@ -547,8 +690,11 @@ static NTSTATUS Gen4Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
         return Status;
     }
 
+    Dev->MemoryBeyond = Gen4MemoryBeyond(Dev);
+    if (Dev->MemoryBeyond) IGFX_LOG_WARN("There is memory above 4 GB, which this chip does not reach. No 3D");
     Gen4InitChipsetFlush(Dev);
     Gen4InitClockGating(Dev);
+    Gen4DetectSwizzle(Dev);
     Dev->CoreClockKHz = Dev->ChipInfo->IsMobile ? 320000 : 400000;
     Gen4DetectOutput(Dev);
     Gen4InitPipes(Dev);
@@ -1547,16 +1693,39 @@ static BOOLEAN Gen4MustHold(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P,
     return FALSE;
 }
 
+// Starts a stream of a program, and waits until all that it drew is in memory. What the chip remembers
+// of other streams goes first. That takes a while, and the only way to wait for it are writes and
+// many more flushes, as in Linux.
+static VOID Gen4EmitStream(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Address)
+{
+    const ULONG Forget = GEN3_MI_FLUSH | GEN4_MI_FLUSH_PROGRAMS | (IntelIs4Series(Dev) ? GEN4_MI_FLUSH_POINTERS : 0);
+    Gen4RingEmit(Dev, Forget);
+    for (ULONG i = 0; i < 2; ++i)
+    {
+        Gen4RingEmit(Dev, GEN4_PIPE_CONTROL_WRITE);
+        Gen4RingEmit(Dev, (GEN3_GTT_HWS_OFFSET + GEN4_HWS_SCRATCH_INDEX * sizeof(ULONG)) | GEN4_PIPE_CONTROL_GTT);
+        Gen4RingEmit(Dev, 0);
+        Gen4RingEmit(Dev, 0);
+        for (ULONG j = 0; i == 0 && j < GEN4_LATENCY_FLUSHES; ++j) Gen4RingEmit(Dev, GEN3_MI_FLUSH);
+    }
+    Gen4RingEmit(Dev, Forget);
+    Gen4RingEmit(Dev, GEN3_MI_BATCH_BUFFER_START | GEN4_MI_BATCH_NON_SECURE);
+    Gen4RingEmit(Dev, Address);
+    Gen4RingEmit(Dev, GEN3_MI_FLUSH);
+    Gen4RingEmit(Dev, GEN3_MI_NOOP);
+}
+
 static NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_opt_ const INTEL_BLT* Blt, _In_ ULONG FenceSlot)
 {
     if (!Dev->RingInitialized || (Dev->RingCpuBase == NULL) || (Dev->MmioBase == NULL))
     {
         return STATUS_DEVICE_NOT_READY;
     }
+    const bool Exec = Blt && Blt->RenderOp == INTEL_RENDER_EXEC;
     // The core offers nothing of this kind here. If it comes anyway, then only its fence counts.
-    if (Blt && (Blt->RenderOp || Blt->Copy == INTEL_BLT_STRETCH))
+    if (Blt && !Exec && (Blt->RenderOp || Blt->Copy == INTEL_BLT_STRETCH))
     {
-        IGFX_LOG_ERR("Gen4SubmitPacket: no 3D pipeline for fence %lu", FenceId);
+        IGFX_LOG_ERR("Gen4SubmitPacket: fence %lu wants something that only Gen 3 can do", FenceId);
         Blt = NULL;
     }
 
@@ -1570,7 +1739,7 @@ static NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceI
     }
 
     // Pad before wrapping so no instruction straddles the end of PRB0.
-    const ULONG Bytes = Gen3SubmissionBytes(Blt);
+    const ULONG Bytes = Exec ? Gen3SubmissionBytes(NULL) + GEN4_STREAM_WORDS * sizeof(ULONG) : Gen3SubmissionBytes(Blt);
     const ULONG Pad = Gen3WrapBytes(Dev->RingTail, Bytes);
     for (ULONG Spin = 0; ; ++Spin)
     {
@@ -1592,7 +1761,8 @@ static NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceI
     }
 
     for (ULONG i = 0; i < Pad; i += 4) Gen4RingEmit(Dev, GEN3_MI_NOOP);
-    if (Blt && Blt->Count)
+    if (Exec) Gen4EmitStream(Dev, Blt->ExecAddress);
+    else if (Blt && Blt->Count)
     {
         // The blitter takes the same commands as on Gen 3.
         for (ULONG i = 0; i < Blt->Count; ++i)
@@ -1741,7 +1911,7 @@ static ULONG Gen4ReadCompletedFence(_In_ const INTEL_HW_DEVICE* Dev)
 
 #pragma code_seg(pop)
 
-// What is NULL needs the 3D pipeline, the overlay, or has not been written for these chips.
+// What is NULL has not been written for these chips.
 static const INTEL_HW_OPS g_Gen4HwOps =
 {
     Gen4Init,
@@ -1790,8 +1960,8 @@ static const INTEL_HW_OPS g_Gen4HwOps =
     NULL, // SavePower
     NULL, // BatchValid
     NULL, // OverlayValid
-    NULL, // LayoutStream
-    NULL, // FinishStream
+    Gen4LayoutStream,
+    Gen4FinishStream,
     NULL  // RenderGdi
 };
 

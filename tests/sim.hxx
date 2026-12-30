@@ -31,7 +31,7 @@ void SimWait(LONGLONG Microseconds);
 PVOID SimMap(PHYSICAL_ADDRESS Address, SIZE_T Size);
 PMDL SimPages(SIZE_T Size);
 LARGE_INTEGER SimCounter(LARGE_INTEGER* Frequency);
-ULONG SimBridge(ULONG* Value, ULONG Length);
+ULONG SimBridge(ULONG Slot, ULONG* Value, ULONG Offset, ULONG Length);
 ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length);
 
 #undef DbgPrintEx
@@ -64,6 +64,7 @@ ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length);
 #undef MmAllocateContiguousMemorySpecifyCache
 #undef MmFreeContiguousMemorySpecifyCache
 #undef MmGetPhysicalAddress
+#undef MmGetPhysicalMemoryRanges
 #undef ExAllocatePoolWithTag
 #undef ExFreePoolWithTag
 #undef ExFreePool
@@ -100,12 +101,14 @@ ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length);
 #define MmAllocateContiguousMemorySpecifyCache(Size, ...) calloc(1, Size)
 #define MmFreeContiguousMemorySpecifyCache(Address, ...) free(Address)
 #define MmGetPhysicalAddress(Address) SimPhysical()
+#define MmGetPhysicalMemoryRanges SimMemory
 #define ExAllocatePoolWithTag(Type, Size, Tag) malloc(Size)
 #define ExFreePoolWithTag(Address, Tag) free(Address)
 #define ExFreePool(Address) free(Address)
-#define HalGetBusDataByOffset(Type, Bus, Slot, Data, Offset, Length) SimBridge((ULONG*)(Data), Length)
+#define HalGetBusDataByOffset(Type, Bus, Slot, Data, Offset, Length) SimBridge(Slot, (ULONG*)(Data), Offset, Length)
 #define HalSetBusDataByOffset(Type, Bus, Slot, Data, Offset, Length) SimSetConfig(Slot, Data, Offset, Length)
 
+PPHYSICAL_MEMORY_RANGE SimMemory();
 inline PHYSICAL_ADDRESS SimPhysical()
 {
     PHYSICAL_ADDRESS Address;
