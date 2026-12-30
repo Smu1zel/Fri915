@@ -46,9 +46,6 @@ BASIC_DISPLAY_DRIVER::BASIC_DISPLAY_DRIVER(_In_ DEVICE_OBJECT* pPhysicalDeviceOb
     m_SavingThread = NULL;
     m_SavingStop = FALSE;
     KeInitializeEvent(&m_SavingEvent, SynchronizationEvent, FALSE);
-    ExInitializeFastMutex(&m_DesktopMutex);
-    RtlZeroMemory(m_Desktops, sizeof(m_Desktops));
-    RtlZeroMemory(m_DesktopLeft, sizeof(m_DesktopLeft));
 
 }
 

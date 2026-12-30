@@ -58,58 +58,31 @@ static ULONG GetBppForD3dFormat(_In_ D3DDDIFORMAT Format)
 
 // Largest side of a surface. Keeps the size of one with 32 bits per pixel below 4 GB.
 #define IGFX_MAX_SIDE 32767u
-#define DESKTOP_REMEMBER (10 * 10000000ull) // 10 seconds
 
 #pragma code_seg("PAGE")
 
-// Must a window of this size live in system memory instead of a texture?
+// Must windows live in system memory instead of a texture?
 //
 // One that is larger than a texture, 2048 on Gen 3, always does. If it had a texture before, the
-// compositor of Windows 7 goes on showing the old area only, so it must not have had one:
-// - While both monitors together are larger than a texture, any window can become so. Then none gets one.
-// - The background grows when a second monitor comes, so it never gets one. It has the size of everything
-//   that Windows shows on both monitors, now or a few seconds ago, as Windows first asks for one with the
-//   old size after a mode change.
+// compositor of Windows 7 goes on showing the old area only, so it must not have had one. While both
+// monitors together are larger than a texture, any window can become so. Then none gets one, and Windows
+// asks again for all of them when a monitor comes or goes, also for the background.
 // The textures of Gen 4 are large enough for any two monitors.
-BOOLEAN BASIC_DISPLAY_DRIVER::IsMemoryWindow(ULONG Width, ULONG Height)
+BOOLEAN BASIC_DISPLAY_DRIVER::AreMemoryWindows()
 {
     PAGED_CODE();
 
     if (ChildCount() < 2 || IntelHasStateStreams(&m_HwDevice)) return FALSE;
-    IGFX_DESKTOP Now = { 0, 0, 0, 0 };
+    ULONG SumX = 0, SumY = 0;
     for (ULONG i = 0; i < m_HwDevice.PipeCount; ++i)
     {
         if (!TargetsOf(i)) continue;
         const CURRENT_BDD_MODE& Mode = m_CurrentModes[i];
         const BOOLEAN Turned = TurnsOf(Mode.Rotation) & 1;
-        const ULONG X = Turned ? Mode.SrcModeHeight : Mode.SrcModeWidth, Y = Turned ? Mode.SrcModeWidth : Mode.SrcModeHeight;
-        Now.SumX += X;
-        Now.SumY += Y;
-        Now.MaxX = max(Now.MaxX, X);
-        Now.MaxY = max(Now.MaxY, Y);
+        SumX += Turned ? Mode.SrcModeHeight : Mode.SrcModeWidth;
+        SumY += Turned ? Mode.SrcModeWidth : Mode.SrcModeHeight;
     }
-
-    BOOLEAN Found = FALSE;
-    const ULONGLONG Time = KeQueryInterruptTime();
-    ExAcquireFastMutex(&m_DesktopMutex);
-    ULONG Place = 0;
-    while (Place < RTL_NUMBER_OF(m_Desktops) - 1 && RtlCompareMemory(&m_Desktops[Place], &Now, sizeof(Now)) != sizeof(Now)) ++Place;
-    if (Place) m_DesktopLeft[0] = Time;
-    for (; Place; --Place)
-    {
-        m_Desktops[Place] = m_Desktops[Place - 1];
-        m_DesktopLeft[Place] = m_DesktopLeft[Place - 1];
-    }
-    m_Desktops[0] = Now;
-    for (ULONG i = 0; i < RTL_NUMBER_OF(m_Desktops) && !Found; ++i)
-    {
-        if (i && Time - m_DesktopLeft[i] > DESKTOP_REMEMBER) continue;
-        // Monitors always touch, side by side or one above the other.
-        const IGFX_DESKTOP& d = m_Desktops[i];
-        Found = (Width == d.SumX && Height >= d.MaxY && Height <= d.SumY) || (Height == d.SumY && Width >= d.MaxX && Width <= d.SumX);
-    }
-    ExReleaseFastMutex(&m_DesktopMutex);
-    return Found || Now.SumX > INTEL_BLT_STRETCH_SIDE || Now.SumY > INTEL_BLT_STRETCH_SIDE;
+    return SumX > INTEL_BLT_STRETCH_SIDE || SumY > INTEL_BLT_STRETCH_SIDE;
 }
 
 NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
@@ -187,7 +160,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
         {
             const D3DKMDT_GDISURFACEDATA* Data = pArgs->pCreateGdiSurfaceData;
             if (Data->Width > IGFX_MAX_SIDE || Data->Height > IGFX_MAX_SIDE) return STATUS_INVALID_PARAMETER;
-            if (Data->Type == D3DKMDT_GDISURFACE_TEXTURE && IsMemoryWindow(Data->Width, Data->Height)) return STATUS_NOT_SUPPORTED;
+            if (Data->Type == D3DKMDT_GDISURFACE_TEXTURE && AreMemoryWindows()) return STATUS_NOT_SUPPORTED;
             Priv->GdiType = (UINT32)Data->Type;
             Priv->Width = Data->Width;
             Priv->Height = Data->Height;
