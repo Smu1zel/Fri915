@@ -185,6 +185,10 @@ static __inline ULONG Gen4TableBytes(_In_ ULONG PgtblCtl)
 #define GEN4_DSPFW2_POINTER_A_SHIFT     8
 #define GEN4_DSPFW2_POINTER_A_MASK      (0x3Fu << 8)
 
+// DSPCNTR of the 4 series: ask memory for much at a time instead of a little all the time. Intel's manual
+// demands this for the desktop chips, and memory could hardly sleep without it.
+#define GEN4_DISPPLANE_NO_TRICKLE       (1u << 14)
+
 // SDVO ports
 #define GEN4_SDVO_VSYNC_ACTIVE_HIGH     (1u << 4)
 #define GEN4_SDVO_HSYNC_ACTIVE_HIGH     (1u << 3)

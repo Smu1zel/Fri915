@@ -1,10 +1,10 @@
 // MS-PL. Panel scaling, multipliers and backlight levels of Gen 4, and clocks and FIFO levels of
 // its 4 series. No hardware access and no floating point, so tests/gen4-test.cpp can check them on
 // the build PC. The 965 family has the PLL of the 945, see ../gen3/gen3_timing.hxx.
-// The formulas are those of intel_lvds.c, intel_panel.c and intel_display.c of Linux 2.6.39, which
-// have this license:
+// The formulas are those of intel_lvds.c, intel_panel.c, and intel_display.c of Linux 2.6.39, and for
+// Gen4SleepLevels those of intel_pm.c of Linux 4.14. All of these files have this license:
 //
-// Copyright (c) 2006-2010 Intel Corporation
+// Copyright (c) 2006-2010, 2012 Intel Corporation
 // Copyright (c) 2006 Dave Airlie <airlied@linux.ie>
 //
 // Permission is hereby granted, free of charge, to any person obtaining a
@@ -31,6 +31,7 @@
 //    Dave Airlie <airlied@linux.ie>
 //    Jesse Barnes <jesse.barnes@intel.com>
 //    Chris Wilson <chris@chris-wilson.co.uk>
+//    Eugeni Dodonov <eugeni.dodonov@intel.com>
 #pragma once
 #include "../gen3/gen3_timing.hxx"
 
@@ -153,4 +154,32 @@ inline ULONG Gen4PointerLevel(ULONG ClockKHz, ULONG Width, ULONG HTotal)
     if (Width * 8 < 64 * 64) Need += 64 * 64 - Width * 8;
     const ULONG Level = (Need + 63) / 64 + GEN4_LEVEL_SPARE;
     return Level > 32 ? 32 : Level;
+}
+
+// The levels while memory sleeps between the lines of the picture. It needs longer to answer then, but a
+// single picture has a FIFO of its own for this, with 511 lines. Linux 2.6.39 still allows only 63 of them,
+// which is too few for anything above 1024x768, so these are the formulas of a later version. FALSE if the
+// levels do not fit. Then memory has to stay awake.
+#define GEN4_SLEEP_LATENCY_US 12u
+#define GEN4_SLEEP_PLANE_MOST 511u
+#define GEN4_SLEEP_POINTER_MOST 63u
+
+// Short lines ask the page table more often, which takes time. In bytes for a FIFO with this many lines.
+inline ULONG Gen4ShortLines(ULONG Fifo, ULONG LineBytes) { return LineBytes * 8 < Fifo * 64 ? Fifo * 64 - LineBytes * 8 : 0; }
+
+inline BOOLEAN Gen4SleepLevels(ULONG ClockKHz, ULONG Width, ULONG HTotal, ULONG* Plane, ULONG* Pointer)
+{
+    *Plane = *Pointer = 0;
+    if (!ClockKHz || !HTotal) return FALSE;
+    // The chip may count every pixel as 32 bits here, whatever the picture has.
+    const ULONG Bytes = 4, Side = 64;
+    const ULONG Lines = GEN4_SLEEP_LATENCY_US * ClockKHz / (HTotal * 1000) + 1; // That pass while memory wakes up
+    const ULONG Steady = (ClockKHz * Bytes / 100 * GEN4_SLEEP_LATENCY_US + 9) / 10, Whole = Lines * Width * Bytes;
+    const ULONG Need = (Steady < Whole ? Steady : Whole) + Gen4ShortLines(GEN4_SLEEP_PLANE_MOST, Width * Bytes);
+    const ULONG PointerNeed = Lines * Side * Bytes + Gen4ShortLines(GEN4_SLEEP_POINTER_MOST, Side * Bytes);
+    const ULONG PlaneLevel = (Need + 63) / 64 + GEN4_LEVEL_SPARE, PointerLevel = (PointerNeed + 63) / 64 + GEN4_LEVEL_SPARE;
+    if (PlaneLevel > GEN4_SLEEP_PLANE_MOST || PointerLevel > GEN4_SLEEP_POINTER_MOST) return FALSE;
+    *Plane = PlaneLevel;
+    *Pointer = PointerLevel;
+    return TRUE;
 }

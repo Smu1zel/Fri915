@@ -623,6 +623,7 @@ BddDdiSetVidPnSourceVisibility(
         BDD_LOG_ASSERTION1("BDD (0x%I64x) is being called when not active!", pBDD);
         return STATUS_UNSUCCESSFUL;
     }
+    const DISPLAY_LOCK Lock(pBDD); // The thread for power saving looks at the planes as well.
     return pBDD->SetVidPnSourceVisibility(pSetVidPnSourceVisibility);
 }
 

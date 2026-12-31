@@ -10,8 +10,7 @@ Abstract:
 
     Intel Gen 4 hardware backend, for the 965 family (946GZ / G965 / Q965 / G35 / GM965 / GME965)
     and the 4 series (G41 / G43 / G45 / Q43 / Q45 / B43 / GM45): the display, the page table, the
-    ring and the blitter. The 3D pipeline is another one than that of Gen 3 and is not used yet.
-    So there is no scaling and no turning of pictures, and nothing for Direct3D and OpenGL.
+    ring, and the blitter. Everything that needs the 3D pipeline is in gen4_render.cxx.
 
 Environment:
 
@@ -713,6 +712,7 @@ static VOID Gen4Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
+    if (Dev->MmioBase != NULL) Gen4StopSelfRefresh(Dev);
     Gen4CursorCleanup(Dev);
     Gen4PowerCleanup(Dev);
 
@@ -912,6 +912,87 @@ static VOID Gen4WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE
     ExReleaseFastMutex(&Dev->PaletteMutex);
 }
 
+// The desktop chips of the 965 family have something else at this address. See Gen4StartSelfRefresh.
+static BOOLEAN Gen4HasSleepRegister(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    return Dev->ChipInfo->Generation == INTEL_GEN_4 && (IntelIs4Series(Dev) || Dev->ChipInfo->IsMobile);
+}
+
+VOID Gen4StopSelfRefresh(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    Dev->SelfRefresh = FALSE;
+    if (!Dev->Powered || !Gen4HasSleepRegister(Dev)) return; // Also for Gen 5
+    // The BIOS may have turned it on as well.
+    const ULONG Value = IntelRead32(Dev, INTEL_REG_FW_BLC_SELF);
+    if (!(Value & GEN3_FW_BLC_SELF_ENABLE)) return;
+    IntelWrite32(Dev, INTEL_REG_FW_BLC_SELF, Value & ~GEN3_FW_BLC_SELF_ENABLE);
+    IntelPostingRead32(Dev, INTEL_REG_FW_BLC_SELF);
+    // The chip only looks at this bit when a frame starts. A plane that is turned off before that may stay on.
+    ULONG FrameMs = 0;
+    for (ULONG i = 0; i < Dev->PipeCount; ++i)
+    {
+        const INTEL_PIPE* P = &Dev->Pipes[i];
+        if (!P->ModeSet) continue;
+        const INTEL_DISPLAY_TIMING* Wire = Dev->Panel ? &Dev->PanelTiming : &P->Mode;
+        if (Wire->PixelClockKHz) FrameMs = max(FrameMs, Wire->HTotal * Wire->VTotal / Wire->PixelClockKHz + 2);
+    }
+    Gen4SleepMs(FrameMs ? FrameMs : 45); // Without a known mode, enough for the slowest one with 24 frames per second
+}
+
+// Memory can only sleep while the FIFO of a single plane bridges the time until it is awake again. The
+// processor has to be in a deep sleep of its own for that, so nothing gets slower. Only for the 4 series:
+// Linux does not trust the desktop chips of the 965 family with this, and for the mobile ones the size of
+// the FIFO in Linux differs from the one in Intel's manual.
+static VOID Gen4StartSelfRefresh(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    const INTEL_PIPE* P = NULL;
+    for (ULONG i = 0; i < Dev->PipeCount; ++i)
+    {
+        if (!Dev->Pipes[i].ModeSet) continue;
+        if (P != NULL) return;
+        P = &Dev->Pipes[i];
+    }
+    if (P == NULL || P->PlaneWaits || !Gen4PipeRuns(Dev, P) ||
+        !(IntelRead32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPACNTR)) & GEN3_DISPPLANE_ENABLE)) return;
+    const INTEL_DISPLAY_TIMING* Wire = Dev->Panel ? &Dev->PanelTiming : &P->Mode;
+    ULONG Plane, Pointer;
+    if (!Gen4SleepLevels(Wire->PixelClockKHz, P->Mode.HActive, Wire->HTotal, &Plane, &Pointer)) return;
+    // The levels first, because the chip may use them as soon as the bit is set.
+    IntelWrite32(Dev, INTEL_REG_DSPFW1, (IntelRead32(Dev, INTEL_REG_DSPFW1) & ~GEN3_DSPFW1_SLEEP_MASK) | Plane << GEN3_DSPFW1_SLEEP_SHIFT);
+    IntelWrite32(Dev, INTEL_REG_DSPFW3, Pointer << GEN3_DSPFW3_POINTER_SHIFT);
+    IntelPostingRead32(Dev, INTEL_REG_DSPFW3);
+    IntelWrite32(Dev, INTEL_REG_FW_BLC_SELF, IntelRead32(Dev, INTEL_REG_FW_BLC_SELF) | GEN3_FW_BLC_SELF_ENABLE);
+    IntelPostingRead32(Dev, INTEL_REG_FW_BLC_SELF);
+    Dev->SelfRefresh = TRUE;
+    IGFX_LOG_INFO("Memory self-refresh on, levels %lu and %lu", Plane, Pointer);
+}
+
+static ULONG Gen4SavingCan(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+    return IntelIs4Series(Dev) ? IGFX_SAVE_SELF_REFRESH : 0;
+}
+
+// Everything else only turns self-refresh off. The next call turns it on again.
+static ULONG Gen4SavePower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Battery)
+{
+    PAGED_CODE();
+
+    UNREFERENCED_PARAMETER(Battery);
+    const BOOLEAN Wanted = (Dev->Saving.Features & Gen4SavingCan(Dev)) != 0;
+    if (Dev->Powered)
+    {
+        if (!Wanted && Dev->SelfRefresh) Gen4StopSelfRefresh(Dev);
+        else if (Wanted && !Dev->SelfRefresh) Gen4StartSelfRefresh(Dev);
+    }
+    return Wanted ? 2000 : 0;
+}
+
 // How early the display asks for memory. The BIOS set this up for its own mode, and memory
 // self-refresh was tuned for that mode as well. P gets this mode, and Link is what the monitor sees.
 // All three are NULL when only a pipe has stopped.
@@ -1039,6 +1120,7 @@ static VOID Gen4HaltPipe(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
     PAGED_CODE();
 
     IGFX_LOG_INFO("Picture %lu stops, ports %lx", P->Index, P->Ports);
+    Gen4StopSelfRefresh(Dev);
     P->ModeSet = P->Unused = FALSE;
     Gen4CursorAllow(Dev, P, FALSE);
     Gen4DarkPorts(Dev, P->Ports);
@@ -1138,6 +1220,8 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IGFX_LOG_INFO("Gen4SetMode: %lux%lu (clk=%lu kHz x%lu -> actual=%lu kHz, N=%lu M1=%lu M2=%lu P1=%lu P2=%lu, stride=%lu, off=0x%X)",
                   Timing->HActive, Timing->VActive, Link->PixelClockKHz, Multiplier, BiosClock ? ClockKHz : Pll.DotKHz,
                   Pll.N, Pll.M1, Pll.M2, Pll.P1, Pll.P2, Timing->Pitch, Timing->FbOffset);
+
+    Gen4StopSelfRefresh(Dev);
 
     // A port shows one picture. The other pipe stops if it has nothing left to do.
     if (Other && Other->ModeSet)
@@ -1249,7 +1333,7 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPAPOS), 0);
     IntelWrite32(Dev, Gen3PlaneReg(P, GEN4_REG_DSPATILEOFF), 0);
     IntelWrite32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPACNTR),
-                 GEN3_DISPPLANE_GAMMA_ENABLE |
+                 GEN3_DISPPLANE_GAMMA_ENABLE | (IntelIs4Series(Dev) ? GEN4_DISPPLANE_NO_TRICKLE : 0) |
                      (P->PipeB ? GEN3_DISPPLANE_SEL_PIPE_B : GEN3_DISPPLANE_SEL_PIPE_A) |
                      (Timing->BitsPerPixel == 16 ? GEN3_DISPPLANE_BGRX565 : GEN3_DISPPLANE_BGRX888));
     LARGE_INTEGER Frequency;
@@ -1352,6 +1436,7 @@ static BOOLEAN Gen4MovePicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE*
     P->Mode = Before;
     if (!Enough) return FALSE;
 
+    Gen4StopSelfRefresh(Dev);
     // In the upper half of the picture, so that no pulse is lost
     const GEN3_PIPE_TIMING Wire = Gen3PipeTiming(Same);
     for (ULONG Waited = 0; Waited < 50000; Waited += 50)
@@ -1577,6 +1662,7 @@ VOID Gen4ShowPrimary(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ BOOLEAN
     const ULONG Control = IntelRead32(Dev, Address);
     const ULONG Wanted = Visible ? (Control | GEN3_DISPPLANE_ENABLE) : (Control & ~GEN3_DISPPLANE_ENABLE);
     if (Wanted == Control) return;
+    Gen4StopSelfRefresh(Dev);
     // The address write makes the new state take effect at the next frame.
     IntelWrite32(Dev, Address, Wanted);
     IntelWrite32(Dev, Base, IntelRead32(Dev, Base));
@@ -1969,8 +2055,8 @@ static const INTEL_HW_OPS g_Gen4HwOps =
     Gen4PanelGetBrightness,
     Gen4PanelSetBrightness,
     Gen4PanelBacklightMark,
-    NULL, // SavingCan
-    NULL, // SavePower
+    Gen4SavingCan,
+    Gen4SavePower,
     NULL, // BatchValid
     NULL, // OverlayValid
     Gen4LayoutStream,

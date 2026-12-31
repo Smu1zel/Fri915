@@ -1091,7 +1091,7 @@ static void ReadPowerPage()
     Enable(Page, IDC_DIM, (Can & IGFX_SAVE_DIMMING) != 0);
     Enable(Page, IDC_STRENGTH, (Can & IGFX_SAVE_DIMMING) != 0);
     Say(Page, IDC_POWER_TEXT, Can ? L"These options are experimental. After clicking OK or Apply, confirm to keep the change. If the display flickers or shows artifacts, click Revert or wait 15 seconds." :
-        d ? L"These options require a mobile 945 chipset or an Atom processor with GMA 3150." : L"");
+        d ? L"These options require a mobile 945 chipset, an Atom processor with GMA 3150, or a 4 series chipset with GMA X4500 graphics." : L"");
     ShowPowerState();
 }
 

@@ -42,6 +42,10 @@ VOID Gen4ReleaseRing(_Inout_ INTEL_HW_DEVICE* Dev);
 VOID Gen4PlaneOff(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG PlaneBase);
 BOOLEAN Gen4PipeOff(_In_ const INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB);
 
+// Keeps memory awake. Has to happen before a plane, a pipe, or a FIFO level changes. Waits for a frame if
+// memory was allowed to sleep. With the display locked, at PASSIVE_LEVEL.
+VOID Gen4StopSelfRefresh(_Inout_ INTEL_HW_DEVICE* Dev);
+
 // Chip settings that a sleep or a reset loses
 VOID Gen4PageTableOn(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Control);
 VOID Gen4InitClockGating(_In_ const INTEL_HW_DEVICE* Dev);

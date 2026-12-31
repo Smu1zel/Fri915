@@ -260,7 +260,7 @@ static void Startup(USHORT Chip)
     Check(Gtt[At / 4096] == Dev.ScratchPagePte, "unmap");
     free(Mdl);
     Check(!IntelCanSnoop(&Dev) && !IntelHasVideo(&Dev) && !IntelHasUnfencedTiles(&Dev) && !IntelIs945(&Dev), "what it cannot do");
-    Check(IntelHwSavingCan(&Dev) == 0 && !Dev.OverlayPage && IntelHasGdi(&Dev), "no overlay, but GDI");
+    Check(IntelHwSavingCan(&Dev) == (Four ? 1u : 0u) && !Dev.OverlayPage && IntelHasGdi(&Dev), "no overlay, but GDI");
     // With memory that the chip cannot reach, there are no streams, so nothing could turn the picture.
     const BOOLEAN Beyond = Dev.MemoryBeyond;
     Dev.MemoryBeyond = TRUE;
@@ -1130,6 +1130,84 @@ static void Power(USHORT Chip)
     }
 }
 
+// Memory that sleeps between the lines of the picture
+static void SelfRefresh(USHORT Chip)
+{
+    if (!Start(Chip, Is4(Chip) ? VGA | OWN_B : VGA | DVI)) return;
+    const INTEL_DISPLAY_TIMING m = With(*IntelHwFindStandardTiming(1920, 1080)), Small = With(*IntelHwFindStandardTiming(640, 480), 16);
+    const ULONG At = Dev.VidMmApertureOffset;
+    IntelHwFindMonitors(&Dev, Now);
+    if (Mobile(Chip) || Is4(Chip)) // As if the BIOS had turned it on
+    {
+        Sim.Regs[0x20E0 / 4] = 0x8000;
+        Sim.Sleeps = true;
+    }
+    Check(Set(0, INTEL_PORT_DVI, m) && !Sim.Sleeps, "off after the first mode");
+    Dev.Saving.Features = 3;
+    IntelHwSavePower(&Dev, FALSE);
+    Check(!Sim.Sleeps, "not before there is a picture");
+    Show(0, At, m.Pitch);
+    const ULONG Wait = IntelHwSavePower(&Dev, FALSE);
+    if (!Is4(Chip))
+    {
+        Check(!Wait && !Sim.Sleeps && !IntelHwSavingNow(&Dev), "this chip does not do it");
+        NoFaults();
+        IntelHwCleanup(&Dev);
+        return;
+    }
+    const auto On = [&] { IntelHwSavePower(&Dev, FALSE); return Sim.Sleeps && IntelHwSavingNow(&Dev) == 1; };
+    Check(Wait && On(), "on");
+    // 12 microseconds of the picture, and the lines that pass meanwhile for the pointer
+    Check((Reg(0x70034) >> 23) * 64 >= 148.5 * 4 * 12 && (Reg(0x7003C) >> 24 & 63) * 64 >= 64 * 4, "levels", Reg(0x70034) >> 23, Reg(0x7003C) >> 24);
+    Check((Reg(0x70034) & 0x7F) == Gen4PlaneLevel(m.PixelClockKHz, m.HActive, 4), "the usual level stays", Reg(0x70034));
+    Check(Set(0, INTEL_PORT_DVI, m) && Sim.Sleeps, "the same mode again");
+    IntelHwSetPrimarySurface(&Dev, 0, At + 0x100000, m.Pitch, FALSE);
+    IntelHwTurnPointer(&Dev, 0, 0);
+    Check(Sim.Sleeps, "still on after a flip");
+    Check(Set(0, INTEL_PORT_DVI, Small) && !Sim.Sleeps, "off after another mode");
+    Show(0, At, Small.Pitch);
+    Check(On(), "on with a small mode");
+    IntelHwShowPrimary(&Dev, 0, FALSE);
+    Check(!Sim.Sleeps && !On(), "off without a picture");
+    IntelHwShowPrimary(&Dev, 0, TRUE);
+    Check(!Sim.Sleeps && On(), "on when it is back");
+    INTEL_DISPLAY_TIMING Moved = Small;
+    Moved.HSyncStart += 8;
+    Moved.HSyncEnd += 8;
+    Check(NT_SUCCESS(IntelHwRetime(&Dev, 0, &Moved)) && !Sim.Sleeps && On(), "the picture moves");
+    Check(Set(1, INTEL_PORT_VGA, m) && !Sim.Sleeps, "off with two pictures");
+    Show(1, At, m.Pitch);
+    Check(!On(), "not with two pictures");
+    IntelHwStopPipe(&Dev, 0);
+    Check(!Sim.Sleeps && On(), "on with the second one alone");
+    Check((Reg(0x70034) & 0x7F) == 2, "the other pipe needs nothing", Reg(0x70034));
+    IntelHwSetPower(&Dev, FALSE, FALSE);
+    Check(!Sim.Sleeps && !On(), "off for sleep");
+    IntelHwSetPower(&Dev, TRUE, FALSE);
+    Check(!Sim.Sleeps && Set(1, INTEL_PORT_VGA, m), "mode after sleep");
+    Show(1, At, m.Pitch);
+    Check(On(), "on after sleep");
+    Dev.Saving.Features = 0;
+    Check(!IntelHwSavePower(&Dev, FALSE) && !Sim.Sleeps && !IntelHwSavingNow(&Dev), "off when nobody wants it");
+    Dev.Saving.Features = 1;
+    Check(On(), "on again");
+    IntelHwCleanup(&Dev);
+    Check(!Sim.Sleeps, "off at the end");
+    NoFaults();
+    if (Mobile(Chip) && Start(Chip, PANEL_B))
+    {
+        const INTEL_DISPLAY_TIMING Low = With(*IntelHwFindStandardTiming(800, 600));
+        Check(Set(0, INTEL_PORT_PANEL, Low), "panel");
+        Show(0, At, Low.Pitch);
+        Dev.Saving.Features = 1;
+        ULONG Plane, Pointer;
+        Check(Gen4SleepLevels(Dev.PanelTiming.PixelClockKHz, 800, Dev.PanelTiming.HTotal, &Plane, &Pointer) && On() &&
+              Reg(0x70034) >> 23 == Plane && Reg(0x7003C) >> 24 == Pointer, "levels for the clock of the panel", Reg(0x70034) >> 23, Plane);
+        IntelHwCleanup(&Dev);
+        NoFaults();
+    }
+}
+
 static ULONG Light() { return (Reg(PWM2) >> 30 & 1 ? Sim.Factor : 1u) * (Reg(PWM) & 0xFFFF); }
 
 static void Brightness(USHORT Chip)
@@ -1207,6 +1285,11 @@ static void Formulas()
         Check(Ok, "clock of the 4 series", c.Kind, k);
         if (Ok) Check(Near(96000.0 * (5 * (p.M1 + 2) + p.M2 + 2) / (p.N + 2) / (p.P1 * p.P2), k, 0.006), "exact clock", p.DotKHz, k);
     }
+    ULONG Plane, Pointer;
+    Check(Gen4SleepLevels(148500, 1920, 2200, &Plane, &Pointer) && Plane == 114 && Pointer == 37, "levels while memory sleeps", Plane, Pointer);
+    Check(Gen4SleepLevels(40000, 800, 1056, &Plane, &Pointer) && Plane == 143, "levels for short lines", Plane);
+    Check(Gen4SleepLevels(350000, 2560, 2720, &Plane, &Pointer) && Plane == 265, "levels for a fast clock", Plane);
+    Check(!Gen4SleepLevels(0, 1920, 2200, &Plane, &Pointer) && !Plane && !Pointer, "no levels without a clock");
     Check(Gen4PixelMultiplier(1) == 0 && Gen4PixelMultiplier(2) == 0x100 && Gen4PixelMultiplier(4) == 0x300, "multiplier");
     Check(Gen4FitPanel(1280, 800, 1280, 800, FALSE) == 0, "whole panel");
     Check(Gen4FitPanel(1024, 768, 1280, 800, FALSE) == 0x88000000 && Gen4FitPanel(1280, 720, 1280, 800, TRUE) == 0xAC000000, "bars");
@@ -1245,6 +1328,7 @@ int main(int Count, char**)
         Memory(Chip);
         Pointer(Chip);
         Power(Chip);
+        SelfRefresh(Chip);
         Brightness(Chip);
     }
     printf("%d checks, %d failures\n", Checks, Failures);

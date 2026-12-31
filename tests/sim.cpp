@@ -660,6 +660,7 @@ static bool Write4(ULONG r, ULONG Value, ULONG Before)
     const bool Mobile = (Sim.Device & 0xFF00) == 0x2A00;
     if (r < 0x80000 && !Sim.Is4 && (r == 0x20C4 || r == 0x620C || (r >= 0x64100 && r < 0x64400) || r == 0x14D68))
         Fault("write to a register that only the 4 series has");
+    const bool Asleep = Sim.Sleeps || Sim.Time < Sim.SleepEnd;
     const bool Lit = Mobile && (Reg(INTEL_REG_PP_CONTROL) & 1), Locked = Lit && Reg(INTEL_REG_PP_CONTROL) >> 16 != 0xABCD;
     switch (r)
     {
@@ -697,6 +698,7 @@ static bool Write4(ULONG r, ULONG Value, ULONG Before)
         case INTEL_REG_PIPEACONF: case INTEL_REG_PIPEBCONF:
         {
             const int b = r == INTEL_REG_PIPEBCONF;
+            if (Asleep) Fault("pipe changed while memory may sleep");
             if ((Value >> 30 & 3) == 3) Fault("pipe with two pixels per clock");
             if ((Before >> 31) && !(Value >> 31))
             {
@@ -709,6 +711,8 @@ static bool Write4(ULONG r, ULONG Value, ULONG Before)
             break;
         }
         case INTEL_REG_DSPACNTR: case INTEL_REG_DSPBCNTR:
+            if (Asleep && Value != Before) Fault("plane changed while memory may sleep");
+            if ((Value >> 31) && !(Before >> 31) && (Value >> 14 & 1) != (Sim.Is4 ? 1u : 0u)) Fault("trickle feed");
             if ((Value >> 31) && !(Before >> 31) && !PipeOn(Value >> 24 & 3)) Fault("plane on without a pipe");
             break;
         case 0x7019C: case 0x7119C: if (Value & 0x1FFFF) Fault("surface address between two steps"); break;
@@ -719,7 +723,20 @@ static bool Write4(ULONG r, ULONG Value, ULONG Before)
             break;
         case INTEL_REG_FW_BLC_SELF:
             if (!Mobile && !Sim.Is4) Fault("write to a register that this chip does not have");
-            if (Value >> 15 & 1) Fault("memory may sleep");
+            if ((Value >> 15 & 1) && !Sim.Sleeps)
+            {
+                const ULONG Fifo1 = Reg(INTEL_REG_DSPFW1), Fifo3 = Reg(INTEL_REG_DSPFW3);
+                if (!Sim.Is4) Fault("memory may sleep");
+                if (PipeOn(0) == PipeOn(1)) Fault("memory sleeps without a single picture");
+                if (!(Reg(PipeOn(0) ? INTEL_REG_DSPACNTR : INTEL_REG_DSPBCNTR) >> 31)) Fault("memory sleeps without a plane");
+                if (!(Fifo1 >> 23) || !(Fifo3 >> 24 & 63)) Fault("memory sleeps without a level");
+            }
+            if (Sim.Sleeps && !(Value >> 15 & 1)) Sim.SleepEnd = Sim.Time + 11000; // A frame at 90 Hz
+            Sim.Sleeps = (Value >> 15 & 1) != 0;
+            break;
+        case INTEL_REG_DSPFW1: case INTEL_REG_DSPFW2: case INTEL_REG_DSPFW3:
+            if (Asleep) Fault("level changed while memory may sleep");
+            if (r == INTEL_REG_DSPFW3 && Value >> 30) Fault("the clock of memory stops too");
             break;
         case INTEL_REG_PP_CONTROL: case INTEL_REG_BLC_PWM_CTL: case 0x61250:
             if (!Mobile) Fault("panel register of a chip without a panel");
@@ -782,7 +799,7 @@ void SimWrite(volatile ULONG* Address, ULONG Value)
         if (Sim.Sleeps && PipeOn(0) && PipeOn(1)) Fault("memory sleeps with two pictures");
         return;
     }
-    if (r == INTEL_REG_DSPFW3)
+    if (r == INTEL_REG_DSPFW3 && !Sim.Gen4)
     {
         Sim.Sleeps = (Value >> 30 & 1) != 0;
         if (Value >> 31) Fault("the clock of memory stops too");

@@ -65,6 +65,7 @@ struct SIM
     ULONG    PllAtPipe, TvAtPipe;    // When a pipe was turned on
     ULONG    Bright[8];     // Pixels that the 945GM counts, from 192 to 199 and so on
     bool     Sleeps;        // Memory may, between the lines of the picture
+    LONGLONG SleepEnd;      // Gen 4: until then a frame may still count on that
     bool     Gen4;
     LONGLONG PipeStop[2];   // Gen 4 and 5: a pipe that was turned off runs until then
     UCHAR    Factor;        // Gen 4: of the backlight, in the configuration space

@@ -186,6 +186,7 @@ static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
 {
     PAGED_CODE();
 
+    Gen4StopSelfRefresh(Dev);
     for (ULONG i = 0; i < Dev->PipeCount; ++i) Gen4CursorAllow(Dev, &Dev->Pipes[i], FALSE);
     if (!KeepDisplay)
     {

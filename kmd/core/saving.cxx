@@ -8,7 +8,7 @@ Module Name:
 
 Abstract:
 
-    Power saving of laptops while the display is on. A thread turns it on after everything
+    Power saving while the display is on. A thread turns it on after everything
     that turned it off, and follows the picture and the battery. It only runs on chips that can
     save something, and it sleeps until the user wants that.
 
