@@ -2461,7 +2461,8 @@ static const INTEL_HW_OPS g_Gen3HwOps =
     Gen3IsOverlayValid,
     Gen3LayoutStream,
     Gen3FinishStream,
-    Gen3RenderGdi
+    Gen3RenderGdi,
+    NULL // RenderPresent
 };
 
 const INTEL_HW_OPS* Gen3GetHwOps(VOID)

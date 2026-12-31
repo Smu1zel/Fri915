@@ -164,7 +164,9 @@ static void Gen4PlaceGdiState(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKAR
     if (Sink.StateCount & 1) Sink.Dma[Start + Sink.StateCount] = 0;
 }
 
-NTSTATUS Gen4RenderGdi(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDER* p, _Out_ INTEL_GDI_STREAM* Stream)
+// Writes the stream of a present, or without one that of the GDI commands in p.
+static NTSTATUS Gen4WriteStream(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDER* p, _In_opt_ const INTEL_GDI_PRESENT* Present,
+                                _Out_ INTEL_GDI_STREAM* Stream)
 {
     PAGED_CODE();
 
@@ -181,7 +183,7 @@ NTSTATUS Gen4RenderGdi(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDE
     Sink.MaxPatches = min(p->PatchLocationListOutSize, IntelMaxRelocs(Dev));
     Sink.Ready = 1;
     GEN4_GDI_WRITER<GEN4_GDI_SINK> Writer(Sink, IntelIs4Series(Dev));
-    NTSTATUS Status = IntelEncodeGdi(p, Writer, Sink, Stream);
+    NTSTATUS Status = Present != NULL ? IntelEncodePresent(p, *Present, Writer, Sink, Stream) : IntelEncodeGdi(p, Writer, Sink, Stream);
     if (NT_SUCCESS(Status))
     {
         Sink.Word(GEN4_MI_BATCH_BUFFER_END);
@@ -195,4 +197,17 @@ NTSTATUS Gen4RenderGdi(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDE
     else if (Sink.Failed) Status = STATUS_NO_MEMORY; // A larger buffer would not help.
     if (Sink.Memory != NULL) ExFreePoolWithTag(Sink.Memory, 'gEgI');
     return Status;
+}
+
+NTSTATUS Gen4RenderGdi(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDER* p, _Out_ INTEL_GDI_STREAM* Stream)
+{
+    PAGED_CODE();
+    return Gen4WriteStream(Dev, p, NULL, Stream);
+}
+
+NTSTATUS Gen4RenderPresent(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDER* p, _In_ const INTEL_GDI_PRESENT* Present,
+                           _Out_ INTEL_GDI_STREAM* Stream)
+{
+    PAGED_CODE();
+    return Gen4WriteStream(Dev, p, Present, Stream);
 }

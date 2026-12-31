@@ -1949,7 +1949,7 @@ static const INTEL_HW_OPS g_Gen4HwOps =
     Gen4ReadState,
     Gen4SetPointerShape,
     Gen4SetPointerPosition,
-    NULL, // TurnPointer
+    Gen4CursorTurn,
     Gen4KillPointer,
     Gen4SetGamma,
     Gen4ShowColors,
@@ -1975,7 +1975,8 @@ static const INTEL_HW_OPS g_Gen4HwOps =
     NULL, // OverlayValid
     Gen4LayoutStream,
     Gen4FinishStream,
-    Gen4RenderGdi
+    Gen4RenderGdi,
+    Gen4RenderPresent
 };
 
 const INTEL_HW_OPS* Gen4GetHwOps(VOID)

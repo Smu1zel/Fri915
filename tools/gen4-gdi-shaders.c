@@ -80,6 +80,15 @@ static nir_def *table(struct shader *s, nir_def *color, float half)
 
 static nir_def *copy(struct shader *s) { return scaled(s); }
 
+// The desktop is turned, so the rows of the source become columns. The scales still belong to the source.
+static nir_def *copy_turned(struct shader *s)
+{
+    nir_builder *b = &s->b;
+    nir_def *from = nir_swizzle(b, place(s), (unsigned[]){ 1, 0 }, 2);
+    nir_def *at = nir_fadd(b, nir_fmul(b, from, nir_channels(b, s->v[0], 3)), nir_channels(b, s->v[0], 12));
+    return fetch(b, 1, nir_f2i32(b, nir_fmin(b, at, nir_channels(b, s->v[1], 12))));
+}
+
 static nir_def *blend(struct shader *s) { return nir_fmul(&s->b, scaled(s), nir_replicate(&s->b, x(&s->b, s->v[2]), 4)); }
 
 // Drop pixels whose squared distance from the key is below half a step.
@@ -208,7 +217,8 @@ int main(int argc, char **argv)
     static const struct { const char *name; int pci; } chips[] = { { "Gen4Gdi965", 0x29A2 }, { "Gen4Gdi4Series", 0x2E12 } };
     // In the order of INTEL_GDI_SHADER
     static const struct { const char *name; nir_def *(*body)(struct shader *); } shaders[] = {
-        { "Copy", copy }, { "Blend", blend }, { "Key", key }, { "KeyAlpha", key_alpha }, { "Text", text }, { "TextPlain", text_plain }
+        { "Copy", copy }, { "Blend", blend }, { "Key", key }, { "KeyAlpha", key_alpha }, { "Text", text }, { "TextPlain", text_plain },
+        { "CopyTurned", copy_turned }
     };
     FILE *f = argc == 2 ? fopen(argv[1], "wb") : NULL;
     if (!f) { fprintf(stderr, "usage: gen4-gdi-shaders <header>\n"); return 1; }

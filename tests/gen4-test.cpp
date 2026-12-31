@@ -8,6 +8,7 @@
 #include "gen4_timing.hxx"
 #include "gen4_exec.hxx"
 #include "gen4_render.hxx"
+#include "intel_gdi.hxx"
 #include <math.h>
 
 static INTEL_HW_DEVICE Dev;
@@ -258,8 +259,13 @@ static void Startup(USHORT Chip)
     IntelHwGttUnmapPages(&Dev, At, 3);
     Check(Gtt[At / 4096] == Dev.ScratchPagePte, "unmap");
     free(Mdl);
-    Check(!IntelHasStretch(&Dev) && !IntelCanSnoop(&Dev) && !IntelHasVideo(&Dev) && !IntelHasUnfencedTiles(&Dev) && !IntelIs945(&Dev), "what it cannot do");
+    Check(!IntelCanSnoop(&Dev) && !IntelHasVideo(&Dev) && !IntelHasUnfencedTiles(&Dev) && !IntelIs945(&Dev), "what it cannot do");
     Check(IntelHwSavingCan(&Dev) == 0 && !Dev.OverlayPage && IntelHasGdi(&Dev), "no overlay, but GDI");
+    // With memory that the chip cannot reach, there are no streams, so nothing could turn the picture.
+    const BOOLEAN Beyond = Dev.MemoryBeyond;
+    Dev.MemoryBeyond = TRUE;
+    Check(!IntelHasStretch(&Dev), "no turned desktop without streams");
+    Dev.MemoryBeyond = Beyond;
     const ULONG Empty = Dev.ScratchPagePte;
     IntelHwCleanup(&Dev);
     Check(!(Reg(0x203C) & 1) && !Reg(0x20A0) && !Reg(0x2080), "all off at the end");
@@ -775,9 +781,25 @@ static void GdiStream()
               "address of a surface", i, Word);
     }
 
+    // A present on a turned screen writes to surface 0 and reads from surface 1.
+    INTEL_GDI_PRESENT Present = {};
+    Present.Src = 1;
+    Present.From = Half;
+    Present.To = All;
+    Present.Turn = Present.RectTurn = 1;
+    Present.Rects = &All;
+    Present.Count = 1;
+    Check(IntelHasStretch(&Dev) && IntelHasPresentStreams(&Dev), "the desktop can be turned");
+    Check(NT_SUCCESS(Dev.Ops->RenderPresent(&Dev, &Args, &Present, &Stream)) && Stream.Relocs == 2 && Stream.Selfs > 8 && Stream.Ready && !Stream.Full, "a turned present");
+    Check(Patches[0].AllocationIndex == 0 && Patches[1].AllocationIndex == 1, "its surfaces", Patches[0].AllocationIndex, Patches[1].AllocationIndex);
+    Present.From.right = 257;
+    Check(Dev.Ops->RenderPresent(&Dev, &Args, &Present, &Stream) == STATUS_ILLEGAL_INSTRUCTION, "refuses to read beside the surface");
+    Present.From = Half;
+
     // Too small for the tables: nothing, and Windows has to come with a larger one.
     Args.DmaSize = 16384;
     Check(Dev.Ops->RenderGdi(&Dev, &Args, &Stream) == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER, "small buffer");
+    Check(Dev.Ops->RenderPresent(&Dev, &Args, &Present, &Stream) == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER, "small buffer for a present");
     NoFaults();
 }
 
@@ -1022,6 +1044,28 @@ static void Pointer(USHORT Chip)
         IntelHwSetPointerPosition(&Dev, i, -40, 0, TRUE);
         Check(!(Reg(p.CurCntr) & 0x27), "gone");
         IntelHwSetPointerPosition(&Dev, i, 5, 5, TRUE);
+    }
+
+    // On a turned desktop, Windows counts from the corner that the user sees at the top left. The image is wider than
+    // high, and its first pixel differs from the others, so that a wrong turn shows. It must also survive the turn
+    // without a new image from Windows.
+    Shape.Height = 16;
+    Image[0] = 0x80112233;
+    Check(NT_SUCCESS(IntelHwSetPointerShape(&Dev, 0, &Shape)), "wide pointer");
+    static const struct { ULONG X, Y, Row, Column, Width, Height; } Turned[4] = {
+        { 100, 200, 0, 0, 32, 16 }, { 200, 768 - 100 - 32, 31, 0, 16, 32 },
+        { 1024 - 100 - 32, 768 - 200 - 16, 15, 31, 32, 16 }, { 1024 - 200 - 16, 100, 0, 15, 16, 32 } };
+    for (ULONG n = 1; n <= 4; ++n)
+    {
+        const ULONG Turn = n & 3; // Back to the start at the end
+        const auto& t = Turned[Turn];
+        IntelHwTurnPointer(&Dev, 0, Turn);
+        IntelHwSetPointerPosition(&Dev, 0, 100, 200, TRUE);
+        Check(Reg(Pipes[0].CurPos) == (t.Y << 16 | t.X), "place on a turned screen", Turn, Reg(Pipes[0].CurPos));
+        const ULONG* Pixels = Dev.Pipes[0].CursorCpuBase + (Reg(Pipes[0].CurBase) - Dev.Pipes[0].CursorHwAddress) / 4;
+        ULONG Filled = 0;
+        for (ULONG k = 0; k < 64 * 64; ++k) Filled += Pixels[k] != 0;
+        Check(Pixels[t.Row * 64 + t.Column] == 0x80112233 && Filled == 32 * 16 && Pixels[(t.Height - 1) * 64 + t.Width - 1], "turned image", Turn, Filled);
     }
     Check(Reg(Pipes[0].CurBase) != Reg(Pipes[1].CurBase), "images of their own");
     IntelHwStopPipe(&Dev, 0);

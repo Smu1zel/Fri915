@@ -439,6 +439,7 @@ NTSTATUS IntelHwInitialize(_Inout_ INTEL_HW_DEVICE*         Dev,
     ExInitializeFastMutex(&Dev->ShadowMutex);
     ExInitializeFastMutex(&Dev->OverlayMutex);
     ExInitializeFastMutex(&Dev->PaletteMutex);
+    ExInitializeFastMutex(&Dev->CursorMutex);
     Dev->PipeCount = 1;
 
     // Read standard PCI configuration header (first 64 bytes)
@@ -812,7 +813,12 @@ NTSTATUS IntelHwSetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _
         return STATUS_NOT_SUPPORTED;
     }
 
-    return Dev->Ops->SetPointerShape(Dev, Pipe, Shape);
+    // Windows may send a new image while another thread turns the desktop. Both write the next image of the pointer,
+    // and the new one has to be turned as well.
+    ExAcquireFastMutex(&Dev->CursorMutex);
+    const NTSTATUS Status = Dev->Ops->SetPointerShape(Dev, Pipe, Shape);
+    ExReleaseFastMutex(&Dev->CursorMutex);
+    return Status;
 }
 
 NTSTATUS IntelHwSetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible)
@@ -829,7 +835,9 @@ VOID IntelHwTurnPointer(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULON
 {
     if ((Dev != NULL) && Dev->Initialized && (Dev->Ops != NULL) && (Dev->Ops->TurnPointer != NULL) && (Pipe < Dev->PipeCount))
     {
+        ExAcquireFastMutex(&Dev->CursorMutex); // See IntelHwSetPointerShape
         Dev->Ops->TurnPointer(Dev, Pipe, Turn);
+        ExReleaseFastMutex(&Dev->CursorMutex);
     }
 }
 

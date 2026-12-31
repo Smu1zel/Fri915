@@ -22,6 +22,7 @@ Environment:
 #include "igfx_shared.h"
 #include "intel_render.hxx"
 #include "intel_exec.hxx"
+#include "intel_gdi.hxx"
 
 // VidSch tracks relocations in DMA memory. The full command stays in
 // driver-resident private data so SubmitCommand needs no CPU aperture VA.
@@ -569,25 +570,13 @@ static bool DescribeBltSurface(const DXGK_ALLOCATIONLIST& entry, INTEL_BLT_SURFA
     return entry.SegmentId == 1 && !entry.PhysicalAddress.HighPart && IntelBltSurfaceValid(s, limit);
 }
 
-// Gen 4 scales a copy the way it does for GDI.
-NTSTATUS BASIC_DISPLAY_DRIVER::PresentByGdi(_Inout_ DXGKARG_PRESENT* p)
+// Lets the backend write a stream for a copy that the blitter cannot do. The buffers of a present are the same as
+// those of a list of GDI commands, so the rest of the way through the scheduler is the same as well.
+NTSTATUS BASIC_DISPLAY_DRIVER::PresentByStream(_Inout_ DXGKARG_PRESENT* p, _In_ const INTEL_GDI_PRESENT& Copy)
 {
     PAGED_CODE();
-    DXGK_RENDERKM_COMMAND command = {};
-    command.OpCode = DXGK_GDIOP_STRETCHBLT;
-    command.CommandSize = sizeof(command);
-    DXGK_GDIARG_STRETCHBLT& a = command.Command.StretchBlt;
-    a.SrcRect = p->SrcRect;
-    a.DstRect = p->DstRect;
-    a.SrcAllocationIndex = DXGK_PRESENT_SOURCE_INDEX;
-    a.DstAllocationIndex = DXGK_PRESENT_DESTINATION_INDEX;
-    a.NumSubRects = p->SubRectCnt;
-    a.pSubRects = const_cast<RECT*>(p->pDstSubRects);
 
-    // MultipassOffset is the next rectangle for both.
     DXGKARG_RENDER args = {};
-    args.pCommand = &command;
-    args.CommandLength = sizeof(command);
     args.pDmaBuffer = p->pDmaBuffer;
     args.DmaSize = p->DmaSize;
     args.pDmaBufferPrivateData = p->pDmaBufferPrivateData;
@@ -599,8 +588,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::PresentByGdi(_Inout_ DXGKARG_PRESENT* p)
     args.MultipassOffset = p->MultipassOffset;
     args.DmaBufferSegmentId = p->DmaBufferSegmentId;
     args.DmaBufferPhysicalAddress = p->DmaBufferPhysicalAddress;
-    if (p->MultipassOffset > 0xffff) return STATUS_INVALID_PARAMETER;
-    const NTSTATUS status = RenderKm(&args);
+    INTEL_GDI_STREAM stream;
+    NTSTATUS status = m_HwDevice.Ops->RenderPresent(&m_HwDevice, &args, &Copy, &stream);
+    if (!NT_SUCCESS(status)) return status;
+    status = RecordStream(&args, stream);
     p->pDmaBuffer = args.pDmaBuffer;
     p->pDmaBufferPrivateData = args.pDmaBufferPrivateData;
     p->pPatchLocationListOut = args.pPatchLocationListOut;
@@ -674,8 +665,23 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
         if (b->Turn || b->Src.Map != b->Dst.Map || (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
             (LONGLONG)s.bottom - s.top != (LONGLONG)d.bottom - d.top)
         {
-            if (!IntelHasStretch(&m_HwDevice))
-                return b->Turn || b->Src.Map || b->Dst.Map || !IntelHasGdi(&m_HwDevice) ? STATUS_ILLEGAL_INSTRUCTION : PresentByGdi(p);
+            if (!IntelHasStretch(&m_HwDevice)) return STATUS_ILLEGAL_INSTRUCTION;
+            if (IntelHasPresentStreams(&m_HwDevice))
+            {
+                INTEL_GDI_PRESENT copy = {};
+                copy.Dst = DXGK_PRESENT_DESTINATION_INDEX;
+                copy.Src = DXGK_PRESENT_SOURCE_INDEX;
+                copy.DstFormat = b->Dst.Map;
+                copy.SrcFormat = b->Src.Map;
+                copy.From = s;
+                copy.To = IntelTurnRect(d, b->Turn, b->Dst.Width, b->Dst.Height);
+                copy.Turn = b->Turn;
+                copy.Rects = p->pDstSubRects;
+                copy.Count = p->SubRectCnt;
+                // When Windows reads the turned screen, the rectangles belong to the target, which is not turned.
+                copy.RectTurn = backWidth ? 0 : b->Turn;
+                return PresentByStream(p, copy);
+            }
             b->Copy = INTEL_BLT_STRETCH;
             b->From = s;
             b->To = d;
@@ -1089,6 +1095,19 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderKm(_Inout_ DXGKARG_RENDER* p)
     INTEL_GDI_STREAM stream;
     const NTSTATUS status = m_HwDevice.Ops->RenderGdi(&m_HwDevice, p, &stream);
     if (!NT_SUCCESS(status)) return status;
+    static LONG samples = 0;
+    if (InterlockedIncrement(&samples) <= 8)
+        IGFX_LOG_INFO("RenderKm %u bytes -> %lu words, %lu relocs, full=%u", p->CommandLength, stream.Words,
+                      stream.Relocs, stream.Full);
+    return RecordStream(p, stream);
+}
+
+// Describes a stream of the driver's own for Patch and SubmitCommand, and moves the pointers behind it. If the
+// buffer was too small for everything, Windows calls again with the place where the stream ended.
+NTSTATUS BASIC_DISPLAY_DRIVER::RecordStream(_Inout_ DXGKARG_RENDER* p, _In_ const INTEL_GDI_STREAM& stream)
+{
+    PAGED_CODE();
+
     INTEL_BLT* b = (INTEL_BLT*)p->pDmaBufferPrivateData;
     RtlZeroMemory(b, sizeof(*b));
     b->Magic = INTEL_BLT_MAGIC;
@@ -1106,10 +1125,6 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderKm(_Inout_ DXGKARG_RENDER* p)
     p->pPatchLocationListOut += stream.Relocs;
     p->pDmaBuffer = (ULONG*)p->pDmaBuffer + stream.Words;
     p->pDmaBufferPrivateData = b + 1;
-    static LONG samples = 0;
-    if (InterlockedIncrement(&samples) <= 8)
-        IGFX_LOG_INFO("RenderKm %u bytes -> %lu words, %lu relocs, full=%u", p->CommandLength, stream.Words,
-                      stream.Relocs, stream.Full);
     if (!stream.Full) return STATUS_SUCCESS;
     p->MultipassOffset = stream.Next;
     return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;

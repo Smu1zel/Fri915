@@ -200,6 +200,31 @@ struct Stream4
     }
 };
 
+// Bytes per pixel of a surface, by its format
+static ULONG bytes4(ULONG word)
+{
+    switch (word >> 18 & 0x1ff)
+    {
+        case 0x140: return 1;
+        case 0x100: case 0x102: return 2;
+        case 0xC0: return 4;
+        default: assert(!"format"); return 0;
+    }
+}
+
+// What the sampler and the target do to a color, without its alpha
+static ULONG convert(ULONG c, ULONG from, ULONG to)
+{
+    const auto wide = [](ULONG v, ULONG bits) { return (ULONG)((v & ((1u << bits) - 1)) * 255.0 / ((1u << bits) - 1) + 0.5); };
+    const auto narrow = [](ULONG v, ULONG bits) { return (ULONG)((v & 255) * ((1u << bits) - 1) / 255.0 + 0.5); };
+    if (from == to && from == 0x100) return c;
+    if (from == 0x100) c = wide(c >> 11, 5) << 16 | wide(c >> 5, 6) << 8 | wide(c, 5);
+    if (from == 0x102) c = wide(c >> 10, 5) << 16 | wide(c >> 5, 5) << 8 | wide(c, 5);
+    return to == 0x100 ? narrow(c >> 16, 5) << 11 | narrow(c >> 8, 6) << 5 | narrow(c, 5) : c;
+}
+
+static bool turned; // The program exchanges the coordinates.
+
 // One primitive. Only stretches change the target, the other programs are not simulated.
 static void draw4(std::vector<Memory>& m, const Stream4& s, ULONG buffers, ULONG pointers, ULONG binding, ULONG primitive, bool copy)
 {
@@ -221,7 +246,7 @@ static void draw4(std::vector<Memory>& m, const Stream4& s, ULONG buffers, ULONG
         const ULONG t = s.tables + w[table + i] / 4;
         const IGFX_EXEC_RELOC& a = s.at(t + 1);
         const ULONG height = (w[t + 2] >> 19) + 1, width = (w[t + 2] >> 6 & 0x1fff) + 1, pitch = (w[t + 3] >> 3) + 1;
-        const ULONG cpp = (w[t] >> 18 & 0x1ff) == 0x140 ? 1 : 4;
+        const ULONG cpp = bytes4(w[t]);
         assert(width * cpp <= pitch && (ULONGLONG)a.Offset + (height - 1) * pitch + width * cpp <= m[a.Buffer].s.Size);
         assert(!i == !!(a.Flags & IGFX_EXEC_WRITE));
     }
@@ -240,11 +265,16 @@ static void draw4(std::vector<Memory>& m, const Stream4& s, ULONG buffers, ULONG
             {
                 // As in tools/gen4-gdi-shaders.c
                 float a = (float)x - number(in[4]), b = (float)y - number(in[5]);
+                if (turned) std::swap(a, b);
                 a *= number(in[0]); b *= number(in[1]);
                 a += number(in[2]); b += number(in[3]);
                 const LONG sx = (LONG)min(a, number(in[6])), sy = (LONG)min(b, number(in[7]));
                 assert(sx >= 0 && sy >= 0);
-                memcpy(&m[to.Buffer].bytes[to.Offset + y * toPitch + x * 4], &m[from.Buffer].bytes[from.Offset + sy * fromPitch + sx * 4], 4);
+                const ULONG cpp = bytes4(w[t0]), fromCpp = bytes4(w[t1]);
+                ULONG color = 0;
+                memcpy(&color, &m[from.Buffer].bytes[from.Offset + sy * fromPitch + sx * fromCpp], fromCpp);
+                color = convert(color, w[t1] >> 18 & 0x1ff, w[t0] >> 18 & 0x1ff);
+                memcpy(&m[to.Buffer].bytes[to.Offset + y * toPitch + x * cpp], &color, cpp);
             }
     }
 }
@@ -272,14 +302,17 @@ static void execute4(std::vector<Memory>& m, const Stream4& s, bool copy)
     }
 }
 
-static INTEL_GDI_RESULT pass4(std::vector<Memory>& m, const DXGK_RENDERKM_COMMAND& c, ULONG& progress, bool& empty)
+// A present, or without one a command
+static INTEL_GDI_RESULT pass4(std::vector<Memory>& m, const DXGK_RENDERKM_COMMAND& c, ULONG& progress, bool& empty,
+                              const INTEL_GDI_PRESENT* present = NULL)
 {
     Sink4 k({ m, 130 + rnd(600), 6 + rnd(30), {}, {} }, 1040 + rnd(3000), 16 + rnd(60));
     GEN4_GDI_WRITER<Sink4> writer(k, chip == GEN4_4SERIES);
-    INTEL_GDI_RESULT result = writer.Command(c, progress);
+    INTEL_GDI_RESULT result = present ? writer.Present(*present, progress) : writer.Command(c, progress);
+    turned = present && (present->Turn & 1);
     // The same drawing again, as far as there is space, uses the same programs. It changes nothing.
     counted = (ULONG)k.w.size();
-    if (result == INTEL_GDI_DONE && c.OpCode != DXGK_GDIOP_COLORFILL && c.OpCode != DXGK_GDIOP_BITBLT && rnd(2))
+    if (!present && result == INTEL_GDI_DONE && c.OpCode != DXGK_GDIOP_COLORFILL && c.OpCode != DXGK_GDIOP_BITBLT && rnd(2))
     {
         ULONG again = 0;
         writer.Command(c, again);
@@ -298,7 +331,7 @@ static INTEL_GDI_RESULT pass4(std::vector<Memory>& m, const DXGK_RENDERKM_COMMAN
         printf("op %d: word %u of %u rejected: %08x %08x\n", c.OpCode, bad, s.commands, s.w[bad], s.w[bad + 1]);
         assert(false);
     }
-    execute4(m, s, c.OpCode == DXGK_GDIOP_STRETCHBLT);
+    execute4(m, s, present || c.OpCode == DXGK_GDIOP_STRETCHBLT);
     return result;
 }
 
@@ -533,6 +566,98 @@ static void draws()
     }
 }
 
+// Presents at any scale, on a turned screen and back from it, and between formats. The expected picture is made the
+// other way round: for each pixel that the user sees, it looks for the place on the target.
+static void presents()
+{
+    static const ULONG formats[] = { 0, INTEL_MAP_RGB565, INTEL_MAP_ARGB1555 };
+    for (int n = 0; n < 1200; ++n)
+    {
+        const ULONG turn = n & 3, toFormat = formats[rnd(2)], fromFormat = formats[rnd(3)];
+        const ULONG w = 40 + rnd(200), h = 40 + rnd(200), sw = 40 + rnd(200), sh = 40 + rnd(200);
+        std::vector<Memory> m = { surface(0, w, h, toFormat ? 16 : 32, false), surface(1, sw, sh, fromFormat ? 16 : 32, false) };
+        const LONG seenW = turn & 1 ? h : w, seenH = turn & 1 ? w : h;
+        const auto rects = region(seenW, seenH);
+        const LONG l = rnd(sw - 8), t = rnd(sh - 8);
+        const RECT src = { l, t, l + 1 + (LONG)rnd(sw - l), t + 1 + (LONG)rnd(sh - t) };
+        RECT dst = { (LONG)rnd(60) - 30, (LONG)rnd(60) - 30 };
+        const bool same = rnd(3) == 0;
+        dst.right = dst.left + (same ? src.right - src.left : 1 + rnd(400));
+        dst.bottom = dst.top + (same ? src.bottom - src.top : 1 + rnd(400));
+        INTEL_GDI_PRESENT p = { 0, 1, toFormat, fromFormat, src, IntelTurnRect(dst, turn, w, h), turn, rects.data(), (UINT)rects.size(), turn };
+        std::vector<RECT> placed;
+        if (n & 4) // The caller may also have placed the rectangles already.
+        {
+            for (const RECT& r : rects) placed.push_back(IntelTurnRect(r, turn, w, h));
+            p.Rects = placed.data();
+            p.RectTurn = 0;
+        }
+        const ULONG cpp = toFormat ? 2 : 4, fromCpp = fromFormat ? 2 : 4;
+        const auto code = [](ULONG f) { return f == INTEL_MAP_RGB565 ? 0x100u : f ? 0x102u : 0xC0u; };
+        const LONG fw = src.right - src.left, fh = src.bottom - src.top, tw = dst.right - dst.left, th = dst.bottom - dst.top;
+        auto want = m[0].bytes;
+        for (const RECT& r : rects)
+            for (LONG y = max(max(r.top, dst.top), 0); y < min(min(r.bottom, dst.bottom), seenH); ++y)
+                for (LONG x = max(max(r.left, dst.left), 0); x < min(min(r.right, dst.right), seenW); ++x)
+                {
+                    const LONG sx = src.left + (2 * (x - dst.left) + 1) * fw / (2 * tw), sy = src.top + (2 * (y - dst.top) + 1) * fh / (2 * th);
+                    const RECT at = IntelTurnRect(RECT{ x, y, x + 1, y + 1 }, turn, w, h);
+                    ULONG color = 0;
+                    memcpy(&color, &m[1].bytes[sy * m[1].s.Pitch + sx * fromCpp], fromCpp);
+                    color = convert(color, code(fromFormat), code(toFormat));
+                    memcpy(&want[at.top * m[0].s.Pitch + at.left * cpp], &color, cpp);
+                }
+        covered = 0;
+        ULONG progress = 0, guard = 0;
+        INTEL_GDI_RESULT result;
+        do
+        {
+            assert(++guard < 5000);
+            bool empty;
+            result = pass4(m, {}, progress, empty, &p);
+            assert(result != INTEL_GDI_BAD);
+        } while (result == INTEL_GDI_FULL);
+        assert((LONG)covered == area(rects, dst, seenW, seenH));
+        if (m[0].bytes != want)
+        {
+            printf("present %d: turn %lu, formats %lx to %lx, %ldx%ld to %ldx%ld\n", n, turn, fromFormat, toFormat, fw, fh, tw, th);
+            assert(false);
+        }
+    }
+}
+
+// What a present must not read, and what it has to accept although there is nothing to draw
+static void edges()
+{
+    // 90 pixels take 360 bytes, but a row has 384.
+    std::vector<Memory> m = { surface(0, 64, 64, 32, false), surface(1, 90, 64, 32, false) };
+    const RECT all = { 0, 0, 64, 64 };
+    const INTEL_GDI_PRESENT good = { 0, 1, 0, 0, all, all, 1, &all, 1, 1 };
+    const auto result = [&](const INTEL_GDI_PRESENT& p) { ULONG progress = 0; bool empty; return pass4(m, {}, progress, empty, &p); };
+    INTEL_GDI_PRESENT p = good;
+    p.From = { 0, 0, 90, 64 };
+    ULONG progress = 0;
+    bool empty;
+    while (pass4(m, {}, progress, empty, &p) == INTEL_GDI_FULL) {}
+    assert(progress == 1);
+    p.From.right = 91;
+    assert(result(p) == INTEL_GDI_BAD);
+    p.From = { 0, 1, 64, 65 };
+    assert(result(p) == INTEL_GDI_BAD);
+    p = good;
+    p.Src = 0; // Onto itself
+    assert(result(p) == INTEL_GDI_BAD);
+    p = good;
+    p.SrcFormat = INTEL_MAP_RGB565; // The surface has 32 bits.
+    assert(result(p) == INTEL_GDI_BAD);
+    p = good;
+    p.Count = 0;
+    assert(result(p) == INTEL_GDI_DONE);
+    p = good;
+    p.To.bottom = 0;
+    assert(result(p) == INTEL_GDI_DONE);
+}
+
 static void refusals()
 {
     std::vector<Memory> m = { surface(0, 64, 64, 32, false), surface(1, 64, 64, 32, true) };
@@ -559,6 +684,11 @@ int main()
         copies();
         packed();
         draws();
+        if (chip != GEN3) // Gen 3 has no streams for these.
+        {
+            presents();
+            edges();
+        }
         refusals();
     }
     puts("PASS GDI streams");
