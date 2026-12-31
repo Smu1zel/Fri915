@@ -4,6 +4,7 @@
 #pragma once
 #include "colors.h"
 #include "display.h"
+#include "programs.h"
 #include "../common/igfx_version.h"
 #include <d3d9.h>
 #include <GL/gl.h>
@@ -253,6 +254,14 @@ inline std::wstring MakeReport(const std::vector<DISPLAY>& Displays, int Saturat
         auto Saves = [](UINT32 f) { return !f ? L"none" : f == IGFX_SAVE_SELF_REFRESH ? L"memory sleep" : f == IGFX_SAVE_DIMMING ? L"dimming" : L"memory sleep and dimming"; };
         r.Line(L"Power saving", n.SavingCan ? L"can do %s, turned on: %s, working now: %s" : L"none on this chip", Saves(n.SavingCan), Saves(n.Saving.Features), Saves(n.SavingNow));
         if (Saturation != 100) r.Line(L"Saturation", L"%d %%", Saturation);
+        const VIDEO_SETTINGS v = LoadVideo();
+        if (!(v == PlainVideo)) r.Line(L"Video colors", L"brightness %d, contrast %d %%, hue %d, saturation %d %%", v.Brightness, v.Contrast, v.Hue, v.Saturation);
+        for (const PROGRAM& p : LoadPrograms())
+        {
+            auto Text = [](int Value, const wchar_t* First, const wchar_t* Second) { return Value == AS_FOR_ALL ? std::wstring(L"as for all programs") : !Value ? L"program decides" : Value == 1 ? First : Second ? Second : std::to_wstring(Value) + L"x"; };
+            if (!p.Name.empty() || p.Settings.VSync || p.Settings.Anisotropy)
+                r.Line(p.Name.empty() ? L"3D programs" : p.Name.c_str(), L"vertical sync: %s, anisotropic filtering: %s", Text(p.Settings.VSync, L"off", L"on").c_str(), Text(p.Settings.Anisotropy, L"off", NULL).c_str());
+        }
     }
     for (size_t i = 0; i < Displays.size(); ++i) ReportMonitor(&r, Displays[i], (int)i + 1);
 

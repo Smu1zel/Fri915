@@ -1,6 +1,7 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // fri915-panel.exe: resolutions, refresh rates and timings of the user's own, size and position of
-// the picture, its colors, the settings of a TV, power saving, and a report about the hardware.
+// the picture, its colors, those of videos, the settings of 3D programs and of a TV, power saving, and
+// a report about the hardware.
 // Position and colors change while the user moves them, and go back without OK or Apply. Everything
 // that could leave the screen black is shown first, and goes back after 15 seconds without an answer.
 // To look at it without the driver:
@@ -30,6 +31,7 @@ namespace Gdiplus { using std::min; using std::max; } // display.h turned the ma
 #include "colors.h"
 #include "report.h"
 #include "saturation.h"
+#include "programs.h"
 #include "menu.h"
 #include "resource.h"
 #ifdef FRI915_PANEL_DEMO
@@ -40,7 +42,7 @@ namespace Gdiplus { using std::min; using std::max; } // display.h turned the ma
 #define CONFIRM_SECONDS 15
 
 static HINSTANCE Instance;
-enum { PAGE_MODE, PAGE_SIZE, PAGE_COLOR, PAGE_TV, PAGE_POWER, PAGE_INFO, PAGE_COUNT };
+enum { PAGE_MODE, PAGE_SIZE, PAGE_COLOR, PAGE_VIDEO, PAGE_GAMES, PAGE_TV, PAGE_POWER, PAGE_INFO, PAGE_COUNT };
 static HWND Main, Pages[PAGE_COUNT];
 static std::vector<DISPLAY> Displays;
 static int Chosen = -1;
@@ -212,6 +214,7 @@ static void Complain(const wchar_t* Text) { MessageBoxW(Main, Text, Title, MB_OK
 // ---- What is on the screen before anybody pressed Apply ----
 
 static struct { IGFX_MONITOR_SETTINGS Settings; IGFX_COLOR_SETTINGS Colors; IGFX_TIMING Timing; int Saturation; } Live;
+static VIDEO_SETTINGS KeptVideo = PlainVideo; // The drivers already follow the sliders, so the registry may hold something else.
 static HWND Edges[4];
 static RECT Inner; // What the edges leave free, in pixels of the desktop
 static HWND Guides[8]; // Four lines, then four arrows
@@ -354,6 +357,7 @@ static void Restore()
     HideGuides();
     HideEdges();
     if (const DISPLAY* d = Now()) ShowLive(d->Now.Settings, d->Now.Colors, SavedSaturation());
+    if (!(LoadVideo() == KeptVideo)) SaveVideo(KeptVideo);
 }
 
 // Buttons fade from one look to the next, in bitmaps that they share with those of the question. When
@@ -967,8 +971,8 @@ static std::vector<UINT32> LoadSample(int w, int h)
 }
 
 // The monitor changes the sample like everything else on it. Only on another one it has to be drawn
-// the way it will look.
-static void DrawSample(const DRAWITEMSTRUCT& i)
+// the way it will look. On the page for videos, the sample is a video.
+static void DrawSample(const DRAWITEMSTRUCT& i, const VIDEO_SETTINGS* Video = NULL)
 {
     const int Room = i.rcItem.right - i.rcItem.left, w = std::min(Room, (int)(i.rcItem.bottom - i.rcItem.top) * 16 / 9), h = w * 9 / 16;
     static std::vector<UINT32> Plain;
@@ -989,6 +993,7 @@ static void DrawSample(const DRAWITEMSTRUCT& i)
     GetMonitorInfoW(MonitorFromWindow(i.hwndItem, MONITOR_DEFAULTTONEAREST), &Info);
     const bool Here = Now() && Now()->Device == Info.szDevice;
 #endif
+    if (Video) for (UINT32& v : Drawn) v = ApplyVideoColors(Video->Brightness, Video->Contrast, Video->Hue, Video->Saturation, v);
     if (!Here && c.Sliders[0].Gamma) for (UINT32& v : Drawn) v = ApplyColors(c, v);
     BITMAPINFO b = {};
     b.bmiHeader.biSize = sizeof(b.bmiHeader);
@@ -1032,7 +1037,176 @@ static INT_PTR CALLBACK ColorProc(HWND Page, UINT Message, WPARAM w, LPARAM l)
     return TRUE;
 }
 
-// ---- Fourth page: TV ----
+// ---- Fourth page: colors of videos ----
+
+static VIDEO_SETTINGS PickedVideo()
+{
+    const HWND Page = Pages[PAGE_VIDEO];
+    return { Slider(Page, IDC_VIDEOSLIDER), Slider(Page, IDC_VIDEOSLIDER + 1), Slider(Page, IDC_VIDEOSLIDER + 2), Slider(Page, IDC_VIDEOSLIDER + 3) };
+}
+
+static void ShowVideoPage()
+{
+    const HWND Page = Pages[PAGE_VIDEO];
+    const VIDEO_SETTINGS v = PickedVideo();
+    Say(Page, IDC_VIDEOVALUE, Print(L"%d", v.Brightness));
+    Say(Page, IDC_VIDEOVALUE + 1, Print(L"%d %%", v.Contrast));
+    Say(Page, IDC_VIDEOVALUE + 2, Print(L"%d\x00B0", v.Hue));
+    Say(Page, IDC_VIDEOVALUE + 3, Print(L"%d %%", v.Saturation));
+    Enable(Page, IDC_RESET, !(v == PlainVideo));
+    InvalidateRect(GetDlgItem(Page, IDC_SAMPLE), NULL, FALSE);
+}
+
+static void PickVideo(const VIDEO_SETTINGS& v)
+{
+    static const int Ranges[4][2] = { { -100, 100 }, { 0, 200 }, { -90, 90 }, { 0, 200 } };
+    const int Values[4] = { v.Brightness, v.Contrast, v.Hue, v.Saturation };
+    for (int i = 0; i < 4; ++i)
+    {
+        SendDlgItemMessageW(Pages[PAGE_VIDEO], IDC_VIDEOSLIDER + i, TBM_SETRANGEMIN, FALSE, Ranges[i][0]);
+        SendDlgItemMessageW(Pages[PAGE_VIDEO], IDC_VIDEOSLIDER + i, TBM_SETRANGEMAX, TRUE, Ranges[i][1]);
+        SendDlgItemMessageW(Pages[PAGE_VIDEO], IDC_VIDEOSLIDER + i, TBM_SETPAGESIZE, 0, 10);
+        SendDlgItemMessageW(Pages[PAGE_VIDEO], IDC_VIDEOSLIDER + i, TBM_SETPOS, TRUE, Values[i]);
+    }
+    ShowVideoPage();
+}
+
+static INT_PTR CALLBACK VideoProc(HWND, UINT Message, WPARAM w, LPARAM l)
+{
+    if (Message == WM_INITDIALOG) return TRUE;
+    if (Message == WM_DRAWITEM)
+    {
+        const VIDEO_SETTINGS v = PickedVideo();
+        DrawSample(*(const DRAWITEMSTRUCT*)l, &v);
+        return TRUE;
+    }
+    if (Busy || !Now()) return FALSE;
+    if (Message == WM_COMMAND && LOWORD(w) == IDC_RESET) PickVideo(PlainVideo);
+    else if (Message != WM_HSCROLL) return FALSE;
+    ShowVideoPage();
+    SaveVideo(PickedVideo()); // For a video that plays meanwhile. Cancel brings back what was there.
+    Changed();
+    return TRUE;
+}
+
+// ---- Fifth page: 3D programs ----
+
+static PROGRAMS Programs(1); // With the changes that nobody has applied yet
+static bool FourAtMost;      // The filter of Gen 3 takes only four samples.
+
+static PROGRAM* ChosenProgram()
+{
+    const int Index = Choice(Pages[PAGE_GAMES], IDC_PROGRAM);
+    wchar_t Name[MAX_PATH] = L"";
+    if (Index > 0) ComboBox_GetLBText(GetDlgItem(Pages[PAGE_GAMES], IDC_PROGRAM), Index, Name);
+    for (PROGRAM& p : Programs) if (!_wcsicmp(p.Name.c_str(), Name)) return &p;
+    return &Programs[0];
+}
+
+static void ShowGamesPage()
+{
+    const HWND Page = Pages[PAGE_GAMES];
+    const PROGRAM& p = *ChosenProgram();
+    auto Fill = [&](int Id, std::initializer_list<std::pair<const wchar_t*, int>> Entries, int Value)
+    {
+        const HWND List = GetDlgItem(Page, Id);
+        ComboBox_ResetContent(List);
+        if (!p.Name.empty()) ComboBox_SetItemData(List, ComboBox_AddString(List, L"Same as all programs"), AS_FOR_ALL);
+        for (const auto& e : Entries) ComboBox_SetItemData(List, ComboBox_AddString(List, e.first), e.second);
+        ComboBox_SetCurSel(List, 0);
+        // The registry may hold a value from another chip or from the user, which is not in the list.
+        for (int i = 0; i < ComboBox_GetCount(List); ++i) if ((int)ComboBox_GetItemData(List, i) <= Value) ComboBox_SetCurSel(List, i);
+    };
+    Fill(IDC_WAITSYNC, { { L"Let the program decide", VSYNC_PROGRAM }, { L"Off", VSYNC_OFF }, { L"On", VSYNC_ON } }, p.Settings.VSync);
+    if (FourAtMost) Fill(IDC_FILTER, { { L"Let the program decide", 0 }, { L"Off", 1 }, { L"2x", 2 }, { L"4x", 4 } }, p.Settings.Anisotropy);
+    else Fill(IDC_FILTER, { { L"Let the program decide", 0 }, { L"Off", 1 }, { L"2x", 2 }, { L"4x", 4 }, { L"8x", 8 }, { L"16x", 16 } }, p.Settings.Anisotropy);
+    Say(Page, IDC_WAITSYNC_TEXT, p.Settings.VSync == VSYNC_OFF ? L"Off only works for OpenGL programs. Windows does not allow the driver to turn vertical sync off for Direct3D programs."
+                                                              : L"Limits the frame rate to the refresh rate of the monitor, which prevents tearing.");
+    Enable(Page, IDC_DROPPROGRAM, !p.Name.empty());
+}
+
+static void FillPrograms(const std::wstring& Wanted)
+{
+    const HWND List = GetDlgItem(Pages[PAGE_GAMES], IDC_PROGRAM);
+    ComboBox_ResetContent(List);
+    for (const PROGRAM& p : Programs) if (!p.Name.empty()) ComboBox_AddString(List, p.Name.c_str());
+    ComboBox_InsertString(List, 0, L"All programs");
+    const int Index = Wanted.empty() ? 0 : ComboBox_FindStringExact(List, 0, Wanted.c_str());
+    ComboBox_SetCurSel(List, std::max(Index, 0));
+    ShowGamesPage();
+}
+
+static void AddProgram()
+{
+    wchar_t Path[MAX_PATH] = L"";
+    OPENFILENAMEW o = { sizeof(o) };
+    o.hwndOwner = Main;
+    o.lpstrFilter = L"Programs (*.exe)\0*.exe\0";
+    o.lpstrFile = Path;
+    o.nMaxFile = ARRAYSIZE(Path);
+    o.lpstrTitle = L"Choose a program";
+    o.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&o)) return;
+    const std::wstring Name = PathFindFileNameW(Path);
+    if (std::none_of(Programs.begin(), Programs.end(), [&](const PROGRAM& p) { return !_wcsicmp(p.Name.c_str(), Name.c_str()); }))
+        Programs.push_back({ Name, { AS_FOR_ALL, AS_FOR_ALL } });
+    FillPrograms(Name);
+}
+
+static INT_PTR CALLBACK GamesProc(HWND Page, UINT Message, WPARAM w, LPARAM)
+{
+    if (Message == WM_INITDIALOG) return TRUE;
+    if (Message != WM_COMMAND || Busy || !Now()) return FALSE;
+    const int Id = LOWORD(w);
+    if (Id == IDC_ADDPROGRAM) AddProgram();
+    else if (Id == IDC_DROPPROGRAM)
+    {
+        const std::wstring Name = ChosenProgram()->Name;
+        if (Name.empty()) return TRUE;
+        Programs.erase(std::remove_if(Programs.begin(), Programs.end(), [&](const PROGRAM& p) { return p.Name == Name; }), Programs.end());
+        FillPrograms(L"");
+        SendMessageW(Main, WM_NEXTDLGCTL, (WPARAM)GetDlgItem(Page, IDC_PROGRAM), TRUE); // The button is off now.
+    }
+    else if (HIWORD(w) != CBN_SELCHANGE) return FALSE;
+    else if (Id == IDC_PROGRAM) { ShowGamesPage(); return TRUE; }
+    else
+    {
+        GAME_SETTINGS& s = ChosenProgram()->Settings;
+        (Id == IDC_WAITSYNC ? s.VSync : s.Anisotropy) = (int)ChoiceData(Page, Id);
+        ShowGamesPage();
+    }
+    Changed();
+    return TRUE;
+}
+
+// ---- Settings that only the Direct3D and OpenGL drivers read ----
+
+static bool OwnChanges() { return !(PickedVideo() == KeptVideo) || !(Programs == LoadPrograms()); }
+
+static bool SaveOwnChanges()
+{
+    if (!OwnChanges()) return true;
+    const VIDEO_SETTINGS v = PickedVideo();
+    if (!SaveVideo(v) || !SavePrograms(Programs)) return false;
+    KeptVideo = v;
+    return true;
+}
+
+static void ReadOwnPages()
+{
+    KeptVideo = LoadVideo();
+    PickVideo(KeptVideo);
+    for (int i = 0; i < 4; ++i) for (int Id : { IDC_VIDEOSLIDER, IDC_VIDEOVALUE }) Enable(Pages[PAGE_VIDEO], Id + i, Now() != NULL);
+    if (!Now()) Enable(Pages[PAGE_VIDEO], IDC_RESET, false);
+    const std::wstring Name = ChosenProgram()->Name;
+    ADAPTER a = {};
+    FourAtMost = Now() && AskAdapter(*Now(), &a) && a.Info.Generation < 4;
+    Programs = LoadPrograms();
+    FillPrograms(Name);
+    for (int Id : { IDC_PROGRAM, IDC_ADDPROGRAM, IDC_WAITSYNC, IDC_FILTER }) Enable(Pages[PAGE_GAMES], Id, Now() != NULL);
+}
+
+// ---- Sixth page: TV ----
 
 static const struct { const wchar_t* Name; INT32 IGFX_TV_SETTINGS::*Value; UINT32 Control; } Tunes[] =
 {
@@ -1120,7 +1294,7 @@ static IGFX_TV_SETTINGS PickedTv()
     }
     return s;
 }
-// ---- Fifth page: power saving, for the whole adapter ----
+// ---- Seventh page: power saving, for the whole adapter ----
 
 static void ShowPowerState()
 {
@@ -1192,7 +1366,7 @@ static IGFX_SAVING_SETTINGS PickedSaving()
     return s;
 }
 
-// ---- Sixth page: information ----
+// ---- Eighth page: information ----
 
 static void ReadInfoPage()
 {
@@ -1300,7 +1474,7 @@ static void Changed()
     ShowColorPage();
     CHANGE c;
     const wchar_t* Why;
-    EnableApply(Collect(&c, &Why) != WHAT_NOTHING || PickedSaturation() != SavedSaturation());
+    EnableApply(Collect(&c, &Why) != WHAT_NOTHING || PickedSaturation() != SavedSaturation() || OwnChanges());
 }
 
 // FALSE if the user does not want it after all, or it did not work
@@ -1313,12 +1487,14 @@ static bool Apply()
     const WHAT What = Collect(&c, &Why);
     const int Saturation = PickedSaturation() != SavedSaturation() ? PickedSaturation() : -1;
     if (Why) { Complain(Why); return false; }
-    if (What != WHAT_NOTHING) return Try(c, What == WHAT_COLORS, Saturation);
-    if (Saturation < 0) return true;
-    const bool Good = SaveSaturation(Saturation);
+    // First, because reading the monitors again would forget them.
+    const bool Good = SaveOwnChanges();
+    if (!Good) Complain(L"The settings for videos and 3D programs could not be saved.");
+    if (What != WHAT_NOTHING) return Try(c, What == WHAT_COLORS, Saturation) && Good;
+    const bool Mixed = Saturation < 0 || SaveSaturation(Saturation);
     Read();
-    if (!Good) Complain(L"The saturation could not be saved.");
-    return Good;
+    if (!Mixed) Complain(L"The saturation could not be saved.");
+    return Good && Mixed;
 }
 // ---- Main window ----
 
@@ -1352,6 +1528,7 @@ static void ReadPages()
     ReadModePage();
     ReadSizePage();
     ReadColorPage();
+    ReadOwnPages();
     ReadTvPage();
     ReadPowerPage();
     if (IsWindowVisible(Pages[PAGE_INFO])) ReadInfoPage();
@@ -1397,6 +1574,7 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
             SendMessageW(Dialog, WM_SETICON, ICON_SMALL, (LPARAM)LoadImageW(Instance, MAKEINTRESOURCEW(IDI_PANEL), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
             static const struct { const wchar_t* Name; int Id; DLGPROC Proc; } All[] =
                 { { L"Resolution", IDD_MODE, ModeProc }, { L"Size and position", IDD_SIZE, SizeProc }, { L"Color", IDD_COLOR, ColorProc },
+                  { L"Video", IDD_VIDEO, VideoProc }, { L"3D", IDD_GAMES, GamesProc },
                   { L"TV", IDD_TV, TvProc }, { L"Power", IDD_POWER, PowerProc }, { L"Information", IDD_INFO, InfoProc } };
             const HWND Tabs = GetDlgItem(Dialog, IDC_TABS);
             for (int i = 0; i < (int)ARRAYSIZE(Pages); ++i)

@@ -60,6 +60,14 @@ static void Colors()
     const IGFX_COLOR_SETTINGS Far = MakeColors(-5000, 5000, 100000);
     Check(Far.Sliders[0].Brightness == -100 && Far.Sliders[1].Contrast == 100 && Far.Sliders[2].Gamma == IGFX_GAMMA_MOST, "limits");
 
+    // Colors of videos: grey only knows brightness and contrast, and the hue turns blue into green.
+    Check(ApplyVideoColors(0, 100, 0, 100, 0x4080C0) == 0x4080C0 && ApplyVideoColors(0, 100, 0, 100, 0xFF0000) == 0xFF0000, "video as it is");
+    Check(ApplyVideoColors(0, 50, 45, 200, 0x808080) == 0x404040 && ApplyVideoColors(100, 100, 0, 0, 0) == 0x747474, "grey video", ApplyVideoColors(100, 100, 0, 0, 0));
+    Check(ApplyVideoColors(0, 100, 0, 0, 0xFF0000) == 0x4C4C4C && ApplyVideoColors(0, 0, 0, 100, 0xFFFFFF) == 0, "video without colors", ApplyVideoColors(0, 100, 0, 0, 0xFF0000));
+    const UINT32 Turned = ApplyVideoColors(0, 100, 90, 100, 0x4040C0), Back = ApplyVideoColors(0, 100, -90, 100, 0x4040C0);
+    Check((Turned >> 16) < (Back >> 16) && (Turned >> 8 & 255) > (Back >> 8 & 255), "hue", Turned, Back);
+    Check(ApplyVideoColors(-100, 200, 90, 200, 0xFF00FF) <= 0xFFFFFF, "no color runs over");
+
     for (int p = 0; p <= 200; p += 10)
     {
         const COLOR_MATRIX m = SaturationMatrix(p);

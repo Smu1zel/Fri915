@@ -65,6 +65,7 @@
     <ClInclude Include="demo.h" />
     <ClInclude Include="display.h" />
     <ClInclude Include="menu.h" />
+    <ClInclude Include="programs.h" />
     <ClInclude Include="report.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="saturation.h" />

@@ -50,6 +50,20 @@ inline UINT32 ApplyColors(const IGFX_COLOR_SETTINGS& c, UINT32 Pixel)
     return (UINT32)c.Curve[0][Pixel >> 16 & 255] << 16 | (UINT32)c.Curve[1][Pixel >> 8 & 255] << 8 | c.Curve[2][Pixel & 255];
 }
 
+// The same for a pixel of a video, which the settings for videos change as brightness and two color
+// differences. Contrast and Saturation are in percent, and Hue is in degrees. The Direct3D driver
+// calculates it the same way, see color_matrix in targets/d3d9umd/video.c of mesa-fri915.
+inline UINT32 ApplyVideoColors(int Brightness, int Contrast, int Hue, int Saturation, UINT32 Pixel)
+{
+    const double r = Pixel >> 16 & 255, g = Pixel >> 8 & 255, b = Pixel & 255;
+    const double Light = 0.299 * r + 0.587 * g + 0.114 * b, u = (b - Light) / 1.772, v = (r - Light) / 1.402; // BT.601
+    const double Turn = Hue * 3.14159265358979 / 180, c = cos(Turn), s = sin(Turn), Strength = Contrast * Saturation / 10000.0;
+    const double y = Light * Contrast / 100 + Brightness * 255 / 219.0; // The driver adds to luma from 16 to 235.
+    const double U = (u * c + v * s) * Strength, V = (v * c - u * s) * Strength;
+    auto Byte = [](double d) { return (UINT32)(d <= 0 ? 0 : d >= 255 ? 255 : d + 0.5); };
+    return Byte(y + 1.402 * V) << 16 | Byte(y - 0.344136 * U - 0.714136 * V) << 8 | Byte(y + 1.772 * U);
+}
+
 // Saturation mixes the colors, and the display engine of these chips cannot do that. Windows can
 // while it puts the desktop together. A row for each color that goes in, as Windows wants it.
 struct COLOR_MATRIX { float m[5][5]; };

@@ -11,6 +11,8 @@
 #define IDD_POWER        106
 #define IDD_COLOR        107
 #define IDD_INFO         108
+#define IDD_VIDEO        109
+#define IDD_GAMES        110
 
 #define IDC_MONITOR      200
 #define IDC_STATUS       201
@@ -79,6 +81,17 @@
 #define IDC_COLORVALUE   345
 #define IDC_COLORTEXT    349
 #define IDC_COLORCHOICE  350
+
+#define IDC_VIDEOSLIDER  351 // Four of each
+#define IDC_VIDEOVALUE   355
+
+#define IDC_PROGRAM      370
+#define IDC_ADDPROGRAM   371
+#define IDC_DROPPROGRAM  372
+#define IDC_WAITSYNC     373
+#define IDC_WAITSYNC_TEXT 374
+#define IDC_FILTER       375
+#define IDC_FILTER_TEXT  376
 
 #define IDC_REPORT       360
 #define IDC_SAVEREPORT   361

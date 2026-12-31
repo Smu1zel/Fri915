@@ -159,6 +159,41 @@ BEGIN
     COLOR_ROW(3, "&Saturation:", 172, 128)
 END
 
+#define VIDEO_ROW(n, Name, x, y) \
+    LTEXT Name, -1, x, y + 2, 42, 9 \
+    SLIDER(IDC_VIDEOSLIDER + n, x + 42, y, 82) \
+    RTEXT "", IDC_VIDEOVALUE + n, x + 124, y + 2, 26, 9
+
+IDD_VIDEO DIALOGEX 0, 0, 332, 146
+PAGE_STYLE
+TEXT_FONT
+BEGIN
+    CONTROL "", IDC_SAMPLE, "STATIC", SS_OWNERDRAW, 8, 8, 182, 97
+    LTEXT "Changes the colors of videos, but not those of the desktop. It works in programs that let the graphics chip process their videos, and is the same on all monitors.", -1, 200, 8, 122, 78, SS_NOPREFIX
+    PUSHBUTTON "&Reset", IDC_RESET, 264, 91, 58, 14
+    VIDEO_ROW(0, "&Brightness:", 8, 112)
+    VIDEO_ROW(1, "&Contrast:", 172, 112)
+    VIDEO_ROW(2, "&Hue:", 8, 128)
+    VIDEO_ROW(3, "&Saturation:", 172, 128)
+END
+
+IDD_GAMES DIALOGEX 0, 0, 332, 146
+PAGE_STYLE
+TEXT_FONT
+BEGIN
+    LTEXT "&Settings for:", -1, 8, 10, 74, 9
+    COMBOBOX IDC_PROGRAM, 84, 8, 122, 120, COMBO | CBS_SORT
+    PUSHBUTTON "&Add...", IDC_ADDPROGRAM, 212, 7, 52, 14
+    PUSHBUTTON "Re&move", IDC_DROPPROGRAM, 270, 7, 52, 14
+    LTEXT "&Vertical sync:", -1, 8, 34, 74, 9
+    COMBOBOX IDC_WAITSYNC, 84, 32, 122, 80, COMBO
+    LTEXT "", IDC_WAITSYNC_TEXT, 84, 48, 238, 27, SS_NOPREFIX
+    LTEXT "Anisotropic &filtering:", -1, 8, 82, 74, 9
+    COMBOBOX IDC_FILTER, 84, 80, 122, 100, COMBO
+    LTEXT "Keeps textures sharp when you look at them from the side. Higher values can make games slower.", IDC_FILTER_TEXT, 84, 96, 238, 18, SS_NOPREFIX
+    LTEXT "Changes take effect the next time a program starts.", -1, 8, 129, 314, 9
+END
+
 IDD_INFO DIALOGEX 0, 0, 332, 146
 PAGE_STYLE
 TEXT_FONT
