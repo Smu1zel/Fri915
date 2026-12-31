@@ -311,6 +311,11 @@ static void decode(struct session *s, const struct kind *k, int parts, int skips
          else { // Always the same, to see how long the hardware takes
             m.type = k->type;
             m.motion = k->motion;
+            // Neighbors differ, because a driver may draw equal ones together.
+            for (int d = 0; d < 2; d++) {
+               m.mv[0][d][0] = (at & 1) * 2 + k->half;
+               m.mv[0][d][1] = k->half;
+            }
          }
          if (skips && !(m.type & MB_INTRA) && !rnd(4))
             for (run = rnd(20); run >= end - at; run--)
@@ -382,20 +387,27 @@ static void test_decoder(int frames)
          }
          printf("decoded %dx%d: %d of %d kinds of pictures are exact\n", s.width, s.height, good, all);
          if (frames) {
-            static const struct kind both = {"speed", FRAME, 3, 0, MB_FORWARD | MB_BACKWARD, MOTION_FRAME, 0, 1};
-            FILETIME c, e, k0, u0, k1, u1;
-            D3DLOCKED_RECT l;
-            GetThreadTimes(GetCurrentThread(), &c, &e, &k0, &u0);
-            const double t = milliseconds();
-            for (int i = 0; i < frames; i++)
-               decode(&s, &both, 1, 0, 0);
-            const double queued = milliseconds();
-            IDirect3DSurface9_LockRect(s.surfaces[TARGET], &l, NULL, D3DLOCK_READONLY);
-            IDirect3DSurface9_UnlockRect(s.surfaces[TARGET]);
-            const double done = milliseconds();
-            GetThreadTimes(GetCurrentThread(), &c, &e, &k1, &u1);
-            printf(" %d bidirectional pictures: %.2f ms each, of which the program waited %.2f\n", frames, (done - t) / frames,
-                   (queued - t) / frames);
+            static const struct kind speeds[] = {
+               {"forward", FRAME, 2, 0, MB_FORWARD, MOTION_FRAME, 0, 0},
+               {"forward, half samples", FRAME, 2, 0, MB_FORWARD, MOTION_FRAME, 0, 1},
+               {"bidirectional", FRAME, 3, 0, MB_FORWARD | MB_BACKWARD, MOTION_FRAME, 0, 0},
+               {"bidirectional, half samples", FRAME, 3, 0, MB_FORWARD | MB_BACKWARD, MOTION_FRAME, 0, 1},
+            };
+            for (unsigned k = 0; k < ARRAYSIZE(speeds); k++) {
+               FILETIME c, e, k0, u0, k1, u1;
+               D3DLOCKED_RECT l;
+               GetThreadTimes(GetCurrentThread(), &c, &e, &k0, &u0);
+               const double t = milliseconds();
+               for (int i = 0; i < frames; i++)
+                  decode(&s, &speeds[k], 1, 0, 0);
+               const double queued = milliseconds();
+               IDirect3DSurface9_LockRect(s.surfaces[TARGET], &l, NULL, D3DLOCK_READONLY);
+               IDirect3DSurface9_UnlockRect(s.surfaces[TARGET]);
+               const double done = milliseconds();
+               GetThreadTimes(GetCurrentThread(), &c, &e, &k1, &u1);
+               printf(" %d pictures, %s: %.2f ms each, of which the program waited %.2f\n", frames, speeds[k].name,
+                      (done - t) / frames, (queued - t) / frames);
+            }
          }
          for (int p = 0; p < 3; p++)
             free(want.plane[p]);

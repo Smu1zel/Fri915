@@ -476,7 +476,9 @@ static void caps(D3DDDI_ADAPTERFUNCS& af)
     a.pData = &c;
     a.DataSize = sizeof(c);
     OK(af.pfnGetCaps(adapter, &a));
-    expect(c.VertexShaderVersion == D3DVS_VERSION(2, 0) && c.PixelShaderVersion == D3DPS_VERSION(2, 0),
+    // Gen 3 cannot run shader model 3.0, and reporting it would make programs fail.
+    const DWORD model = gen4 ? 3 : 2;
+    expect(c.VertexShaderVersion == D3DVS_VERSION(model, 0) && c.PixelShaderVersion == D3DPS_VERSION(model, 0),
            "shaders %lx %lx", c.VertexShaderVersion, c.PixelShaderVersion);
     expect(c.MaxTextureWidth == (gen4 ? 8192 : 2048) || pixels, "texture width %lu", c.MaxTextureWidth);
     printf("caps: Caps2 %08lx DevCaps %08lx DevCaps2 %08lx Raster %08lx Texture %08lx Misc %08lx\n"
