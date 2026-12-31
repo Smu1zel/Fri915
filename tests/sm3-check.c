@@ -1,5 +1,5 @@
 /* MS-PL. Tests the parts of Direct3D 9 that need Gen 4 or later: shader model 3.0, several render
- * targets, instancing, occlusion queries, floating-point formats, shadow maps, and ATI1/ATI2 textures.
+ * targets, instancing, occlusion and time queries, floating-point formats, shadow maps, and ATI1/ATI2 textures.
  * Each test draws a picture, reads it back, and compares it with the expected colors.
  * The shaders are in sm3-shaders.hlsl. Run sm3-shaders.ps1 after changing them.
  * Build: gcc -O2 -Wall -static sm3-check.c -o sm3-check.exe -ld3d9 -lgdi32 */
@@ -657,6 +657,117 @@ static void pixel_counts(void)
    IDirect3DSurface9_Release(z);
 }
 
+/* Waits for a 64-bit result */
+static UINT64 long_result(IDirect3DQuery9 *q)
+{
+   UINT64 n = 0;
+   HRESULT hr;
+   const DWORD start = GetTickCount();
+   while ((hr = IDirect3DQuery9_GetData(q, &n, sizeof(n), D3DGETDATA_FLUSH)) == S_FALSE && GetTickCount() - start < 5000) Sleep(0);
+   expect(hr == S_OK, "result %08lx", hr);
+   return n;
+}
+
+static double seconds(void)
+{
+   LARGE_INTEGER now, frequency;
+   QueryPerformanceCounter(&now);
+   QueryPerformanceFrequency(&frequency);
+   return (double)now.QuadPart / frequency.QuadPart;
+}
+
+/* Only the 4 series has a clock with a known speed. */
+static void times(void)
+{
+   enum { SMALL = 40, BIG = 160, STAMPS = 64 };
+   static const D3DQUERYTYPE type[3] = {D3DQUERYTYPE_TIMESTAMP, D3DQUERYTYPE_TIMESTAMPDISJOINT, D3DQUERYTYPE_TIMESTAMPFREQ};
+   static const DWORD bytes[3] = {sizeof(UINT64), sizeof(BOOL), sizeof(UINT64)};
+   D3DADAPTER_IDENTIFIER9 id = {.DeviceId = 0};
+   IDirect3DQuery9 *stamp[STAMPS] = {NULL}, *disjoint = NULL, *frequency = NULL, *q[3];
+   begin("times");
+   defaults();
+   OK(IDirect3D9_GetAdapterIdentifier(d3d, 0, 0, &id));
+   const BOOL has_clock = (id.DeviceId & 0xff00) == 0x2e00 || id.DeviceId == 0x2a42;
+   for (int i = 0; i < 3; i++) {
+      const HRESULT hr = IDirect3DDevice9_CreateQuery(dev, type[i], &q[i]);
+      expect(hr == (has_clock ? D3D_OK : D3DERR_NOTAVAILABLE), "create %d: %08lx", type[i], hr);
+      if (FAILED(hr)) return;
+      expect(IDirect3DQuery9_GetDataSize(q[i]) == bytes[i], "size %lu", IDirect3DQuery9_GetDataSize(q[i]));
+   }
+   stamp[0] = q[0], disjoint = q[1], frequency = q[2];
+   for (int i = 1; i < STAMPS; i++) OK(IDirect3DDevice9_CreateQuery(dev, D3DQUERYTYPE_TIMESTAMP, &stamp[i]));
+   OK(IDirect3DQuery9_Issue(frequency, D3DISSUE_END));
+   const double hz = (double)long_result(frequency);
+   expect(hz == 1e9, "frequency %.0f", hz);
+
+   /* Next to the clock of the processor */
+   begin("speed of the clock");
+   OK(IDirect3DQuery9_Issue(disjoint, D3DISSUE_BEGIN));
+   double cpu[2], gpu[2];
+   for (int i = 0; i < 2; i++) {
+      if (i) Sleep(1000);
+      rect(0, 0, 8, 8, 0, ~0u);
+      OK(IDirect3DQuery9_Issue(stamp[i], D3DISSUE_END));
+      gpu[i] = long_result(stamp[i]) / hz;
+      cpu[i] = seconds();
+   }
+   OK(IDirect3DQuery9_Issue(disjoint, D3DISSUE_END));
+   expect(!result(disjoint), "disjoint");
+   const double ratio = (gpu[1] - gpu[0]) / (cpu[1] - cpu[0]);
+   printf("  %.4f s here, %.4f s there\n", cpu[1] - cpu[0], gpu[1] - gpu[0]);
+   expect(ratio > .98 && ratio < 1.02, "ratio %.4f", ratio);
+
+   /* Large drawings one over the other. Four times as many take four times as long. */
+   begin("time of drawings");
+   IDirect3DTexture9 *t;
+   IDirect3DSurface9 *large;
+   OK(IDirect3DDevice9_CreateTexture(dev, 1024, 1024, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, NULL));
+   OK(IDirect3DTexture9_GetSurfaceLevel(t, 0, &large));
+   OK(IDirect3DDevice9_SetRenderTarget(dev, 0, large));
+   size(1024, 1024);
+   double took[2] = {1e9, 1e9};
+   for (int round = 0; round < 6; round++) {
+      const double start = seconds();
+      OK(IDirect3DQuery9_Issue(stamp[0], D3DISSUE_END));
+      for (int i = 0; i < (round & 1 ? BIG : SMALL); i++) rect(0, 0, 1024, 1024, 0, i * 77);
+      OK(IDirect3DQuery9_Issue(stamp[1], D3DISSUE_END));
+      const double end = long_result(stamp[1]) / hz, one = end - long_result(stamp[0]) / hz, all = seconds() - start;
+      expect(one > 0 && one <= all * 1.01, "%.3f ms of %.3f ms", one * 1e3, all * 1e3);
+      if (one < took[round & 1]) took[round & 1] = one; /* Other programs can only make it longer. */
+   }
+   printf("  %d drawings %.3f ms, %d drawings %.3f ms\n", SMALL, took[0] * 1e3, BIG, took[1] * 1e3);
+   expect(took[1] / took[0] > 3.5 && took[1] / took[0] < 4.5, "ratio %.2f", took[1] / took[0]);
+   OK(IDirect3DDevice9_SetRenderTarget(dev, 0, back));
+   IDirect3DSurface9_Release(large);
+   IDirect3DTexture9_Release(t);
+   size(SIDE, SIDE);
+
+   begin("many times");
+   int wrong = 0;
+   for (int round = 0; round < 10; round++) {
+      UINT64 before = 0;
+      for (int i = 0; i < STAMPS; i++) {
+         rect(0, 0, 100, 100, 0, i);
+         IDirect3DQuery9_Issue(stamp[i], D3DISSUE_END);
+      }
+      for (int i = 0; i < STAMPS; i++) {
+         const UINT64 now = long_result(stamp[i]);
+         wrong += now <= before;
+         before = now;
+      }
+   }
+   expect(!wrong, "%d of %d not later than the one before", wrong, 10 * STAMPS);
+
+   /* Ended without a beginning, and one that is given up in between */
+   begin("disjoint alone");
+   OK(IDirect3DQuery9_Issue(disjoint, D3DISSUE_END));
+   expect(!result(disjoint), "disjoint");
+   OK(IDirect3DQuery9_Issue(disjoint, D3DISSUE_BEGIN));
+   for (int i = 0; i < STAMPS; i++) IDirect3DQuery9_Release(stamp[i]);
+   IDirect3DQuery9_Release(disjoint);
+   IDirect3DQuery9_Release(frequency);
+}
+
 static DWORD WINAPI watchdog(void *unused)
 {
    Sleep(60000);
@@ -693,6 +804,7 @@ int main(void)
    block_formats();
    shadows();
    pixel_counts();
+   times();
    begin("end");
    defaults();
    OK(IDirect3DDevice9_EndScene(dev));

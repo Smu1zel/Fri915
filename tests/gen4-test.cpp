@@ -1686,6 +1686,8 @@ static void Streams(USHORT Chip)
         { { 0x54F00006, 0x03CC0400, 0, 0x00040100, 0, 0x00010000, 0x400, 0 }, 8, 0, 0, 1, 1, 0, false, "copies from a line further down" },
         { { 0x7A004002, 0, 0, 0 }, 4, 0, 8, 1, 0, 0, true, "a write to a buffer" },
         { { 0x7A004002, 0, 0, 0 }, 4, 1, 8, 0, 0, 0, false, "a write to what is only read" },
+        { { 0x7A00C002, 0, 0, 0 }, 4, 0, 8, 1, 0, 0, true, "the time to a buffer" },
+        { { 0x7A00C002, 0, 0, 0 }, 4, 1, 8, 0, 0, 0, false, "the time to what is only read" },
     };
     for (const auto& c : Copies)
     {
