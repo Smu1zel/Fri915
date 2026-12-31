@@ -46,9 +46,11 @@ inline PROGRAMS LoadPrograms() { return g_DemoPrograms; }
 inline bool SavePrograms(const PROGRAMS& New) { g_DemoPrograms = New; return true; }
 #else
 
-static const wchar_t* const VideoKey = L"SOFTWARE\\Fri915\\Video";
-static const wchar_t* const GameKey = L"SOFTWARE\\Fri915\\3D";
-static const wchar_t* const ProgramsKey = L"SOFTWARE\\Fri915\\3D\\Programs";
+// The drivers read these keys below SettingsKey. A profile has the same ones below its own key, see profiles.h.
+static const wchar_t* const SettingsKey = L"SOFTWARE\\Fri915";
+static const wchar_t* const VideoKey = L"\\Video";
+static const wchar_t* const GameKey = L"\\3D";
+static const wchar_t* const ProgramsKey = L"\\3D\\Programs";
 
 inline int ReadNumber(const std::wstring& Key, const wchar_t* Name, int Least, int Most, int Otherwise)
 {
@@ -68,43 +70,45 @@ inline bool RemoveNumber(const std::wstring& Key, const wchar_t* Name)
     return !Error || Error == ERROR_FILE_NOT_FOUND;
 }
 
-inline VIDEO_SETTINGS LoadVideo()
+inline VIDEO_SETTINGS LoadVideo(const std::wstring& Root = SettingsKey)
 {
-    return { ReadNumber(VideoKey, L"Brightness", -100, 100, PlainVideo.Brightness), ReadNumber(VideoKey, L"Contrast", 0, 200, PlainVideo.Contrast),
-             ReadNumber(VideoKey, L"Hue", -90, 90, PlainVideo.Hue), ReadNumber(VideoKey, L"Saturation", 0, 200, PlainVideo.Saturation) };
+    const std::wstring Key = Root + VideoKey;
+    return { ReadNumber(Key, L"Brightness", -100, 100, PlainVideo.Brightness), ReadNumber(Key, L"Contrast", 0, 200, PlainVideo.Contrast),
+             ReadNumber(Key, L"Hue", -90, 90, PlainVideo.Hue), ReadNumber(Key, L"Saturation", 0, 200, PlainVideo.Saturation) };
 }
 
-inline bool SaveVideo(const VIDEO_SETTINGS& v)
+inline bool SaveVideo(const VIDEO_SETTINGS& v, const std::wstring& Root = SettingsKey)
 {
-    return WriteNumber(VideoKey, L"Brightness", v.Brightness) && WriteNumber(VideoKey, L"Contrast", v.Contrast) &&
-           WriteNumber(VideoKey, L"Hue", v.Hue) && WriteNumber(VideoKey, L"Saturation", v.Saturation);
+    const std::wstring Key = Root + VideoKey;
+    return WriteNumber(Key, L"Brightness", v.Brightness) && WriteNumber(Key, L"Contrast", v.Contrast) &&
+           WriteNumber(Key, L"Hue", v.Hue) && WriteNumber(Key, L"Saturation", v.Saturation);
 }
 
-inline PROGRAMS LoadPrograms()
+inline PROGRAMS LoadPrograms(const std::wstring& Root = SettingsKey)
 {
     auto Load = [](const std::wstring& Key, int Otherwise)
     {
         return GAME_SETTINGS{ ReadNumber(Key, L"VSync", VSYNC_PROGRAM, VSYNC_ON, Otherwise), ReadNumber(Key, L"Anisotropy", 0, 16, Otherwise) };
     };
-    PROGRAMS List = { { L"", Load(GameKey, 0) } };
+    PROGRAMS List = { { L"", Load(Root + GameKey, 0) } };
     HKEY Key;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ProgramsKey, 0, KEY_READ, &Key)) return List;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, (Root + ProgramsKey).c_str(), 0, KEY_READ, &Key)) return List;
     wchar_t Name[256];
     for (DWORD i = 0, Size = ARRAYSIZE(Name); !RegEnumKeyExW(Key, i, Name, &Size, NULL, NULL, NULL, NULL); ++i, Size = ARRAYSIZE(Name))
-        List.push_back({ Name, Load(std::wstring(ProgramsKey) + L"\\" + Name, AS_FOR_ALL) });
+        List.push_back({ Name, Load(Root + ProgramsKey + L"\\" + Name, AS_FOR_ALL) });
     RegCloseKey(Key);
     return List;
 }
 
-inline bool SavePrograms(const PROGRAMS& New)
+inline bool SavePrograms(const PROGRAMS& New, const std::wstring& Root = SettingsKey)
 {
     bool Good = true;
-    for (const PROGRAM& Old : LoadPrograms())
+    for (const PROGRAM& Old : LoadPrograms(Root))
         if (std::none_of(New.begin(), New.end(), [&](const PROGRAM& p) { return !_wcsicmp(p.Name.c_str(), Old.Name.c_str()); }))
-            Good = !RegDeleteTreeW(HKEY_LOCAL_MACHINE, (std::wstring(ProgramsKey) + L"\\" + Old.Name).c_str()) && Good;
+            Good = !RegDeleteTreeW(HKEY_LOCAL_MACHINE, (Root + ProgramsKey + L"\\" + Old.Name).c_str()) && Good;
     for (const PROGRAM& p : New)
     {
-        const std::wstring Path = p.Name.empty() ? GameKey : std::wstring(ProgramsKey) + L"\\" + p.Name;
+        const std::wstring Path = Root + (p.Name.empty() ? GameKey : ProgramsKey + (L"\\" + p.Name));
         HKEY Key;
         // A program stays in the list even if all of its settings are those for all programs.
         if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, Path.c_str(), 0, NULL, 0, KEY_WRITE, NULL, &Key, NULL)) { Good = false; continue; }

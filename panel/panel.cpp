@@ -1,7 +1,7 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // fri915-panel.exe: resolutions, refresh rates and timings of the user's own, size and position of
-// the picture, its colors, those of videos, the settings of 3D programs and of a TV, power saving, and
-// a report about the hardware.
+// the picture, its colors, those of videos, the settings of 3D programs and of a TV, power saving,
+// profiles that hold all of these, and a report about the hardware.
 // Position and colors change while the user moves them, and go back without OK or Apply. Everything
 // that could leave the screen black is shown first, and goes back after 15 seconds without an answer.
 // To look at it without the driver:
@@ -32,6 +32,7 @@ namespace Gdiplus { using std::min; using std::max; } // display.h turned the ma
 #include "report.h"
 #include "saturation.h"
 #include "programs.h"
+#include "profiles.h"
 #include "menu.h"
 #include "resource.h"
 #ifdef FRI915_PANEL_DEMO
@@ -1527,6 +1528,95 @@ static bool Apply()
     if (!Mixed) Complain(L"The saturation could not be saved.");
     return Good && Mixed;
 }
+
+// ---- Profiles ----
+
+static INT_PTR CALLBACK ProfileProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
+{
+    if (Message == WM_INITDIALOG)
+    {
+        SetWindowLongPtrW(Dialog, DWLP_USER, l);
+        SendDlgItemMessageW(Dialog, IDC_PROFILENAME, EM_LIMITTEXT, PROFILE_NAME_ROOM - 1, 0);
+        Enable(Dialog, IDOK, false);
+        return TRUE;
+    }
+    if (Message != WM_COMMAND) return FALSE;
+    wchar_t Text[PROFILE_NAME_ROOM] = L"";
+    GetDlgItemTextW(Dialog, IDC_PROFILENAME, Text, ARRAYSIZE(Text));
+    const std::wstring Name = CleanName(Text);
+    if (LOWORD(w) == IDC_PROFILENAME && HIWORD(w) == EN_CHANGE) Enable(Dialog, IDOK, !Name.empty());
+    else if (LOWORD(w) == IDCANCEL) EndDialog(Dialog, 0);
+    else if (LOWORD(w) == IDOK && !Name.empty())
+    {
+        *(std::wstring*)GetWindowLongPtrW(Dialog, DWLP_USER) = Name;
+        EndDialog(Dialog, 1);
+    }
+    return TRUE;
+}
+
+static bool Sure(const std::wstring& Question) { return MessageBoxW(Main, Question.c_str(), Title, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES; }
+
+static void SaveAsProfile()
+{
+    // The profile holds what is applied, so changes that are still waiting are applied first.
+    if (IsWindowEnabled(GetDlgItem(Main, IDC_APPLY)) && !Apply()) return;
+    std::wstring Name;
+    if (DialogBoxIndirectParamW(Instance, (const DLGTEMPLATE*)Template(IDD_PROFILE).data(), Main, ProfileProc, (LPARAM)&Name) != 1) return;
+    for (const std::wstring& Known : ProfileNames())
+        if (!_wcsicmp(Known.c_str(), Name.c_str()) && !Sure(L"The profile \"" + Known + L"\" already exists. Do you want to replace it?")) return;
+    PROFILE p;
+    if (!Now() || !MakeProfile(*Now(), Name, &p)) Complain(L"This monitor is not in use, so there is nothing to save.");
+    else if (!SaveProfile(p)) Complain(L"The profile could not be saved.");
+}
+
+static void ApplyProfile(const std::wstring& Name)
+{
+    PROFILE p;
+    if (!LoadProfile(Name, &p)) { Complain(L"This profile is damaged. Delete it and save it again."); return; }
+    if (!Now()) return;
+    Restore(); // The profile takes the place of changes that are still waiting.
+    CHANGE c;
+    if (const wchar_t* Why = UseProfile(p, *Now(), &c)) { Read(); Complain(Why); return; }
+    const int Saturation = CanSaturate() && p.Saturation != SavedSaturation() ? p.Saturation : -1;
+    // The question should show it as well. This also starts the process that does it, which saving alone does not.
+    if (Saturation >= 0) ShowLive(Live.Settings, Live.Colors, Saturation);
+    if (!Try(c, !ChangesPicture(*Now(), c), Saturation)) return;
+    if (!SaveVideo(p.Video) || !SavePrograms(p.Programs)) Complain(L"The settings for videos and 3D programs could not be saved.");
+    Read();
+}
+
+// The menu of the button: all profiles, then what can be done with them
+static void ShowProfiles()
+{
+    if (Busy) return;
+    enum { SAVE_AS = 1, USE = 1000, REMOVE = 5000, MOST = 4000 };
+    std::vector<std::wstring> Names = ProfileNames();
+    if (Names.size() > MOST) Names.resize(MOST);
+    const HMENU Menu = CreatePopupMenu(), Old = CreatePopupMenu();
+    for (size_t i = 0; i < Names.size(); ++i)
+    {
+        std::wstring Text = Names[i];
+        for (size_t k = 0; (k = Text.find(L'&', k)) != std::wstring::npos; k += 2) Text.insert(k, L"&"); // Or it would underline the next letter.
+        AppendMenuW(Menu, MF_STRING, USE + i, Text.c_str());
+        AppendMenuW(Old, MF_STRING, REMOVE + i, Text.c_str());
+    }
+    if (Names.empty()) AppendMenuW(Menu, MF_STRING | MF_GRAYED, 0, L"No profiles saved");
+    AppendMenuW(Menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(Menu, MF_STRING, SAVE_AS, L"&Save current settings...");
+    AppendMenuW(Menu, MF_POPUP | (Names.empty() ? MF_GRAYED : 0), (UINT_PTR)Old, L"&Delete");
+    TPMPARAMS Around = { sizeof(Around) };
+    GetWindowRect(GetDlgItem(Main, IDC_PROFILES), &Around.rcExclude);
+    const int Id = TrackPopupMenuEx(Menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_VERTICAL, Around.rcExclude.left, Around.rcExclude.bottom, Main, &Around);
+    DestroyMenu(Menu); // Together with the one inside
+    if (Id == SAVE_AS) SaveAsProfile();
+    else if (Id >= REMOVE)
+    {
+        const std::wstring& Name = Names[Id - REMOVE];
+        if (Sure(L"Do you want to delete the profile \"" + Name + L"\"?") && !RemoveProfile(Name)) Complain(L"The profile could not be deleted.");
+    }
+    else if (Id >= USE) ApplyProfile(Names[Id - USE]);
+}
+
 // ---- Main window ----
 
 static void ShowStatus()
@@ -1564,6 +1654,8 @@ static void ReadPages()
     ReadPowerPage();
     if (IsWindowVisible(Pages[PAGE_INFO])) ReadInfoPage();
     EnableApply(false);
+    DEVMODEW m;
+    Enable(Main, IDC_PROFILES, Now() && (Now()->Now.State & IGFX_DISPLAY_SHOWN) && CurrentMode(*Now(), &m));
     ShowGuides(Now());
     Busy = false;
 }
@@ -1654,6 +1746,7 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
         case WM_COMMAND:
             if (LOWORD(w) == IDC_MONITOR && HIWORD(w) == CBN_SELCHANGE && !Busy) { Restore(); Chosen = Choice(Dialog, IDC_MONITOR); ReadPages(); }
             else if (LOWORD(w) == IDC_APPLY) Apply();
+            else if (LOWORD(w) == IDC_PROFILES) ShowProfiles();
             else if (LOWORD(w) == IDOK && Apply()) EndDialog(Dialog, 1);
             else if (LOWORD(w) == IDCANCEL && !Busy) { Restore(); EndDialog(Dialog, 0); }
             return TRUE;

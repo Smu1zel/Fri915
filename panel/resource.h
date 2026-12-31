@@ -13,11 +13,14 @@
 #define IDD_INFO         108
 #define IDD_VIDEO        109
 #define IDD_GAMES        110
+#define IDD_PROFILE      111
 
 #define IDC_MONITOR      200
 #define IDC_STATUS       201
 #define IDC_TABS         202
 #define IDC_APPLY        203
+#define IDC_PROFILES     204
+#define IDC_PROFILENAME  205
 
 #define IDC_RESOLUTION   210
 #define IDC_RATE         211

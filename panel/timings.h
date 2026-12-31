@@ -241,14 +241,19 @@ inline void RemoveTiming(IGFX_MONITOR_SETTINGS* s, int Index)
     memset(&s->Modes[s->Count], 0, sizeof(s->Modes[0]));
 }
 
+// Windows knows a mode by its size, its refresh rate in whole Hz, and whether it is interlaced.
+inline bool SameForWindows(const IGFX_TIMING& a, const IGFX_TIMING& b)
+{
+    return WidthOf(a) == WidthOf(b) && HeightOf(a) == HeightOf(b) && IsInterlaced(a) == IsInterlaced(b) && floor(RefreshOf(a) + 0.5) == floor(RefreshOf(b) + 0.5);
+}
+
 // In place of the one at Index, if it is not -1, and of one that Windows could not tell from it.
 // FALSE if the list is full.
 inline bool PutTiming(IGFX_MONITOR_SETTINGS* s, int Index, const IGFX_TIMING& t)
 {
     RemoveTiming(s, Index);
     for (int i = (int)s->Count - 1; i >= 0; --i)
-        if (WidthOf(s->Modes[i]) == WidthOf(t) && HeightOf(s->Modes[i]) == HeightOf(t) && IsInterlaced(s->Modes[i]) == IsInterlaced(t) &&
-            floor(RefreshOf(s->Modes[i]) + 0.5) == floor(RefreshOf(t) + 0.5)) RemoveTiming(s, i);
+        if (SameForWindows(s->Modes[i], t)) RemoveTiming(s, i);
     if (s->Count == IGFX_CUSTOM_MODES) return false;
     s->Modes[s->Count++] = t;
     return true;
