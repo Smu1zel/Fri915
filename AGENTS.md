@@ -9,6 +9,6 @@
 * Keep user-facing UX/UI text and elements presentable, brief, and standard. Avoid phrasing like "This computer cannot do it"; instead, opt for "Your system does not support this option." You are not writing a tech demo—you are writing a product.
 * In commits, always cite where external code, formulas, or tables were taken from, and ensure licenses are compatible. Never use incompatible code. The KMD, control panel, and common headers are MS-PL; `mesa-fri915` is MIT. Linux 2.6.39 `drivers/gpu/drm/i915/` is mostly MIT (preserve its copyright and MIT notice when adapting tables or formulas), while `intel-gtt.c` is GPL (hardware reference only—never copy code).
 * Older versions of Linux are preferable for reference, given newer versions have complicated guards everywhere that make analyzing older GPU generations without public documentation more difficult. If the user is unaware, suggest Linux 2.6.39 as the current project standard.
-* Keep kernel-mode code (`kmd/`) strictly integer-only: do not use floating-point math or SIMD in the KMD.
+* Keep kernel-mode code (`kmd/`) strictly integer-only: do not use floating-point math or SIMD in the KMD. If you have a good reason to do so, ask the user before overriding.
 * Always bound VidPN/display loops by `PipeCount` and `ChildCount()`, never `MAX_VIEWS` or `MAX_CHILDREN`, so single-output and single-pipe hardware stays working.
 * When bumping the driver version, keep `common/igfx_version.h` and `<TimeStamp>` in `kmd/igfxkmd.vcxproj` in sync.
