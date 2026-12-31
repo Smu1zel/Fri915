@@ -25,4 +25,7 @@ VOID Gen4EndStream(_Inout_ INTEL_STREAM* Stream);
 
 NTSTATUS Gen4RenderGdi(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDER* Args, _Out_ INTEL_GDI_STREAM* Stream);
 
+NTSTATUS Gen4RenderPresent(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDER* Args, _In_ const INTEL_GDI_PRESENT* Present,
+                           _Out_ INTEL_GDI_STREAM* Stream);
+
 #endif // _GEN4_RENDER_HXX_

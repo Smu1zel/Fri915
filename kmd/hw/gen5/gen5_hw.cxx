@@ -958,7 +958,8 @@ static const INTEL_HW_OPS g_Gen5HwOps =
     NULL, // OverlayValid
     Gen4LayoutStream,
     Gen5FinishStream,
-    NULL  // RenderGdi
+    NULL, // RenderGdi
+    NULL  // RenderPresent
 };
 
 const INTEL_HW_OPS* Gen5GetHwOps(VOID)

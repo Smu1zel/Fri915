@@ -269,7 +269,8 @@ public:
     NTSTATUS Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent);
     NTSTATUS Render(_In_ HANDLE hContext, _Inout_ DXGKARG_RENDER* pRender);
     NTSTATUS RenderExec(_Inout_ DXGKARG_RENDER* pRender);
-    NTSTATUS PresentByGdi(_Inout_ DXGKARG_PRESENT* pPresent);
+    NTSTATUS PresentByStream(_Inout_ DXGKARG_PRESENT* pPresent, _In_ const INTEL_GDI_PRESENT& Copy);
+    NTSTATUS RecordStream(_Inout_ DXGKARG_RENDER* pRender, _In_ const INTEL_GDI_STREAM& Stream);
     NTSTATUS RenderKm(_Inout_ DXGKARG_RENDER* pRender);
     NTSTATUS Escape(_In_ CONST DXGKARG_ESCAPE* pEscape);
     NTSTATUS BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer);

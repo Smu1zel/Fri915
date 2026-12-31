@@ -122,6 +122,8 @@ private:
         return at * 4;
     }
 
+    static ULONG Format(ULONG map) { return map == INTEL_MAP_RGB565 ? 0x100u : map == INTEL_MAP_ARGB1555 ? 0x102u : 0xC0u; }
+
     ULONG Surface(UINT index, ULONG offset, ULONG width, ULONG height, ULONG pitch, ULONG format, ULONG flags, bool write)
     {
         const ULONG at = out.Take(8, 8);
@@ -140,6 +142,15 @@ private:
         ULONG common = from, rest = 2 * to;
         while (rest) { const ULONG t = common % rest; common = rest; rest = t; }
         return Ratio(2ull * from + common, 4ull * to);
+    }
+
+    // The same for a picture that is mirrored, where the first pixel shows the end of the source. The result is
+    // from - from / (2 to), again moved up by half a multiple.
+    static ULONG Last(ULONG from, ULONG to)
+    {
+        ULONG common = from, rest = 2 * to;
+        while (rest) { const ULONG t = common % rest; common = rest; rest = t; }
+        return Ratio(4ull * from * to - 2ull * from + common, 4ull * to);
     }
 
     void Color(ULONG at, ULONG argb)
@@ -164,11 +175,11 @@ private:
 
         // Text leaves the alpha of the target alone.
         ULONG surfaces[4];
-        surfaces[0] = Surface(dstIndex, 0, dst.Width, dst.Height, dst.Pitch, 0xC0, (blend ? 1u << 13 : 0) | (text ? 1u << 17 : 0), true);
+        surfaces[0] = Surface(dstIndex, 0, dst.Width, dst.Height, dst.Pitch, Format(d.TargetFormat), (blend ? 1u << 13 : 0) | (text ? 1u << 17 : 0), true);
         for (ULONG i = 0; i < d.Maps; ++i)
         {
             const INTEL_GDI_MAP& m = d.Map[i];
-            surfaces[i + 1] = Surface(m.Index, m.Offset, m.Width, m.Height, m.Pitch, m.Bytes ? 0x140 : 0xC0, 0, false);
+            surfaces[i + 1] = Surface(m.Index, m.Offset, m.Width, m.Height, m.Pitch, m.Bytes ? 0x140 : Format(m.Format), 0, false);
         }
         ULONG at = out.Take(8, 8);
         Binding = at * 4;
@@ -190,17 +201,22 @@ private:
         if (text) out.State(at, Whole((LONG)d.Gamma));
         else
         {
-            out.State(at, Ratio(w, tw));
-            out.State(at + 1, Ratio(h, th));
-            out.State(at + 2, First(w, tw));
-            out.State(at + 3, First(h, th));
+            // After an odd number of quarter turns, the height of the target shows the width of the source, and the
+            // shader exchanges the coordinates. This is the inverse of IntelTurnRect: the first turn runs through
+            // the columns of the source backwards, the third one through its rows, and the second one through both.
+            const ULONG across = (d.Turn & 1) ? th : tw, down = (d.Turn & 1) ? tw : th;
+            const bool mirrorX = d.Turn == 1 || d.Turn == 2, mirrorY = d.Turn == 2 || d.Turn == 3;
+            out.State(at, Ratio(w, across) | (mirrorX ? 0x80000000u : 0));
+            out.State(at + 1, Ratio(h, down) | (mirrorY ? 0x80000000u : 0));
+            out.State(at + 2, mirrorX ? Last(w, across) : First(w, across));
+            out.State(at + 3, mirrorY ? Last(h, down) : First(h, down));
         }
         out.State(at + 4, Whole(d.To.left));
         out.State(at + 5, Whole(d.To.top));
         out.State(at + 6, Whole((LONG)w - 1));
         out.State(at + 7, Whole((LONG)h - 1));
         if (blend) out.State(at + 8, Ratio(d.Alpha, 255));
-        else if (d.Shader != INTEL_GDI_COPY) Color(at + 8, d.Color);
+        else if (d.Shader != INTEL_GDI_COPY && d.Shader != INTEL_GDI_COPY_TURNED) Color(at + 8, d.Color);
         if (d.Shader == INTEL_GDI_TEXT) Color(at + 12, d.Color2);
         else if (d.Shader == INTEL_GDI_KEY || d.Shader == INTEL_GDI_KEY_ALPHA) out.State(at + 12, Ratio(1, 130050)); // (1 / 255)^2 / 2
     }

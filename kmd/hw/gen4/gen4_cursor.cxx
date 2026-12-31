@@ -86,11 +86,30 @@ VOID Gen4CursorCleanup(_Inout_ INTEL_HW_DEVICE* Dev)
 // registers take effect, all together at the next frame. Each pipe has a pointer and images of its own.
 static VOID Gen4CursorApply(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
 {
-    const LONG X = P->CursorX, Y = P->CursorY;
+    // Windows gives the position in what the user sees. The screen itself is not turned, so the place of the image
+    // on it follows from the size of both. A turned image also begins at the top left of its slot.
+    const LONG Wide = (LONG)P->CursorWidth, High = (LONG)P->CursorHeight;
+    const LONG Width = (P->CursorTurn & 1) ? High : Wide, Height = (P->CursorTurn & 1) ? Wide : High;
+    LONG X = P->CursorX, Y = P->CursorY;
+    if (P->CursorTurn == 1)
+    {
+        X = P->CursorY;
+        Y = (LONG)P->VActive - P->CursorX - Wide;
+    }
+    else if (P->CursorTurn == 2)
+    {
+        X = (LONG)P->HActive - P->CursorX - Wide;
+        Y = (LONG)P->VActive - P->CursorY - High;
+    }
+    else if (P->CursorTurn == 3)
+    {
+        X = (LONG)P->HActive - P->CursorY - High;
+        Y = P->CursorX;
+    }
     // The hardware may hang when no part of the image is on the screen.
     const BOOLEAN Show = P->CursorAllowed && P->CursorWanted && P->CursorMode &&
                          X < (LONG)P->ScreenWidth && Y < (LONG)P->ScreenHeight &&
-                         X + (LONG)P->CursorWidth > 0 && Y + (LONG)P->CursorHeight > 0;
+                         X + Width > 0 && Y + Height > 0;
     if (!Show && !P->CursorShown) return;
 
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_CURACNTR), Show ? P->CursorMode | GEN3_CURSOR_GAMMA_ENABLE |
@@ -134,7 +153,49 @@ NTSTATUS Gen4SetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _
     return STATUS_SUCCESS;
 }
 
-// Windows never runs this together with Gen4SetPointerPosition or itself.
+// Writes the kept image into the next slot, turned like the desktop, and shows it from there.
+static VOID Gen4CursorDraw(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG Mode, _In_ ULONG Turn)
+{
+    const ULONG Slot = (P->CursorSlot + 1) % CURSOR_SLOTS;
+    ULONG* Image = P->CursorCpuBase + Slot * (CURSOR_BYTES / sizeof(ULONG));
+    const ULONG Across = (Turn & 1) ? Height : Width, Down = (Turn & 1) ? Width : Height;
+    for (ULONG y = 0; y < CURSOR_SIDE; ++y)
+    {
+        for (ULONG x = 0; x < CURSOR_SIDE; ++x)
+        {
+            ULONG Value = 0; // Transparent in both modes
+            if (x < Across && y < Down)
+            {
+                const ULONG FromX = Turn == 0 ? x : Turn == 1 ? Width - 1 - y : Turn == 2 ? Width - 1 - x : y;
+                const ULONG FromY = Turn == 0 ? y : Turn == 1 ? x : Turn == 2 ? Height - 1 - y : Height - 1 - x;
+                Value = P->CursorImage[FromY * CURSOR_SIDE + FromX];
+            }
+            Image[y * CURSOR_SIDE + x] = Value;
+        }
+    }
+    KeMemoryBarrier();
+    if (Dev->ChipsetFlushPage != NULL) WRITE_REGISTER_ULONG(Dev->ChipsetFlushPage, 1);
+
+    KIRQL OldIrql;
+    KeAcquireSpinLock(&Dev->CursorLock, &OldIrql);
+    P->CursorSlot = Slot;
+    P->CursorWidth = Width;
+    P->CursorHeight = Height;
+    P->CursorMode = Mode;
+    P->CursorTurn = Turn;
+    Gen4CursorApply(Dev, P);
+    KeReleaseSpinLock(&Dev->CursorLock, OldIrql);
+}
+
+// The desktop has been turned. Windows does not send the image again, which is why the driver keeps it.
+VOID Gen4CursorTurn(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Turn)
+{
+    INTEL_PIPE* P = &Dev->Pipes[Pipe];
+    if (P->CursorCpuBase == NULL || P->CursorTurn == Turn) return;
+    Gen4CursorDraw(Dev, P, P->CursorWidth, P->CursorHeight, P->CursorMode, Turn);
+}
+
+// The caller keeps this and Gen4CursorTurn apart. Windows never runs it together with Gen4SetPointerPosition or itself.
 NTSTATUS Gen4SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const DXGKARG_SETPOINTERSHAPE* Shape)
 {
     INTEL_PIPE* P = &Dev->Pipes[Pipe];
@@ -148,19 +209,12 @@ NTSTATUS Gen4SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_
     }
 
     const BOOLEAN Blended = Shape->Flags.Color != 0;
-    const ULONG Slot = (P->CursorSlot + 1) % CURSOR_SLOTS;
-    ULONG* Image = P->CursorCpuBase + Slot * (CURSOR_BYTES / sizeof(ULONG));
-    for (ULONG y = 0; y < CURSOR_SIDE; ++y)
+    for (ULONG y = 0; y < Height; ++y)
     {
         const UCHAR* Line = Pixels + y * Shape->Pitch;
-        for (ULONG x = 0; x < CURSOR_SIDE; ++x)
+        for (ULONG x = 0; x < Width; ++x)
         {
             ULONG Value = 0; // Transparent in both modes
-            if (x >= Width || y >= Height)
-            {
-                Image[y * CURSOR_SIDE + x] = Value;
-                continue;
-            }
             if (Shape->Flags.Monochrome)
             {
                 // All rows of the AND mask, then all rows of the XOR mask
@@ -181,20 +235,10 @@ NTSTATUS Gen4SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_
                     else Value = (Color & 0x00808080u) ? GEN3_CURSOR_INVERT : 0;
                 }
             }
-            Image[y * CURSOR_SIDE + x] = Value;
+            P->CursorImage[y * CURSOR_SIDE + x] = Value;
         }
     }
-    KeMemoryBarrier();
-    if (Dev->ChipsetFlushPage != NULL) WRITE_REGISTER_ULONG(Dev->ChipsetFlushPage, 1);
-
-    KIRQL OldIrql;
-    KeAcquireSpinLock(&Dev->CursorLock, &OldIrql);
-    P->CursorSlot = Slot;
-    P->CursorWidth = Width;
-    P->CursorHeight = Height;
-    P->CursorMode = Blended ? GEN3_CURSOR_MODE_ARGB : GEN3_CURSOR_MODE_MASKED;
-    Gen4CursorApply(Dev, P);
-    KeReleaseSpinLock(&Dev->CursorLock, OldIrql);
+    Gen4CursorDraw(Dev, P, Width, Height, Blended ? GEN3_CURSOR_MODE_ARGB : GEN3_CURSOR_MODE_MASKED, P->CursorTurn);
     return STATUS_SUCCESS;
 }
 

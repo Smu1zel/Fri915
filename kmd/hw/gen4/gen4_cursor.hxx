@@ -26,6 +26,8 @@ VOID Gen4CursorCleanup(_Inout_ INTEL_HW_DEVICE* Dev);
 // Off while the pipe is reprogrammed or blanked. Windows' last request is kept.
 VOID Gen4CursorAllow(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ BOOLEAN Allowed);
 
+VOID Gen4CursorTurn(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ ULONG Turn);
+
 NTSTATUS Gen4SetPointerShape(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ const DXGKARG_SETPOINTERSHAPE* Shape);
 NTSTATUS Gen4SetPointerPosition(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ LONG X, _In_ LONG Y, _In_ BOOLEAN Visible);
 

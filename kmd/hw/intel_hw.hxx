@@ -149,7 +149,9 @@ struct INTEL_OVERLAY
     ULONG        Offset;   // Of the allocation in the aperture
 };
 
-// What the backend has made of a list of GDI commands
+struct INTEL_GDI_PRESENT; // See intel_gdi.hxx
+
+// What the backend has made of a list of GDI commands, or of a present
 struct INTEL_GDI_STREAM
 {
     ULONG   Words, Relocs;
@@ -207,7 +209,8 @@ typedef struct _INTEL_HW_OPS
     ULONG    (*SavePower)(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Battery);
 
     // Commands in the language of the chip. Without BatchValid there are no fixed batches, without
-    // LayoutStream and FinishStream no streams, and without RenderGdi no GDI acceleration.
+    // LayoutStream and FinishStream no streams, and without RenderGdi no GDI acceleration. Gen 3 needs no
+    // RenderPresent, but on later chips the desktop cannot be turned without it.
     INTEL_BATCH_VALID BatchValid; // Up to DISPATCH_LEVEL
     BOOLEAN  (*OverlayValid)(_In_ const IGFX_OVERLAY* Overlay, _In_ ULONG Size);
     VOID     (*LayoutStream)(_Inout_ INTEL_STREAM* Stream, _In_ BOOLEAN Video);
@@ -215,6 +218,10 @@ typedef struct _INTEL_HW_OPS
     BOOLEAN  (*FinishStream)(_In_ const INTEL_HW_DEVICE* Dev, _Inout_ INTEL_STREAM* Stream);
     // Into the DMA buffer and the patch list of Args, whose pointers stay as they are
     NTSTATUS (*RenderGdi)(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDER* Args, _Out_ INTEL_GDI_STREAM* Stream);
+    // The same for a present that scales, turns, or converts the picture. Args only describes the buffers. This is
+    // NULL on Gen 3, whose backend draws these when it submits an INTEL_BLT_STRETCH.
+    NTSTATUS (*RenderPresent)(_In_ const INTEL_HW_DEVICE* Dev, _In_ const DXGKARG_RENDER* Args, _In_ const INTEL_GDI_PRESENT* Present,
+                              _Out_ INTEL_GDI_STREAM* Stream);
 } INTEL_HW_OPS;
 
 // What the GPU was doing when it stopped
@@ -407,6 +414,7 @@ typedef struct _INTEL_HW_DEVICE
     ULONG                  CopySequence;    // Of the last copy for any pipe
     ULONG                  Copies;
     KSPIN_LOCK             CursorLock;      // For the pointers of all pipes
+    FAST_MUTEX             CursorMutex;     // For their images, which take too long for a spin lock
 
     // Hardware overlay. NULL without memory for its settings.
     FAST_MUTEX             OverlayMutex;
@@ -458,13 +466,6 @@ static __inline ULONGLONG IntelHighestAddress(_In_ const INTEL_HW_DEVICE* Dev)
     return Dev->ChipInfo != NULL && Dev->ChipInfo->NeedsGfxHws ? 0xFFFFFFFFFull : 0xFFFFFFFFull;
 }
 
-// Drawing as a texture: scaled, turned, or into another format. It takes the 3D pipeline, which
-// this driver only drives by itself on Gen 3. On Gen 4 and 5 only the programs' streams use it.
-static __inline bool IntelHasStretch(_In_ const INTEL_HW_DEVICE* Dev)
-{
-    return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3;
-}
-
 // Can the page table make the chip look into the caches of the processor? The 965 family cannot, and nobody has tried what came later.
 static __inline bool IntelCanSnoop(_In_ const INTEL_HW_DEVICE* Dev)
 {
@@ -483,6 +484,19 @@ static __inline bool IntelHasGdi(_In_ const INTEL_HW_DEVICE* Dev)
 {
     return Dev->Ops != NULL && Dev->Ops->RenderGdi != NULL && Dev->ChipInfo != NULL &&
            (Dev->ChipInfo->Generation == INTEL_GEN_3 || IntelHasStateStreams(Dev));
+}
+
+// Whether a present becomes a stream of its own if the blitter cannot do it
+static __inline bool IntelHasPresentStreams(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->Ops != NULL && Dev->Ops->RenderPresent != NULL && IntelHasStateStreams(Dev);
+}
+
+// Whether the kernel driver can draw a picture as a texture: scaled, turned, or into another format. That takes the
+// 3D pipeline. Without it, the desktop cannot be turned.
+static __inline bool IntelHasStretch(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return IntelHasPresentStreams(Dev) || (Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3);
 }
 
 // Where a stream lies for the GPU, or zero if nobody knows yet

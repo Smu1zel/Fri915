@@ -1,4 +1,5 @@
-// MS-PL. GDI hardware acceleration (DxgkDdiRenderKm) for every generation. Fills and copies use the
+// MS-PL. GDI hardware acceleration (DxgkDdiRenderKm) for every generation, and the copies of DxgkDdiPresent that
+// need the 3D pipeline on Gen 4. Fills and copies use the
 // blitter, whose commands have not changed, with any raster op. Stretches, blends, color keys and text
 // are textured rectangles. How the chip draws those is up to CHIP, a class on top of this one.
 // Integer arithmetic only. The includer supplies d3dkmddi.h, so tests/gdi-test.cpp can run this on the host.
@@ -23,6 +24,7 @@ enum INTEL_GDI_SHADER
     INTEL_GDI_KEY_ALPHA,  // The same, and alpha counts as well
     INTEL_GDI_TEXT,       // Color over map 0, as much as map 1 says, by way of the gamma table in map 2
     INTEL_GDI_TEXT_PLAIN, // Without gamma: map 1 has one value for brighter and one for darker text
+    INTEL_GDI_COPY_TURNED, // Like INTEL_GDI_COPY, but the rows of map 0 become columns. GDI never needs it.
     INTEL_GDI_SHADERS
 };
 
@@ -30,7 +32,8 @@ struct INTEL_GDI_MAP
 {
     UINT Index;
     ULONG Offset, Width, Height, Pitch;
-    bool Bytes; // One channel of 8 bits instead of four
+    bool Bytes;   // One channel of 8 bits instead of four
+    ULONG Format; // Zero for 32 bits per pixel, else an INTEL_MAP value. GDI only has the former.
 };
 
 struct INTEL_GDI_DRAW
@@ -43,6 +46,20 @@ struct INTEL_GDI_DRAW
     ULONG Gamma;         // Row of the table
     ULONG Alpha;         // 0 to 255
     bool PixelAlpha;     // Blend with the alpha of the source. Otherwise Alpha fades all four channels.
+    ULONG TargetFormat;  // Like INTEL_GDI_MAP::Format
+    ULONG Turn;          // Quarter turns of the picture, counterclockwise
+};
+
+// A copy for DxgkDdiPresent that the blitter cannot do, because it scales, turns, or converts the picture.
+struct INTEL_GDI_PRESENT
+{
+    UINT Dst, Src;              // In the allocation list
+    ULONG DstFormat, SrcFormat; // Like INTEL_GDI_MAP::Format
+    RECT From, To;              // Both in the coordinates of their surface
+    ULONG Turn;                 // Quarter turns of the picture, counterclockwise
+    const RECT* Rects;          // Only these parts of To are drawn.
+    UINT Count;
+    ULONG RectTurn;             // Quarter turns that lead from the coordinates of Rects to those of the target
 };
 
 // SINK supplies Words() and Relocs() (space left), Word(), Address() and Surface().
@@ -71,6 +88,39 @@ public:
             case DXGK_GDIOP_ESCAPE: return INTEL_GDI_DONE;
             default: return INTEL_GDI_BAD;
         }
+    }
+
+    // Draws the rectangles of a present from Progress on. The results are those of Command.
+    INTEL_GDI_RESULT Present(const INTEL_GDI_PRESENT& p, ULONG& progress)
+    {
+        INTEL_GDI_SURFACE dst, src;
+        const LONG side = (LONG)CHIP::Side;
+        if (!out.Surface(p.Dst, dst) || !out.Surface(p.Src, src) || !Target(dst) || !Target(src) ||
+            dst.BitsPerPixel != (p.DstFormat ? 16u : 32u) || src.BitsPerPixel != (p.SrcFormat ? 16u : 32u) ||
+            dst.Width > CHIP::Side || dst.Height > CHIP::Side || dst.Pitch > CHIP::Pitch || src.Pitch > CHIP::Pitch ||
+            src.Identity == dst.Identity || p.Turn > 3 || p.RectTurn > 3)
+            return INTEL_GDI_BAD;
+        if (!p.Count) return INTEL_GDI_DONE;
+        const LONG w = p.From.right - p.From.left, h = p.From.bottom - p.From.top;
+        const LONG tw = p.To.right - p.To.left, th = p.To.bottom - p.To.top;
+        // Inside alone would also accept the unused bytes at the end of a row.
+        if (!Inside(src, src.Pitch, p.From.left, p.From.top, p.From.right, p.From.bottom) || (ULONG)p.From.right > src.Width ||
+            (ULONG)p.From.bottom > src.Height || w > side || h > side || tw > 0xffffff || th > 0xffffff)
+            return INTEL_GDI_BAD;
+        if (tw <= 0 || th <= 0) return INTEL_GDI_DONE; // Nothing of the target is covered.
+        INTEL_GDI_DRAW d = {};
+        d.Shader = (p.Turn & 1) ? INTEL_GDI_COPY_TURNED : INTEL_GDI_COPY;
+        d.Maps = 1;
+        d.Map[0].Index = p.Src;
+        d.Map[0].Offset = (ULONG)p.From.top * src.Pitch + (ULONG)p.From.left * (src.BitsPerPixel / 8);
+        d.Map[0].Width = w;
+        d.Map[0].Height = h;
+        d.Map[0].Pitch = src.Pitch;
+        d.Map[0].Format = p.SrcFormat;
+        d.To = p.To;
+        d.TargetFormat = p.DstFormat;
+        d.Turn = p.Turn;
+        return Rectangles(p.Dst, dst, p.Count, p.Rects, p.RectTurn, d, progress);
     }
 
 protected:
@@ -283,12 +333,18 @@ private:
         d.Map[0].Height = h;
         d.Map[0].Pitch = pitch;
         d.To = to;
+        return Rectangles(dstIndex, dst, count, rects, 0, d, progress);
+    }
 
+    // Draws the visible parts of the rectangles. FULL leaves progress at the first one that did not fit.
+    INTEL_GDI_RESULT Rectangles(UINT dstIndex, const INTEL_GDI_SURFACE& dst, UINT count, const RECT* rects, ULONG turn,
+                                const INTEL_GDI_DRAW& d, ULONG& progress)
+    {
         bool open = false;
         for (; progress < count; ++progress)
         {
             RECT r;
-            if (!Clip(rects[progress], to, dst, r)) continue;
+            if (!Clip(turn ? IntelTurnRect(rects[progress], turn, dst.Width, dst.Height) : rects[progress], d.To, dst, r)) continue;
             if (!open)
             {
                 if (!Chip().Room(1, 0)) return INTEL_GDI_FULL;

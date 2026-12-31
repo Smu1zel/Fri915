@@ -8,8 +8,8 @@ Module Name:
 
 Abstract:
 
-    From the list of GDI commands that Windows passes to a stream in the DMA buffer. Only for the
-    gen?_render.cxx files. intel_gdi.hxx writes the commands themselves.
+    From the list of GDI commands that Windows passes, or from a present, to a stream in the DMA buffer.
+    Only for the gen?_render.cxx files. intel_gdi.hxx writes the commands themselves.
 
 Environment:
 
@@ -69,6 +69,20 @@ struct INTEL_GDI_SINK
         return true;
     }
 };
+
+// Encodes a present from the rectangle MultipassOffset on, as many as there is space for. Fills in Full and Next.
+template<class WRITER>
+NTSTATUS IntelEncodePresent(_In_ const DXGKARG_RENDER* p, _In_ const INTEL_GDI_PRESENT& Present, _Inout_ WRITER& Writer,
+                            _In_ const INTEL_GDI_SINK& Sink, _Inout_ INTEL_GDI_STREAM* Stream)
+{
+    ULONG next = p->MultipassOffset;
+    const INTEL_GDI_RESULT result = Writer.Present(Present, next);
+    if (result == INTEL_GDI_BAD) return STATUS_ILLEGAL_INSTRUCTION; // Windows then draws by itself.
+    if (result == INTEL_GDI_FULL && !Sink.Count) return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+    Stream->Full = result == INTEL_GDI_FULL;
+    Stream->Next = next;
+    return STATUS_SUCCESS;
+}
 
 // Encodes the commands from MultipassOffset on, as many as there is space for. Fills in Full and Next.
 template<class WRITER>
