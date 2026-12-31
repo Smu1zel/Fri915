@@ -76,7 +76,8 @@ static void CheckTiming(int b, const INTEL_DISPLAY_TIMING& t)
     {
         Check(Of(b, Base) == ((t.HTotal - 1) << 16 | (w - 1)) && Of(b, Base + 4) == Of(b, Base), "HTOTAL and HBLANK", Base);
         Check(Of(b, Base + 8) == ((t.HSyncEnd + t.Left - 1) << 16 | (t.HSyncStart + t.Left - 1)), "HSYNC", Base);
-        Check(Of(b, Base + 12) == ((t.VTotal - 1) << 16 | (h - 1)) && Of(b, Base + 16) == Of(b, Base + 12), "VTOTAL and VBLANK", Base);
+        Check(Of(b, Base + 12) == ((t.VTotal - 1 - (t.Interlaced ? 1 : 0)) << 16 | (h - 1)) && Of(b, Base + 16) == Of(b, Base + 12), "VTOTAL and VBLANK", Base);
+        Check(Of(b, Base + 40) == (t.Interlaced ? t.HSyncStart - t.HTotal / 2 : 0), "start of the second field", Base);
         Check(Of(b, Base + 20) == ((t.VSyncEnd + t.Top - 1) << 16 | (t.VSyncStart + t.Top - 1)), "VSYNC", Base);
     }
 }
@@ -127,6 +128,7 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
     const ULONG Conf = Of(b, CONF), Bits = Panel && (Reg(LVDS) >> 6 & 3) != 3 ? 18 : 24;
     Check(Conf >> 31 == 1 && (Conf >> 5 & 7) == (Bits == 24 ? 0u : 2u) && (Conf >> 4 & 1) == (Bits == 24 ? 0u : 1u), "pipe", Conf);
     CheckTiming(b, t);
+    Check((Conf >> 21 & 7) == (m.Interlaced ? 3u : 0u) && (Of(b, TRANS) >> 21 & 7) == (Conf >> 21 & 7), "fields", Conf, Of(b, TRANS));
     Check(Of(b, SRC) == ((m.HActive - 1) << 16 | (m.VActive - 1)), "size of the pipe");
     Check((Of(b, CNTR) >> 26 & 15) == (m.BitsPerPixel == 16 ? 5u : 6u) && (Of(b, CNTR) >> 14 & 1), "format", Of(b, CNTR));
     Check(Reg(0x41000) >> 31 == 1, "VGA text off");
@@ -326,7 +328,9 @@ static void AllModes(ULONG Pipe, ULONG Ports, const UCHAR* Edid, UINT32 Scaling 
 {
     INTEL_MODES Modes;
     IntelHwSetupModes(&Dev, Pipe, Edid, &Modes);
-    const IGFX_MONITOR_SETTINGS Own = { 0, {}, Scaling };
+    // Other modes than those of the monitor, and two of them interlaced. A panel takes only their size.
+    const IGFX_MONITOR_SETTINGS Own = { Ports == INTEL_PORT_PANEL ? 0u : 2u, { { 74250, 7, 1920, 2008, 2052, 2200, 1080, 1084, 1094, 1125 },
+                                        { 44900, 7, 1024, 1032, 1208, 1264, 768, 768, 776, 817 } }, Scaling };
     IntelHwAddCustomModes(&Dev, Pipe, &Own, &Modes);
     Check(Modes.Count > 2, "modes", Modes.Count);
     for (ULONG i = 0; i < Modes.Count; ++i) for (ULONG Bits = 16; Bits <= 32; Bits += 16)
@@ -374,6 +378,11 @@ static void Borders(ULONG Pipe, ULONG Ports)
     CheckPicture(Pipe, Ports, Moved);
     Moved.PixelClockKHz = Moved.PixelClockKHz * 9 / 10;
     Check(NT_SUCCESS(IntelHwRetime(&Dev, Pipe, &Moved)) && Sim.PipeStop[b] != Before, "another clock");
+    CheckPicture(Pipe, Ports, Moved);
+    INTEL_DISPLAY_TIMING Two = m;
+    Two.Interlaced = TRUE;
+    Two.VTotal |= 1;
+    Check(!NT_SUCCESS(IntelHwRetime(&Dev, Pipe, &Two)), "no borders around two fields");
     CheckPicture(Pipe, Ports, Moved);
     Check(NT_SUCCESS(IntelHwRetime(&Dev, Pipe, &m)), "back");
     CheckPicture(Pipe, Ports, m);

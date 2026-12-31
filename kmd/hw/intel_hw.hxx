@@ -82,6 +82,9 @@ typedef struct _INTEL_DISPLAY_TIMING
     USHORT  Left, Right, Top, Bottom;
     BOOLEAN Custom; // Made by the user
     UCHAR   Scaling; // IGFX_SCALE_*, only for a mode that is smaller than its fixed signal
+    // The monitor gets the odd and the even lines in turns, as two fields. All vertical numbers above count
+    // the lines of both fields, and VTotal is odd, so that each field begins half a line after the other.
+    BOOLEAN Interlaced;
 } INTEL_DISPLAY_TIMING;
 
 // Largest hardware mouse pointer, in both directions
@@ -682,7 +685,7 @@ VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, 
 BOOLEAN IntelHwCheckTiming(_In_ const IGFX_TIMING* Timing, _In_ ULONG MaxClockKHz);
 ULONG IntelHwMaxClock(_In_ const INTEL_HW_DEVICE* Dev);
 // The mode of this size with this signal, or if there is none any of this size
-const INTEL_DISPLAY_TIMING* IntelHwFindSignal(_In_ const INTEL_MODES* Modes, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG HTotal, _In_ ULONG VTotal, _In_ ULONG ClockKHz);
+const INTEL_DISPLAY_TIMING* IntelHwFindSignal(_In_ const INTEL_MODES* Modes, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG HTotal, _In_ ULONG VTotal, _In_ ULONG ClockKHz, _In_ BOOLEAN Interlaced);
 // Do both look the same to Windows?
 BOOLEAN IntelHwSameMode(_In_ const INTEL_DISPLAY_TIMING* a, _In_ const INTEL_DISPLAY_TIMING* b);
 // FALSE if they make no sense or the encoder does not know this signal. Then nothing changes.

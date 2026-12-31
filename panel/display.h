@@ -30,6 +30,7 @@ struct CHANGE
     IGFX_COLOR_SETTINGS Colors;
     unsigned Width, Height, Bits; // The mode afterwards. No width: whatever Windows makes of it.
     double   Hz;                  // Zero: any
+    bool     Interlaced;
 };
 
 struct ADAPTER
@@ -239,19 +240,42 @@ NTSTATUS AskMonitor(const DISPLAY& d, IGFX_DISPLAY* Request);
 LONG SetWindowsMode(const DISPLAY& d, DEVMODEW* m, DWORD Flags);
 #endif
 
+#define MODE_FIELDS (DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYFLAGS)
+inline bool IsInterlaced(const DEVMODEW& m) { return (m.dmDisplayFlags & DM_INTERLACED) != 0; }
+
+// How often the picture of a mode begins at the top, in the numbers of Windows. Windows 7 counts the whole
+// frames of an interlaced mode, while monitors and this program count its fields, so 1080i with 60 fields
+// per second is one with 30 Hz there. A rate that is too high for a number of frames stays as it is.
+inline DWORD ShownRate(const DEVMODEW& m)
+{
+    const DWORD Hz = m.dmDisplayFrequency;
+    if (!IsInterlaced(m) || Hz >= 48) return Hz;
+    return Hz == 29 ? 59 : Hz * 2; // 29 stands for 29.97, which is 59.94 in fields.
+}
+
+// How far the rate of a mode is from Hz. Windows leaves out the digits behind the point, so its number of
+// frames can stand for up to two more fields.
+inline double RateDistance(const DEVMODEW& m, double Hz)
+{
+    const double Named = m.dmDisplayFrequency, Off = fabs(Named - Hz);
+    if (!IsInterlaced(m)) return Off;
+    const double Frames = Hz < Named * 2 ? Named * 2 - Hz : Hz > Named * 2 + 1.99 ? Hz - Named * 2 - 1.99 : 0;
+    return Frames < Off ? Frames : Off;
+}
+
 // Windows names refresh rates in whole numbers, and not always the nearest one.
-inline bool FindWindowsMode(const DISPLAY& d, unsigned Width, unsigned Height, unsigned Bits, double Hz, DEVMODEW* Found)
+inline bool FindWindowsMode(const DISPLAY& d, unsigned Width, unsigned Height, unsigned Bits, double Hz, bool Interlaced, DEVMODEW* Found)
 {
     double Best = Hz ? 1.01 : 1000;
     bool Any = false;
     for (const DEVMODEW& m : ModesOf(d))
     {
-        if (m.dmPelsWidth != Width || m.dmPelsHeight != Height || (Bits && m.dmBitsPerPel != Bits)) continue;
-        const double Off = fabs(m.dmDisplayFrequency - (Hz ? Hz : 60));
+        if (m.dmPelsWidth != Width || m.dmPelsHeight != Height || (Bits && m.dmBitsPerPel != Bits) || (Hz && IsInterlaced(m) != Interlaced)) continue;
+        const double Off = RateDistance(m, Hz ? Hz : 60) + (IsInterlaced(m) != Interlaced ? 100 : 0);
         if (Off >= Best) continue;
         Best = Off;
         *Found = m;
-        Found->dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+        Found->dmFields = MODE_FIELDS;
         Any = true;
     }
     return Any;
@@ -289,7 +313,7 @@ inline bool WaitForModes(DISPLAY* d, const CHANGE* c, DEVMODEW* Found)
         const size_t Count = There ? ModesOf(*d).size() : 0;
         Same = Count && Count == Before ? Same + 1 : 0;
         Before = Count;
-        if (Same >= 2 && (!c || !c->Width || FindWindowsMode(*d, c->Width, c->Height, c->Bits, c->Hz, Found))) return true;
+        if (Same >= 2 && (!c || !c->Width || FindWindowsMode(*d, c->Width, c->Height, c->Bits, c->Hz, c->Interlaced, Found))) return true;
         Pause(250);
     }
     return false;
@@ -297,7 +321,8 @@ inline bool WaitForModes(DISPLAY* d, const CHANGE* c, DEVMODEW* Found)
 
 inline bool SameMode(const DEVMODEW& a, const DEVMODEW& b)
 {
-    return a.dmPelsWidth == b.dmPelsWidth && a.dmPelsHeight == b.dmPelsHeight && a.dmBitsPerPel == b.dmBitsPerPel && a.dmDisplayFrequency == b.dmDisplayFrequency;
+    return a.dmPelsWidth == b.dmPelsWidth && a.dmPelsHeight == b.dmPelsHeight && a.dmBitsPerPel == b.dmBitsPerPel && a.dmDisplayFrequency == b.dmDisplayFrequency &&
+           IsInterlaced(a) == IsInterlaced(b);
 }
 
 // Shows the change and calls Confirm. Without its yes everything goes back to what d has, even if the
@@ -330,7 +355,7 @@ inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Conte
         if (Status < 0) return Status == (NTSTATUS)0xC0000022 ? RESULT_NOT_ADMIN : RESULT_REFUSED;
         Replugged = Request.Replugged != 0;
     }
-    bool Ready = Replugged ? WaitForModes(d, &c, &Mode) : !c.Width || FindWindowsMode(*d, c.Width, c.Height, c.Bits, c.Hz, &Mode);
+    bool Ready = Replugged ? WaitForModes(d, &c, &Mode) : !c.Width || FindWindowsMode(*d, c.Width, c.Height, c.Bits, c.Hz, c.Interlaced, &Mode);
     if (!Ready) Result = RESULT_NO_MODE;
     DEVMODEW Current;
     if (Ready && c.Width && !(CurrentMode(*d, &Current) && SameMode(Current, Mode)))
@@ -359,7 +384,7 @@ inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Conte
         {
             if ((ModeChanged || Replugged) && CurrentMode(*d, &Current))
             {
-                Current.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+                Current.dmFields = MODE_FIELDS;
                 SetWindowsMode(*d, &Current, CDS_UPDATEREGISTRY);
             }
             ReadAgain(d);
@@ -380,7 +405,7 @@ inline RESULT TryChange(DISPLAY* d, const CHANGE& c, bool (*Confirm)(void* Conte
     }
     if (HadMode && CurrentMode(*d, &Current) && !SameMode(Current, Old))
     {
-        Old.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+        Old.dmFields = MODE_FIELDS;
         for (int i = 0; i < 20 && SetWindowsMode(*d, &Old, 0) != DISP_CHANGE_SUCCESSFUL; ++i) Pause(250);
         Pause(300);
     }

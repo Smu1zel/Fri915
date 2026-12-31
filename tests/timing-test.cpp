@@ -8,6 +8,7 @@ struct INTEL_DISPLAY_TIMING
 {
     ULONG PixelClockKHz, HActive, HSyncStart, HSyncEnd, HTotal, VActive, VSyncStart, VSyncEnd, VTotal;
     USHORT Left, Right, Top, Bottom;
+    BOOLEAN Interlaced;
 };
 #include "../common/igfx_shared.h"
 #include "../kmd/hw/gen4/gen4_timing.hxx"
@@ -39,6 +40,17 @@ static double Dot(bool pineview, bool lvds, ULONG dpll, ULONG fp)
 
 int main()
 {
+    // Two fields of 1080i, which CEA-861 describes with 2 lines before the sync, 5 of sync, and 562.5 altogether
+    const INTEL_DISPLAY_TIMING Fields = { 74250, 1920, 2008, 2052, 2200, 1080, 1084, 1094, 1125, 0, 0, 0, 0, TRUE };
+    const GEN3_PIPE_TIMING Two = Gen3PipeTiming(Fields);
+    Check(Two.VTotal == 1124 && Two.VBlankEnd == 1124 && Two.VSyncStart == 1084 && Gen3FieldLines(Two, Two.VBlankStart) == 540, "two fields", Two.VTotal, Two.VBlankEnd, Two.VBlankStart);
+    // The sync of a field starts 88 pixels after the picture, and that of the other field 1100 pixels later or earlier.
+    Check(Gen4SyncShift(Two, FALSE) == 2008 - 1100 && Gen4SyncShift(Two, TRUE) == 1099, "second field", Gen4SyncShift(Two, FALSE), Gen4SyncShift(Two, TRUE), 0);
+    INTEL_DISPLAY_TIMING Whole = Fields;
+    Whole.Interlaced = FALSE;
+    const GEN3_PIPE_TIMING One = Gen3PipeTiming(Whole);
+    Check(One.VTotal == 1125 && One.VBlankEnd == 1125 && Gen3FieldLines(One, 1080) == 1080 && !Gen4SyncShift(One, FALSE) && !Gen4SyncShift(One, TRUE), "one field", One.VTotal, One.VBlankEnd, 0);
+
     for (int pineview = 0; pineview < 2; ++pineview)
         for (int kind = 0; kind < 3; ++kind) // DAC or SDVO, panel, panel with two channels
             for (ULONG khz = 25000; khz <= 210000; khz += 250)

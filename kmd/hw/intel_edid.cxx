@@ -69,17 +69,20 @@ static const INTEL_DISPLAY_TIMING g_MoreTimings[] =
     { 162000, 2048, 2074, 2154, 2250, 1152, 1153, 1156, 1200, TRUE,  TRUE  },
 };
 
-// Progressive modes of CEA-861 that these chips can send, by their numbers. Each timing is there once,
-// also if it has several numbers for pixels of another shape. Not 720p at 24 to 30 Hz: the messages to an
-// encoder have no room for its blanking.
-static const struct { UCHAR Vic[3]; INTEL_DISPLAY_TIMING Timing; } g_VideoModes[] =
+// Modes of CEA-861 that these chips can send, by their numbers. Each timing is there once, also if it has
+// several numbers for pixels of another shape. Not 720p at 24 to 30 Hz: the messages to an encoder have no
+// room for its blanking. The interlaced modes with 480 and 576 lines are missing as well, because their
+// pixel clock is below what the ports can do.
+static const struct { UCHAR Vic[3]; INTEL_DISPLAY_TIMING Timing; BOOLEAN Interlaced; } g_VideoModes[] =
 {
     { {  1 },         {  25175,  640,  656,  752,  800,  480,  490,  492,  525, FALSE, FALSE } },
     { {  2, 3 },      {  27000,  720,  736,  798,  858,  480,  489,  495,  525, FALSE, FALSE } },
     { {  4, 69 },     {  74250, 1280, 1390, 1430, 1650,  720,  725,  730,  750, TRUE,  TRUE  } },
+    { {  5 },         {  74250, 1920, 2008, 2052, 2200, 1080, 1084, 1094, 1125, TRUE,  TRUE  }, TRUE },
     { { 16, 76 },     { 148500, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125, TRUE,  TRUE  } },
     { { 17, 18 },     {  27000,  720,  732,  796,  864,  576,  581,  586,  625, FALSE, FALSE } },
     { { 19, 68 },     {  74250, 1280, 1720, 1760, 1980,  720,  725,  730,  750, TRUE,  TRUE  } },
+    { { 20 },         {  74250, 1920, 2448, 2492, 2640, 1080, 1084, 1094, 1125, TRUE,  TRUE  }, TRUE },
     { { 31, 75 },     { 148500, 1920, 2448, 2492, 2640, 1080, 1084, 1089, 1125, TRUE,  TRUE  } },
     { { 32, 72 },     {  74250, 1920, 2558, 2602, 2750, 1080, 1084, 1089, 1125, TRUE,  TRUE  } },
     { { 33, 73 },     {  74250, 1920, 2448, 2492, 2640, 1080, 1084, 1089, 1125, TRUE,  TRUE  } },
@@ -111,11 +114,13 @@ static const LISTED g_Established3[] =
     { 1600, 1200, 75 }, { 0 }, { 1792, 1344, 60 }, { 0 }, { 0 }, { 0 }, { 1920, 1200, 60, TRUE }, { 1920, 1200, 60 },
 };
 
+// How often the picture begins at the top. For an interlaced mode this counts the fields and not the whole
+// frames, because the data of monitors and the video standards name it that way.
 ULONG IntelHwRefreshRate(_In_ const INTEL_DISPLAY_TIMING* t)
 {
     PAGED_CODE();
     const ULONG Total = t->HTotal * t->VTotal;
-    return (t->PixelClockKHz * 1000 + Total / 2) / Total;
+    return (t->PixelClockKHz * (t->Interlaced ? 2000 : 1000) + Total / 2) / Total;
 }
 
 static __inline BOOLEAN IsReduced(_In_ const INTEL_DISPLAY_TIMING* t)
@@ -181,14 +186,25 @@ BOOLEAN IntelHwParseTiming(_In_reads_(18) const UCHAR* d, _Out_ INTEL_DISPLAY_TI
     m.VSyncEnd = m.VSyncStart + ((d[10] & 0x0Fu) | ((d[11] & 0x03u) << 4));
     // Separate digital sync carries polarity bits. Analog descriptions do not.
     const BOOLEAN digital = (d[17] & 0x18) == 0x18;
+    m.Interlaced = (d[17] & 0x80) != 0;
+    if (m.Interlaced)
+    {
+        // The lines should be those of one field, but some monitors name those of the whole frame. The
+        // shape tells them apart: no screen is that much wider than high.
+        const ULONG Fields = m.HActive > m.VActive * 2 ? 2 : 1;
+        m.VActive *= Fields;
+        m.VSyncStart *= Fields;
+        m.VSyncEnd *= Fields;
+        m.VTotal = m.VTotal * Fields | 1; // The half line of each field has no place in these data.
+    }
     m.VSyncPositive = !digital || (d[17] & 4);
     m.HSyncPositive = !digital || (d[17] & 2);
     m.Pitch = IgfxPitch(m.HActive * 4);
     m.BitsPerPixel = 32;
     m.Preferred = TRUE;
 
-    // Reject interlace, reduced nonsense and anything beyond a linear Gen 3 plane.
-    if ((d[17] & 0x80) || (m.PixelClockKHz < 25000) || (m.PixelClockKHz > 210000) ||
+    // Reject reduced nonsense and anything beyond a linear Gen 3 plane.
+    if ((m.Interlaced && (m.VActive & 1)) || (m.PixelClockKHz < 25000) || (m.PixelClockKHz > 210000) ||
         (m.HActive < 640) || (m.HActive > 2048) || (m.VActive < 480) || (m.VActive > 1536) ||
         (m.HSyncEnd <= m.HSyncStart) || (m.HSyncEnd > m.HTotal) ||
         (m.VSyncEnd <= m.VSyncStart) || (m.VSyncEnd > m.VTotal))
@@ -204,7 +220,8 @@ BOOLEAN IntelHwParseTiming(_In_reads_(18) const UCHAR* d, _Out_ INTEL_DISPLAY_TI
 BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_TIMING* Timing)
 {
     PAGED_CODE();
-    return IntelHwParseTiming(Edid + 54, Timing);
+    // The callers want the fixed signal of a screen, and nothing scales a picture into two fields.
+    return IntelHwParseTiming(Edid + 54, Timing) && !Timing->Interlaced;
 }
 
 struct LIST
@@ -221,7 +238,7 @@ static BOOLEAN AddMode(_Inout_ LIST* List, _In_ const INTEL_DISPLAY_TIMING* t)
     if (t->PixelClockKHz > List->MaxClock) return FALSE;
     INTEL_MODES* Modes = List->Modes;
     for (ULONG i = 0; i < Modes->Count; ++i)
-        if (Modes->List[i].HActive == t->HActive && Modes->List[i].VActive == t->VActive &&
+        if (Modes->List[i].HActive == t->HActive && Modes->List[i].VActive == t->VActive && Modes->List[i].Interlaced == t->Interlaced &&
             IntelHwRefreshRate(&Modes->List[i]) == IntelHwRefreshRate(t)) return TRUE;
     if (Modes->Count == INTEL_MAX_MODES - IGFX_CUSTOM_MODES) return TRUE;
     INTEL_DISPLAY_TIMING* m = &Modes->List[Modes->Count++];
@@ -288,7 +305,12 @@ static VOID AddVideoMode(_Inout_ LIST* List, _In_ UCHAR Vic)
     if (Vic > 128 && Vic < 193) Vic &= 127; // Marked as a native one
     for (ULONG i = 0; i < RTL_NUMBER_OF(g_VideoModes); ++i)
         for (ULONG k = 0; Vic && k < RTL_NUMBER_OF(g_VideoModes[i].Vic); ++k)
-            if (g_VideoModes[i].Vic[k] == Vic) AddMode(List, &g_VideoModes[i].Timing);
+        {
+            if (g_VideoModes[i].Vic[k] != Vic) continue;
+            INTEL_DISPLAY_TIMING t = g_VideoModes[i].Timing;
+            t.Interlaced = g_VideoModes[i].Interlaced;
+            AddMode(List, &t);
+        }
 }
 
 static VOID AddExtension(_Inout_ LIST* List, _In_reads_(128) const UCHAR* e, _In_ UCHAR Revision)
@@ -336,11 +358,12 @@ static VOID AddRange(_Inout_ LIST* List, _In_reads_(18) const UCHAR* d)
     }
 }
 
+// How far a mode is from the usual 60 Hz. Every progressive one is better than an interlaced one.
 static ULONG From60(_In_ const INTEL_DISPLAY_TIMING* t)
 {
     PAGED_CODE();
     const ULONG Hz = IntelHwRefreshRate(t);
-    return Hz > 60 ? Hz - 60 : 60 - Hz;
+    return (Hz > 60 ? Hz - 60 : 60 - Hz) + (t->Interlaced ? 1000 : 0);
 }
 
 // By size, and the best one of each size first, because IntelHwFindMode takes that
@@ -365,11 +388,15 @@ VOID IntelHwEdidModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_r
     const BOOLEAN Extended = IntelHwHasExtension(Edid);
     Modes->Count = 0;
 
-    // The first one is the preferred one, if it can be sent.
+    // The first one is the preferred one, if it can be sent. Many TVs name an interlaced mode first, but text
+    // flickers with it, so the first progressive one counts.
     for (ULONG d = 54; d < 126; d += 18)
         if (Edid[d] || Edid[d + 1]) AddDetailed(&List, Edid + d);
     if (Extended) AddExtension(&List, Edid + 128, Revision);
-    const BOOLEAN Named = Modes->Count != 0;
+    ULONG Best = 0;
+    while (Best < Modes->Count && Modes->List[Best].Interlaced) ++Best;
+    const BOOLEAN Named = Best < Modes->Count;
+    if (!Named) Best = 0;
 
     for (ULONG i = 0; i < RTL_NUMBER_OF(g_Established); ++i)
         if (Edid[35 + i / 8] >> (7 - i % 8) & 1) AddListed(&List, &g_Established[i]);
@@ -387,15 +414,15 @@ VOID IntelHwEdidModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_r
     for (ULONG d = 54; d < 126 && (Edid[24] & 1); d += 18)
         if (!Edid[d] && !Edid[d + 1] && !Edid[d + 2] && Edid[d + 3] == 0xFD) AddRange(&List, Edid + d);
 
-    ULONG Best = 0;
     for (ULONG i = 1; i < Modes->Count && !Named; ++i)
     {
         const INTEL_DISPLAY_TIMING* a = &Modes->List[i];
         const INTEL_DISPLAY_TIMING* b = &Modes->List[Best];
         const ULONG Area = a->HActive * a->VActive, Most = b->HActive * b->VActive;
-        if (Area > Most || (Area == Most && From60(a) < From60(b))) Best = i;
+        const BOOLEAN Better = a->Interlaced != b->Interlaced ? b->Interlaced : Area > Most || (Area == Most && From60(a) < From60(b));
+        if (Better) Best = i;
     }
-    const BOOLEAN Any = Modes->Count != 0;
+    const BOOLEAN Any = Modes->Count != 0 && !Modes->List[Best].Interlaced;
     if (Any) Modes->List[Best].Preferred = TRUE;
 
     // These are always there.

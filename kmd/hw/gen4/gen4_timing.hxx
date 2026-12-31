@@ -41,6 +41,15 @@ inline ULONG Gen4PixelMultiplier(ULONG Multiplier)
     return (Multiplier - 1) << 8;
 }
 
+// How many pixels later the vertical sync of the second field comes, so that it lies half a line after that
+// of the first one. Zero for a progressive mode.
+inline ULONG Gen4SyncShift(const GEN3_PIPE_TIMING& t, BOOLEAN Encoder)
+{
+    if (!t.Interlaced) return 0;
+    if (Encoder) return (t.HTotal - 1) / 2;
+    return t.HSyncStart - t.HTotal / 2 + (t.HSyncStart < t.HTotal / 2 ? t.HTotal : 0);
+}
+
 // The fitter finds the ratio by itself and adds the bars, so the pipe keeps the timing of the panel. Only
 // a picture that is not scaled needs borders of the pipe. The fitter is off for that and for a picture
 // with the size of the panel.

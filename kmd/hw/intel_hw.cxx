@@ -123,7 +123,7 @@ const INTEL_DISPLAY_TIMING* IntelHwPreferredMode(_In_ const INTEL_MODES* Modes)
     return &Modes->List[0];
 }
 
-const INTEL_DISPLAY_TIMING* IntelHwFindSignal(_In_ const INTEL_MODES* Modes, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG HTotal, _In_ ULONG VTotal, _In_ ULONG ClockKHz)
+const INTEL_DISPLAY_TIMING* IntelHwFindSignal(_In_ const INTEL_MODES* Modes, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG HTotal, _In_ ULONG VTotal, _In_ ULONG ClockKHz, _In_ BOOLEAN Interlaced)
 {
     PAGED_CODE();
 
@@ -131,7 +131,7 @@ const INTEL_DISPLAY_TIMING* IntelHwFindSignal(_In_ const INTEL_MODES* Modes, _In
     {
         const INTEL_DISPLAY_TIMING* m = &Modes->List[i];
         if (m->HActive == Width && m->VActive == Height && m->HTotal == HTotal && m->VTotal == VTotal &&
-            m->PixelClockKHz == ClockKHz) return m;
+            m->PixelClockKHz == ClockKHz && m->Interlaced == Interlaced) return m;
     }
     return IntelHwFindMode(Modes, Width, Height);
 }
@@ -140,7 +140,7 @@ BOOLEAN IntelHwSameMode(_In_ const INTEL_DISPLAY_TIMING* a, _In_ const INTEL_DIS
 {
     PAGED_CODE();
     return a->HActive == b->HActive && a->VActive == b->VActive && a->HTotal == b->HTotal && a->VTotal == b->VTotal &&
-           a->PixelClockKHz == b->PixelClockKHz;
+           a->PixelClockKHz == b->PixelClockKHz && a->Interlaced == b->Interlaced;
 }
 
 static BOOLEAN HasSameMode(_In_ const INTEL_MODES* Modes, _In_ const INTEL_DISPLAY_TIMING* Mode)
@@ -163,7 +163,7 @@ static const INTEL_DISPLAY_TIMING* SafestSignal(_In_ const INTEL_MODES* Modes, _
     {
         const INTEL_DISPLAY_TIMING* m = &Modes->List[i];
         if (m->HActive != Width || m->VActive != Height) continue;
-        const ULONG Hz = IntelHwRefreshRate(m), Off = (Hz > 60 ? Hz - 60 : 60 - Hz) + (m->Custom ? 1000 : 0);
+        const ULONG Hz = IntelHwRefreshRate(m), Off = (Hz > 60 ? Hz - 60 : 60 - Hz) + (m->Interlaced ? 500 : 0) + (m->Custom ? 1000 : 0);
         if (Best && Off >= BestOff) continue;
         Best = m;
         BestOff = Off;
@@ -335,9 +335,11 @@ BOOLEAN IntelHwCheckTiming(_In_ const IGFX_TIMING* t, _In_ ULONG MaxClockKHz)
         t->VSyncStart < t->VActive || t->VSyncEnd <= t->VSyncStart || t->VSyncEnd > t->VTotal || t->VTotal < t->VActive + 2 ||
         t->HSyncStart - t->HActive > 1023 || t->HSyncEnd - t->HSyncStart > 1023 ||
         t->VSyncStart - t->VActive > 255 || t->VSyncEnd - t->VSyncStart > 63 ||
-        ((t->HActive | t->Left | t->Right) & 1) || (t->Flags & ~(IGFX_TIMING_HSYNC_POSITIVE | IGFX_TIMING_VSYNC_POSITIVE)) ||
+        ((t->HActive | t->Left | t->Right) & 1) || (t->Flags & ~(IGFX_TIMING_HSYNC_POSITIVE | IGFX_TIMING_VSYNC_POSITIVE | IGFX_TIMING_INTERLACED)) ||
         t->Left + t->Right + 640 > t->HActive || t->Top + t->Bottom + 480 > t->VActive) return FALSE;
-    const ULONG MilliHz = (ULONG)((ULONGLONG)t->ClockKHz * 1000000 / ((ULONG)t->HTotal * t->VTotal));
+    const BOOLEAN Interlaced = (t->Flags & IGFX_TIMING_INTERLACED) != 0;
+    if (Interlaced && (!(t->VTotal & 1) || ((t->VActive | t->Top | t->Bottom) & 1))) return FALSE;
+    const ULONG MilliHz = (ULONG)((ULONGLONG)t->ClockKHz * (Interlaced ? 2000000 : 1000000) / ((ULONG)t->HTotal * t->VTotal));
     return MilliHz >= 23000 && MilliHz <= 240000;
 }
 
@@ -376,6 +378,7 @@ VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, 
             m.VTotal = t.VTotal;
             m.HSyncPositive = (t.Flags & IGFX_TIMING_HSYNC_POSITIVE) != 0;
             m.VSyncPositive = (t.Flags & IGFX_TIMING_VSYNC_POSITIVE) != 0;
+            m.Interlaced = (t.Flags & IGFX_TIMING_INTERLACED) != 0;
             m.Left = t.Left;
             m.Right = t.Right;
             m.Top = t.Top;
@@ -386,12 +389,13 @@ VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, 
         m.Custom = TRUE;
         ULONG Slot = 0;
         while (Slot < Modes->Count && (Modes->List[Slot].HActive != m.HActive || Modes->List[Slot].VActive != m.VActive ||
+                                       Modes->List[Slot].Interlaced != m.Interlaced ||
                                        IntelHwRefreshRate(&Modes->List[Slot]) != IntelHwRefreshRate(&m))) ++Slot;
         if (Slot == INTEL_MAX_MODES) break;
         if (Slot == Modes->Count) ++Modes->Count;
         else m.Preferred = Modes->List[Slot].Preferred;
         Modes->List[Slot] = m;
-        IGFX_LOG_INFO("Custom mode %lux%lu @ %lu Hz, %lu kHz", m.HActive, m.VActive, IntelHwRefreshRate(&m), m.PixelClockKHz);
+        IGFX_LOG_INFO("Custom mode %lux%lu @ %lu Hz%s, %lu kHz", m.HActive, m.VActive, IntelHwRefreshRate(&m), m.Interlaced ? ", interlaced" : "", m.PixelClockKHz);
     }
     // The mode of the screen itself needs no scaling. Without this value there, another choice does not
     // interrupt its picture.

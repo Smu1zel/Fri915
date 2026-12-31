@@ -164,6 +164,9 @@ static __inline ULONG Gen4TableBytes(_In_ ULONG PgtblCtl)
 
 // PIPECONF: the pipe stops some time after it was told to.
 #define GEN4_PIPECONF_ACTIVE            (1u << 30)
+// The second field starts as far into a line as this register says. An SDVO encoder is told the field instead.
+#define GEN4_PIPECONF_INTERLACED        (5u << 21)
+#define GEN4_REG_VSYNCSHIFT_A           0x60028
 
 // PIPESTAT: vertical blank starts
 #define GEN4_PIPESTAT_VBLANK_ENABLE     (1u << 18)

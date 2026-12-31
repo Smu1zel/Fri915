@@ -142,7 +142,8 @@ VOID BASIC_DISPLAY_DRIVER::DescribeDisplay(_Inout_ IGFX_DISPLAY* d)
     d->State |= IGFX_DISPLAY_SHOWN | (P->Ports != d->Port ? IGFX_DISPLAY_CLONE : 0);
     const INTEL_DISPLAY_TIMING& t = P->Mode;
     d->Timing.ClockKHz = t.PixelClockKHz;
-    d->Timing.Flags = (t.HSyncPositive ? IGFX_TIMING_HSYNC_POSITIVE : 0) | (t.VSyncPositive ? IGFX_TIMING_VSYNC_POSITIVE : 0);
+    d->Timing.Flags = (t.HSyncPositive ? IGFX_TIMING_HSYNC_POSITIVE : 0) | (t.VSyncPositive ? IGFX_TIMING_VSYNC_POSITIVE : 0) |
+                      (t.Interlaced ? IGFX_TIMING_INTERLACED : 0);
     d->Timing.HActive = (UINT16)(t.HActive + t.Left + t.Right);
     d->Timing.HSyncStart = (UINT16)(t.HSyncStart + t.Left);
     d->Timing.HSyncEnd = (UINT16)(t.HSyncEnd + t.Left);
@@ -170,7 +171,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ShowSettings(_In_ ULONG Child, _In_ BOOLEAN TvCha
         if (P->Ports & m_HwDevice.MonitorPorts[i]) Targets |= 1u << i;
     INTEL_MODES* Modes = ModesOf(Targets);
     if (Modes == NULL) return STATUS_NO_MEMORY;
-    const INTEL_DISPLAY_TIMING* Mode = IntelHwFindSignal(Modes, P->Mode.HActive, P->Mode.VActive, P->Mode.HTotal, P->Mode.VTotal, P->Mode.PixelClockKHz);
+    const INTEL_DISPLAY_TIMING* Mode = IntelHwFindSignal(Modes, P->Mode.HActive, P->Mode.VActive, P->Mode.HTotal, P->Mode.VTotal, P->Mode.PixelClockKHz, P->Mode.Interlaced);
     NTSTATUS Status = STATUS_SUCCESS;
     if (Mode != NULL && (TvChanged || IntelHwSameMode(Mode, &P->Mode)))
     {

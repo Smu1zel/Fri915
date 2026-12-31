@@ -77,6 +77,7 @@
 #define IDC_BTOP         315
 #define IDC_BBOTTOM      316
 #define IDC_INFO         317
+#define IDC_INTERLACED   318
 
 #define IDC_SAMPLE       340
 #define IDC_COLORSLIDER  341 // Four of each

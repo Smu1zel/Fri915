@@ -4,7 +4,8 @@
 // position inside the borders and the colors. Needs an administrator. The screens flicker, and
 // everything is as before at the end.
 //   custom-check [monitor]         all steps, for one monitor or for all
-//   custom-check show N W H Hz P   shows a mode on monitor N with P % of the signal, until a key or 20 s
+//   custom-check show N W H Hz P   shows a mode on monitor N with P % of the signal, until a key or 20 s.
+//                                  "60i" makes it interlaced, with 60 fields per second.
 //   custom-check show N W H Hz P "sleep-check 15 1"   runs that instead, and looks at the signal afterwards
 //   custom-check list              what the driver says
 // cl /nologo /W4 /O2 /EHsc /MT /DUNICODE /D_UNICODE /DWINVER=0x0601 /D_WIN32_WINNT=0x0601 custom-check.cpp
@@ -35,8 +36,8 @@ static void Print(const DISPLAY& d)
     printf("monitor %u of %u, %ls, %ls: port %u, state %x, %u own modes, at most %u kHz\n", d.Now.Monitor, d.Now.Monitors, d.Device.empty() ? L"no picture" : d.Device.c_str(),
            d.Name.c_str(), d.Now.Port, d.Now.State, d.Now.Settings.Count, d.Now.MaxClockKHz);
     printf("  power saving: can %x, wanted %x, works %x\n", d.Now.SavingCan, d.Now.Saving.Features, d.Now.SavingNow);
-    if (On) printf("  Windows: %lux%lu %lu Hz %lu bits. Signal: %u kHz, %u %u %u %u, %u %u %u %u, borders %u %u %u %u, %.2f Hz\n", m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency, m.dmBitsPerPel,
-                   t.ClockKHz, t.HActive, t.HSyncStart, t.HSyncEnd, t.HTotal, t.VActive, t.VSyncStart, t.VSyncEnd, t.VTotal, t.Left, t.Right, t.Top, t.Bottom, RefreshOf(t));
+    if (On) printf("  Windows: %lux%lu %lu Hz %lu bits. Signal: %u kHz, %u %u %u %u, %u %u %u %u, borders %u %u %u %u, %.2f Hz%s\n", m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency, m.dmBitsPerPel,
+                   t.ClockKHz, t.HActive, t.HSyncStart, t.HSyncEnd, t.HTotal, t.VActive, t.VSyncStart, t.VSyncEnd, t.VTotal, t.Left, t.Right, t.Top, t.Bottom, RefreshOf(t), IsInterlaced(t) ? " interlaced" : "");
 }
 
 // Finds out whether the whole PC was busy when a picture came late.
@@ -106,6 +107,8 @@ static bool Look(void* Context, const DISPLAY& d)
     ++e.Calls;
     DEVMODEW m;
     Check(CurrentMode(d, &m) && m.dmPelsWidth == WidthOf(e.Timing) && m.dmPelsHeight == HeightOf(e.Timing), "size for Windows", m.dmPelsWidth, m.dmPelsHeight);
+    Check(IsInterlaced(m) == IsInterlaced(e.Timing), "interlaced for Windows", m.dmDisplayFlags);
+    Check(RateDistance(m, RefreshOf(e.Timing)) <= 1.01, "rate for Windows", m.dmDisplayFrequency, RefreshOf(e.Timing));
     if (e.Exact) Check(SameTiming(d.Now.Timing, e.Timing), "signal", d.Now.Timing.ClockKHz, e.Timing.ClockKHz);
     const double Hz = Measure(d);
     Check(fabs(Hz - RefreshOf(e.Timing)) < 0.02 * RefreshOf(e.Timing), "measured refresh rate", Hz, RefreshOf(e.Timing));
@@ -126,6 +129,7 @@ static void Step(const char* Name, DISPLAY* d, const IGFX_TIMING& t, bool Keep)
     c.Height = HeightOf(t);
     c.Bits = Before.dmBitsPerPel;
     c.Hz = RefreshOf(t);
+    c.Interlaced = IsInterlaced(t);
     EXPECTED e = { t, Keep, !(d->Now.State & IGFX_DISPLAY_FIXED), 0 };
     const ULONGLONG Start = GetTickCount64();
     const RESULT r = TryChange(d, c, Look, &e);
@@ -173,6 +177,7 @@ static void Rights(const DISPLAY& d)
     Bad("count", [](IGFX_DISPLAY& q) { q.Settings.Count = 0xFFFFFFFF; });
     Bad("scaling", [](IGFX_DISPLAY& q) { q.Settings.Scaling = IGFX_SCALE_CENTER + 1; });
     Bad("empty timing", [](IGFX_DISPLAY& q) { q.Settings.Count = 1; q.Settings.Modes[0] = {}; });
+    Bad("interlaced with an even number of lines", [](IGFX_DISPLAY& q) { q.Settings.Count = 1; q.Settings.Modes[0] = *KnownTiming(1920, 1080, 60, true); --q.Settings.Modes[0].VTotal; });
     Bad("clock", [](IGFX_DISPLAY& q) { q.Settings.Count = 1; q.Settings.Modes[0] = CvtTiming(1024, 768, 60, false); q.Settings.Modes[0].ClockKHz = 900000; });
     Bad("version", [](IGFX_DISPLAY& q) { q.Settings.Count = 0xFFFFFFFF; q.Version = 1; });
     Bad("power saving that the chip lacks", [](IGFX_DISPLAY& q) { q.Saving.Features = ~q.SavingCan; });
@@ -256,6 +261,12 @@ static void All(DISPLAY d)
     Step("smaller picture", &d, Adjust(t, 92, 92, 0, 0), false);
     Step("new size", &d, Calculate(METHOD_AUTO, 1184, 832, 60, Digital), false);
 
+    // Two fields. The same size and rate as the mode before must stay another mode for Windows.
+    if (WidthOf(t) == 1920 && HeightOf(t) == 1080) Step("interlaced at the same rate", &d, Calculate(METHOD_AUTO, 1920, 1080, floor(Now + 0.5), Digital, true), false);
+    Step("interlaced 1080i", &d, *KnownTiming(1920, 1080, 60, true), false);
+    Step("interlaced, smaller picture", &d, Adjust(*KnownTiming(1920, 1080, 50, true), 90, 90, 0, 0), false);
+    Step("interlaced 1024x768", &d, Calculate(METHOD_GTF, 1024, 768, 87, false, true), false);
+
     // Kept: smaller, moved in its borders, and then without all that
     Step("smaller picture, kept", &d, Adjust(t, 95, 95, 0, 0), true);
     Step("moved in the borders, kept", &d, Adjust(d.Now.Timing, 0, 0, -400, 400), true);
@@ -269,6 +280,7 @@ static void All(DISPLAY d)
     c.Height = First.dmPelsHeight;
     c.Bits = First.dmBitsPerPel;
     c.Hz = First.dmDisplayFrequency;
+    c.Interlaced = IsInterlaced(First);
     Case = "back to the start";
     EXPECTED e = { t, true, true, 0 };
     const RESULT r = TryChange(&d, c, Look, &e);
@@ -307,13 +319,14 @@ int main(int Count, char** Values)
         for (DISPLAY& d : Displays)
         {
             if ((int)d.Now.Monitor != atoi(Values[2])) continue;
-            const IGFX_TIMING t = Adjust(Calculate(METHOD_AUTO, atoi(Values[3]), atoi(Values[4]), atof(Values[5]), d.Now.Port == IGFX_PORT_DVI), atoi(Values[6]), atoi(Values[6]), 0, 0);
+            const IGFX_TIMING t = Adjust(Calculate(METHOD_AUTO, atoi(Values[3]), atoi(Values[4]), atof(Values[5]), d.Now.Port == IGFX_PORT_DVI, strchr(Values[5], 'i') != NULL), atoi(Values[6]), atoi(Values[6]), 0, 0);
             CHANGE c = NoChange(d);
             PutTiming(&c.Settings, -1, t);
             c.Width = WidthOf(t);
             c.Height = HeightOf(t);
             c.Bits = 32;
             c.Hz = RefreshOf(t);
+            c.Interlaced = IsInterlaced(t);
             printf("%s\n", Results[TryChange(&d, c, Wait, Count > 7 ? Values[7] : NULL)]);
         }
         return 0;

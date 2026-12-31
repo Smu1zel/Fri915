@@ -11,14 +11,15 @@ static IGFX_TV_SETTINGS g_DemoTv;
 static IGFX_SAVING_SETTINGS g_DemoSaving;
 static IGFX_COLOR_SETTINGS g_DemoColors[3];
 
-static DEVMODEW DemoMode(unsigned w, unsigned h, unsigned Bits, unsigned Hz)
+static DEVMODEW DemoMode(unsigned w, unsigned h, unsigned Bits, unsigned Hz, bool Interlaced = false)
 {
     DEVMODEW m = {};
     m.dmSize = sizeof(m);
     m.dmPelsWidth = w;
     m.dmPelsHeight = h;
     m.dmBitsPerPel = Bits;
-    m.dmDisplayFrequency = Hz;
+    m.dmDisplayFrequency = Interlaced ? Hz / 2 : Hz; // As Windows does it
+    m.dmDisplayFlags = Interlaced ? DM_INTERLACED : 0;
     return m;
 }
 
@@ -46,7 +47,9 @@ std::vector<DISPLAY> ReadDisplays()
             {
                 g_DemoModes[i].push_back(DemoMode(800, 600, Bits, 60));
                 g_DemoModes[i].push_back(DemoMode(1024, 768, Bits, 60));
-                if (i == 0) g_DemoModes[i].push_back(DemoMode(1920, 1080, Bits, 60));
+                if (i) continue;
+                g_DemoModes[i].push_back(DemoMode(1920, 1080, Bits, 60, true));
+                g_DemoModes[i].push_back(DemoMode(1920, 1080, Bits, 60));
             }
             g_DemoNow[i] = g_DemoModes[i].back();
         }
@@ -62,9 +65,10 @@ std::vector<DISPLAY> ReadDisplays()
         n.Colors = g_DemoColors[i];
         n.CoreClockKHz = 400000;
         const DEVMODEW& m = g_DemoNow[i];
-        n.Timing = Calculate(METHOD_AUTO, m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency, true);
+        n.Timing = Calculate(METHOD_AUTO, m.dmPelsWidth, m.dmPelsHeight, ShownRate(m), true, IsInterlaced(m));
         for (UINT32 k = 0; k < n.Settings.Count; ++k)
-            if (WidthOf(n.Settings.Modes[k]) == m.dmPelsWidth && HeightOf(n.Settings.Modes[k]) == m.dmPelsHeight) n.Timing = n.Settings.Modes[k];
+            if (WidthOf(n.Settings.Modes[k]) == m.dmPelsWidth && HeightOf(n.Settings.Modes[k]) == m.dmPelsHeight &&
+                IsInterlaced(n.Settings.Modes[k]) == IsInterlaced(m)) n.Timing = n.Settings.Modes[k];
     }
     return g_Demo;
 }
@@ -77,7 +81,7 @@ std::vector<DEVMODEW> ModesOf(const DISPLAY& d)
     std::vector<DEVMODEW> List = g_DemoModes[d.Now.Monitor];
     const IGFX_MONITOR_SETTINGS& s = g_DemoSettings[d.Now.Monitor];
     for (UINT32 i = 0; i < s.Count; ++i)
-        for (unsigned Bits : { 16u, 32u }) List.push_back(DemoMode(WidthOf(s.Modes[i]), HeightOf(s.Modes[i]), Bits, (unsigned)(RefreshOf(s.Modes[i]) + 0.5)));
+        for (unsigned Bits : { 16u, 32u }) List.push_back(DemoMode(WidthOf(s.Modes[i]), HeightOf(s.Modes[i]), Bits, (unsigned)(RefreshOf(s.Modes[i]) + 0.5), IsInterlaced(s.Modes[i])));
     return List;
 }
 

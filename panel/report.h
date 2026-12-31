@@ -148,7 +148,7 @@ inline void ReportMonitor(REPORT* r, const DISPLAY& d, int Number)
     else
     {
         if (CurrentMode(d, &m)) r->Line(L"Desktop", L"%u x %u, %u bits%s", m.dmPelsWidth, m.dmPelsHeight, m.dmBitsPerPel, n.State & IGFX_DISPLAY_CLONE ? L", the same on two monitors" : L"");
-        r->Line(L"Signal", L"%u x %u, %.3f Hz, %.2f kHz, %.3f MHz", t.HActive, t.VActive, RefreshOf(t), LineRateOf(t), t.ClockKHz / 1000.0);
+        r->Line(L"Signal", L"%u x %u, %.3f Hz%s, %.2f kHz, %.3f MHz", t.HActive, t.VActive, RefreshOf(t), IsInterlaced(t) ? L" interlaced" : L"", LineRateOf(t), t.ClockKHz / 1000.0);
         r->Line(L"Pixels in a line", L"%u, sync %u to %u, total %u, %s", t.HActive, t.HSyncStart, t.HSyncEnd, t.HTotal, t.Flags & IGFX_TIMING_HSYNC_POSITIVE ? L"positive" : L"negative");
         r->Line(L"Lines", L"%u, sync %u to %u, total %u, %s", t.VActive, t.VSyncStart, t.VSyncEnd, t.VTotal, t.Flags & IGFX_TIMING_VSYNC_POSITIVE ? L"positive" : L"negative");
         if (t.Left | t.Right | t.Top | t.Bottom) r->Line(L"Black borders", L"left %u, right %u, top %u, bottom %u", t.Left, t.Right, t.Top, t.Bottom);
@@ -168,7 +168,7 @@ inline void ReportMonitor(REPORT* r, const DISPLAY& d, int Number)
     for (UINT32 i = 0; i < n.Settings.Count && i < IGFX_CUSTOM_MODES; ++i)
     {
         const IGFX_TIMING& o = n.Settings.Modes[i];
-        r->Line(i ? L"" : L"Own resolutions", L"%u x %u, %.2f Hz, %.2f MHz, signal of %u x %u", WidthOf(o), HeightOf(o), RefreshOf(o), o.ClockKHz / 1000.0, o.HActive, o.VActive);
+        r->Line(i ? L"" : L"Own resolutions", L"%u x %u, %.2f Hz%s, %.2f MHz, signal of %u x %u", WidthOf(o), HeightOf(o), RefreshOf(o), IsInterlaced(o) ? L" interlaced" : L"", o.ClockKHz / 1000.0, o.HActive, o.VActive);
     }
     if (n.Settings.Scaling) r->Line(L"Scaling", n.Settings.Scaling == IGFX_SCALE_STRETCH ? L"fill the screen" : L"original size");
     for (unsigned i = 0; i < IGFX_COLORS && n.Colors.Sliders[0].Gamma; ++i)

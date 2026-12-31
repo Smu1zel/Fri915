@@ -236,6 +236,7 @@ typedef struct _IGFX_OVERLAY
 // lie between it and the desktop. All horizontal numbers except HTotal, HSyncStart and HSyncEnd are even.
 #define IGFX_TIMING_HSYNC_POSITIVE 1u
 #define IGFX_TIMING_VSYNC_POSITIVE 2u
+#define IGFX_TIMING_INTERLACED 4u // Two fields with every second line. The numbers count the lines of both, and VTotal is odd.
 typedef struct _IGFX_TIMING
 {
     UINT32 ClockKHz, Flags;

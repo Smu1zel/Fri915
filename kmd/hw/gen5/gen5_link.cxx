@@ -165,10 +165,12 @@ VOID Gen5TranscoderOn(_In_ const INTEL_HW_DEVICE* Dev, _In_ BOOLEAN PipeB, _In_ 
     // From the horizontal total to the vertical sync
     for (ULONG i = 0; i < 6; ++i)
         IntelWrite32(Dev, Gen5Reg(PipeB, GEN5_REG_TRANS_HTOTAL) + i * 4, IntelRead32(Dev, Gen5Reg(PipeB, INTEL_REG_HTOTAL_A) + i * 4));
+    IntelWrite32(Dev, Gen5Reg(PipeB, GEN5_REG_TRANS_VSYNCSHIFT), IntelRead32(Dev, Gen5Reg(PipeB, GEN4_REG_VSYNCSHIFT_A)));
     Pattern(Dev, PipeB, GEN5_FDI_TRAIN_DONE, GEN5_FDI_TX_ENHANCED, GEN5_FDI_RX_ENHANCED, 1000);
 
     const ULONG Reg = Gen5Reg(PipeB, GEN5_REG_TRANSCONF);
-    const ULONG Bits = Digital ? 0 : IntelRead32(Dev, Gen5Reg(PipeB, INTEL_REG_PIPEACONF)) & GEN5_PIPECONF_BITS_MASK;
+    const ULONG Pipe = IntelRead32(Dev, Gen5Reg(PipeB, INTEL_REG_PIPEACONF));
+    const ULONG Bits = (Digital ? 0 : Pipe & GEN5_PIPECONF_BITS_MASK) | (Pipe & GEN5_TRANS_INTERLACE_MASK);
     const ULONG Keep = ~(GEN5_PIPECONF_BITS_MASK | GEN5_TRANS_INTERLACE_MASK | GEN5_TRANS_ACTIVE);
     Write(Dev, Reg, (IntelRead32(Dev, Reg) & Keep) | Bits | GEN5_TRANS_ENABLE, 0);
     for (ULONG Waited = 0; Waited < 100; ++Waited)

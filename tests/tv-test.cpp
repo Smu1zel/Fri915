@@ -657,6 +657,7 @@ static std::string Names(const INTEL_MODES& m)
         const INTEL_DISPLAY_TIMING& t = m.List[i];
         char One[40];
         sprintf_s(One, "%s%lux%lu@%lu%s", i ? " " : "", t.HActive, t.VActive, IntelHwRefreshRate(&t), t.Preferred ? "*" : "");
+        if (t.Interlaced) strcat_s(One, "i");
         All += One;
     }
     return All;
@@ -672,7 +673,7 @@ static void Expect(const INTEL_MODES& m, const char* Wanted)
     {
         const INTEL_DISPLAY_TIMING& t = m.List[i];
         Preferred += t.Preferred;
-        const IGFX_TIMING g = { t.PixelClockKHz, 0, (UINT16)t.HActive, (UINT16)t.HSyncStart, (UINT16)t.HSyncEnd, (UINT16)t.HTotal,
+        const IGFX_TIMING g = { t.PixelClockKHz, t.Interlaced ? IGFX_TIMING_INTERLACED : 0, (UINT16)t.HActive, (UINT16)t.HSyncStart, (UINT16)t.HSyncEnd, (UINT16)t.HTotal,
                                 (UINT16)t.VActive, (UINT16)t.VSyncStart, (UINT16)t.VSyncEnd, (UINT16)t.VTotal };
         Check(IntelHwCheckTiming(&g, 210000), "timing", t.HActive, t.PixelClockKHz);
         Check(t.Pitch == IgfxPitch(t.HActive * 4) && t.BitsPerPixel == 32 && !t.Custom && !t.Left, "other fields", t.HActive);
@@ -725,7 +726,7 @@ static void MonitorModes()
         e.Standard(1, 0x81, 0x59); // 1280x960 at 85
         e.Standard(2, 0x71, 0x63); // 1152x864 at 95 is not in the table.
         Plug(e.Done(), false, &m);
-        const INTEL_DISPLAY_TIMING* c = IntelHwFindSignal(&m, 1152, 864, 0, 0, 0);
+        const INTEL_DISPLAY_TIMING* c = IntelHwFindSignal(&m, 1152, 864, 0, 0, 0, FALSE);
         Expect(m, "640x480@60 640x480@67 640x480@73 640x480@75 640x480@85 800x600@60 800x600@56 800x600@72 800x600@75 800x600@85 832x624@75 "
                   "848x480@60 1024x768@85* 1024x768@60 1024x768@70 1024x768@75 1152x864@75 1152x864@95 1280x720@60 1280x768@75 1280x768@85 "
                   "1280x800@75 1280x800@85 1280x960@85 1280x1024@75 1280x1024@85 1366x768@60 1400x1050@75 1400x1050@85 1440x900@75 1440x900@85 "
@@ -744,7 +745,7 @@ static void MonitorModes()
         EDID::Timing(&x[13], Own);
         e.Extend(x);
         Plug(e.Done(), true, &m);
-        Expect(m, "640x480@60 720x480@60 800x600@60 1024x768@60 1280x720@60 1366x768@60* 1920x1080@60 1920x1080@50 1920x1080@30");
+        Expect(m, "640x480@60 720x480@60 800x600@60 1024x768@60 1280x720@60 1366x768@60* 1920x1080@60 1920x1080@50 1920x1080@30 1920x1080@60i 1920x1080@50i");
         // A broken extension
         e.b[200] ^= 1;
         SimReset(PCI_DEVICE_ID_INTEL_Q35_D);
@@ -761,7 +762,6 @@ static void MonitorModes()
         EDID e(true);
         const INTEL_DISPLAY_TIMING Qhd = { 241500, 2560, 2608, 2640, 2720, 1440, 1443, 1448, 1481, TRUE, FALSE };
         e.Add(Qhd);
-        e.Add(Hd1080, 0x9E); // Interlaced
         e.Standard(0, 0xD1, 0x00); e.Standard(1, 0xD1, 0xC0); e.Standard(2, 0x81, 0x80); // 1920x1200, 1920x1080, 1280x1024
         Plug(e.Done(), true, &m);
         Expect(m, "640x480@60 800x600@60 1024x768@60 1280x720@60 1280x1024@60 1920x1080@60 1920x1200@60*");
@@ -770,6 +770,31 @@ static void MonitorModes()
         Plug(e.Done(), false, &m);
         w = IntelHwFindMode(&m, 1920, 1200);
         Check(w->PixelClockKHz == 193250, "whole blanking for VGA", w->PixelClockKHz);
+        NoFaults();
+    }
+    Case = "interlaced TV";
+    for (int Field = 0; Field < 2; ++Field)
+    {
+        // The lines of a field, as the standard says, or those of the frame. Both mean the same signal.
+        INTEL_DISPLAY_TIMING Own = { 74250, 1920, 2008, 2052, 2200, 1080, 1084, 1094, 1125, TRUE, TRUE };
+        if (Field) { Own.VActive = 540; Own.VSyncStart = 542; Own.VSyncEnd = 547; Own.VTotal = 562; }
+        EDID e(true);
+        e.Add(Own, 0x9E);
+        std::vector<UCHAR> x = { 2, 3, 8, 0, 0x43, 5, 20, 4 };
+        x.resize(31);
+        e.Extend(x);
+        Plug(e.Done(), true, &m);
+        Expect(m, "640x480@60 800x600@60 1024x768@60 1280x720@60* 1920x1080@60i 1920x1080@50i");
+        const INTEL_DISPLAY_TIMING* t = IntelHwFindMode(&m, 1920, 1080);
+        Check(t->VActive == 1080 && t->VSyncStart == 1084 && t->VSyncEnd == 1094 && t->VTotal == 1125 && t->Interlaced, "lines of the frame", t->VTotal);
+        Check(IntelHwFindSignal(&m, 1920, 1080, 2640, 1125, 74250, TRUE)->HTotal == 2640 && IntelHwFindSignal(&m, 1920, 1080, 2640, 1125, 74250, FALSE) == t, "both kinds of signals");
+        INTEL_DISPLAY_TIMING Fixed;
+        Check(!IntelHwParseEdid(Now[0].Edid, &Fixed), "no fixed signal with two fields");
+        // Without anything else, the usual size of a monitor is better.
+        EDID f(true);
+        f.Add(Own, 0x9E);
+        Plug(f.Done(), true, &m);
+        Expect(m, "640x480@60 800x600@60 1024x768@60* 1280x720@60 1920x1080@60i");
         NoFaults();
     }
     Case = "every established timing";
@@ -978,13 +1003,16 @@ static void CustomModes()
     Case = "check of a timing";
     const ULONG Max = 200000;
     Check(IntelHwCheckTiming(&FullHd, Max), "good");
-    IGFX_TIMING t;
+    IGFX_TIMING t = FullHd;
+    t.Flags = IGFX_TIMING_INTERLACED;
+    Check(IntelHwCheckTiming(&t, Max), "two fields");
 #define BAD(Change) t = FullHd; Change; Check(!IntelHwCheckTiming(&t, Max), #Change)
     BAD(t.ClockKHz = 24999); BAD(t.ClockKHz = Max + 1); BAD(t.HActive = 1921); BAD(t.HActive = 2050; t.HTotal = 3000);
     BAD(t.HSyncStart = 1918); BAD(t.HSyncEnd = 1968); BAD(t.HSyncEnd = 2081); BAD(t.HTotal = 1925; t.HSyncStart = 1921; t.HSyncEnd = 1923);
     BAD(t.VSyncStart = 1079); BAD(t.VSyncEnd = 1083); BAD(t.VSyncEnd = 1112); BAD(t.VTotal = 1081); BAD(t.VSyncEnd = 1147; t.VTotal = 1200);
     BAD(t.Left = 3); BAD(t.Left = 1000; t.Right = 400); BAD(t.Top = 400; t.Bottom = 201); BAD(t.Left = t.Right = 0xFFFE); BAD(t.Top = t.Bottom = 0xFFFF);
-    BAD(t.Flags = 4); BAD(t.HTotal = 65535); BAD(t.VTotal = 65535); BAD(t.VTotal = 4000);
+    BAD(t.Flags = IGFX_TIMING_INTERLACED; t.VTotal = 1112); BAD(t.Flags = IGFX_TIMING_INTERLACED; t.VActive = 1079);
+    BAD(t.Flags = IGFX_TIMING_INTERLACED; t.Top = t.Bottom = 1); BAD(t.Flags = 8); BAD(t.HTotal = 65535); BAD(t.VTotal = 65535); BAD(t.VTotal = 4000);
     BAD(t.HTotal = t.VTotal = 0); BAD(memset(&t, 0, sizeof(t))); BAD(t.HSyncStart = 3000; t.HSyncEnd = 3010; t.HTotal = 3100);
 #undef BAD
 
@@ -1017,8 +1045,8 @@ static void CustomModes()
         for (ULONG i = 0; i < Modes.Count; ++i) Preferred += Modes.List[i].Preferred;
         const INTEL_DISPLAY_TIMING* p = IntelHwPreferredMode(&Modes);
         Check(Preferred == 1 && p->Custom && p->HActive == 1280 && p->HSyncStart == 1320, "own mode is the preferred one now", Preferred);
-        Check(!IntelHwFindMode(&Modes, 1024, 768)->Custom && IntelHwFindSignal(&Modes, 1024, 768, 1344, 806, 60000)->Custom, "refresh rates of one size");
-        Check(IntelHwFindSignal(&Modes, 1024, 768, 1, 1, 1) == IntelHwFindMode(&Modes, 1024, 768), "unknown signal");
+        Check(!IntelHwFindMode(&Modes, 1024, 768)->Custom && IntelHwFindSignal(&Modes, 1024, 768, 1344, 806, 60000, FALSE)->Custom, "refresh rates of one size");
+        Check(IntelHwFindSignal(&Modes, 1024, 768, 1, 1, 1, FALSE) == IntelHwFindMode(&Modes, 1024, 768), "unknown signal");
 
         const INTEL_DISPLAY_TIMING* m = IntelHwFindMode(&Modes, 1820, 1027);
         Check(m != NULL, "overscan mode");
@@ -1103,10 +1131,10 @@ static void CustomModes()
         INTEL_MODES Other, Shared;
         IntelHwSetupModes(&Dev, 1 - Child, Now[1 - Child].Edid, &Other);
         IntelHwSharedModes(&Modes, &Other, &Shared);
-        Check(!IntelHwFindSignal(&Shared, 1024, 768, 1344, 806, 60000)->Custom && IntelHwFindMode(&Shared, 1024, 768), "not for the other monitor");
+        Check(!IntelHwFindSignal(&Shared, 1024, 768, 1344, 806, 60000, FALSE)->Custom && IntelHwFindMode(&Shared, 1024, 768), "not for the other monitor");
         IntelHwAddCustomModes(&Dev, 1 - Child, &Own, &Other);
         IntelHwSharedModes(&Modes, &Other, &Shared);
-        Check(IntelHwFindSignal(&Shared, 1024, 768, 1344, 806, 60000)->Custom && IntelHwFindMode(&Shared, 1820, 1027), "both have it");
+        Check(IntelHwFindSignal(&Shared, 1024, 768, 1344, 806, 60000, FALSE)->Custom && IntelHwFindMode(&Shared, 1820, 1027), "both have it");
 
         // No room for more than the user can make
         Own.Count = 1000;
@@ -1114,6 +1142,31 @@ static void CustomModes()
         Modes = Usual;
         IntelHwAddCustomModes(&Dev, Child, &Own, &Modes);
         Check(Modes.Count == Usual.Count + 8 && Modes.Count <= INTEL_MAX_MODES, "full list", Modes.Count);
+
+        // Two fields. The registers hold the lines of both, and the chip adds a half line to each.
+        IGFX_MONITOR_SETTINGS Fields = { 2, { { 74250, 7, 1920, 2008, 2052, 2200, 1080, 1084, 1094, 1125, 40, 24, 20, 30 },
+                                              { 74250, 7, 1920, 2008, 2052, 2200, 1080, 1084, 1094, 1125 } } };
+        INTEL_MODES Mixed = Usual;
+        IntelHwAddCustomModes(&Dev, Child, &Fields, &Mixed);
+        for (int i = 0; i < 2; ++i)
+        {
+            const IGFX_TIMING& f = Fields.Modes[i];
+            const ULONG Width = f.HActive - f.Left - f.Right, Height = f.VActive - f.Top - f.Bottom;
+            const INTEL_DISPLAY_TIMING* Two = IntelHwFindSignal(&Mixed, Width, Height, 2200, 1125, 74250, TRUE);
+            Check(Two && Two->Interlaced && IntelHwRefreshRate(Two) == 60, "interlaced mode", Width);
+            if (!Two || !Two->Interlaced) continue;
+            Check(Set(Child, Port, *Two), "two fields");
+            Check((P(0x70008) >> 21 & 7) == 6 && !(P(0x70008) >> 30 & 1), "two fields in the pipe", P(0x70008));
+            Check(P(0x6000C) == (1123u << 16 | (Height - 1)) && P(0x6001C) == ((Width - 1) << 16 | (Height - 1)), "lines of both", P(0x6000C), P(0x6001C));
+            Check(P(0x60010) == ((1123u - f.Top) << 16 | (Height + f.Bottom - 1)), "blanking of both", P(0x60010));
+            Check(P(0x60014) == ((Two->VSyncEnd - 1) << 16 | (Two->VSyncStart - 1)), "sync of both", P(0x60014));
+            Check(Dev.Pipes[Child].ScanLines == (Height + f.Bottom) / 2, "lines of a field", Dev.Pipes[Child].ScanLines);
+            if (Dvi) Check(e.Input[12] == 0x9E && (e.Input[5] | (e.Input[7] & 0xF0) << 4) == 1080, "the encoder knows", e.Input[12]);
+            INTEL_DISPLAY_TIMING One = *Two;
+            One.Interlaced = FALSE;
+            Check(!IntelHwSameMode(&One, Two) && Set(Child, Port, One) && !(P(0x70008) >> 21 & 7) && P(0x6000C) >> 16 == 1124, "a whole frame again", P(0x70008));
+            if (Dvi) Check(e.Input[12] == 0x1E, "and the encoder", e.Input[12]);
+        }
 
         Case += ", colors";
         auto Shows = [&](ULONG Pipe, const UINT8 (*Curve)[256], const char* What)

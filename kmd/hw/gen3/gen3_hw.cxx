@@ -798,7 +798,7 @@ static VOID Gen3StartSelfRefresh(_Inout_ INTEL_HW_DEVICE* Dev)
     if (P == NULL || !P->ModeSet || P->PlaneWaits || (P->Ports & INTEL_PORT_TV) || (!Dev->ChipInfo->IsPineview && P->PlaneBase)) return;
     ExAcquireFastMutex(&Dev->OverlayMutex);
     const ULONG Conf = IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF));
-    if (!Dev->OverlayOn && (Conf & GEN3_PIPECONF_ENABLE) && !(Conf & GEN3_PIPECONF_DOUBLE_WIDE) &&
+    if (!Dev->OverlayOn && (Conf & GEN3_PIPECONF_ENABLE) && !(Conf & (GEN3_PIPECONF_DOUBLE_WIDE | GEN3_PIPECONF_INTERLACE_MASK)) &&
         (IntelRead32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPACNTR)) & GEN3_DISPPLANE_ENABLE))
     {
         ULONG Level = 0, Pointer = 0;
@@ -884,7 +884,8 @@ static BOOLEAN Gen3HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIP
            m->VActive == t->VActive && m->VSyncStart == t->VSyncStart && m->VSyncEnd == t->VSyncEnd && m->VTotal == t->VTotal &&
            m->HSyncPositive == t->HSyncPositive && m->VSyncPositive == t->VSyncPositive &&
            m->Left == t->Left && m->Right == t->Right && m->Top == t->Top && m->Bottom == t->Bottom &&
-           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && m->Scaling == t->Scaling && Gen3PipeRuns(Dev, P) &&
+           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && m->Scaling == t->Scaling && m->Interlaced == t->Interlaced &&
+           Gen3PipeRuns(Dev, P) &&
            (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_DPLL_A)) & GEN3_DPLL_VCO_ENABLE) &&
            IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC)) ==
                (((P->ScreenWidth - 1) << 16) | (P->ScreenHeight - 1));
@@ -1056,7 +1057,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     // Pipe B cannot send pixels in pairs.
     const BOOLEAN TooFast = WireKHz > Dev->CoreClockKHz * 9 / 10;
     const BOOLEAN DoubleWide = !P->PipeB && TooFast;
-    if (TooFast && !Panel && (P->PipeB || ChipTv)) return STATUS_NOT_SUPPORTED;
+    if (TooFast && !Panel && (P->PipeB || ChipTv || Wire.Interlaced)) return STATUS_NOT_SUPPORTED;
     const ULONG Multiplier = Sdvo ? Gen3SdvoMultiplier(Link->PixelClockKHz) : 1;
     const ULONG ClockKHz = WireKHz * Multiplier;
     GEN3_PLL Pll = {};
@@ -1175,7 +1176,8 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     // 7. Enable the pipe
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF),
-                 GEN3_PIPECONF_ENABLE | (DoubleWide ? GEN3_PIPECONF_DOUBLE_WIDE : 0));
+                 GEN3_PIPECONF_ENABLE | (DoubleWide ? GEN3_PIPECONF_DOUBLE_WIDE : 0) |
+                     (Wire.Interlaced ? GEN3_PIPECONF_INTERLACED : 0));
     IntelPostingRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF));
     Gen3SleepMs(5);
 
@@ -1209,8 +1211,8 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     KeQueryPerformanceCounter(&Frequency);
     P->HActive = Timing->HActive;
     P->VActive = Timing->VActive;
-    P->ScanLines = Wire.VBlankStart;
-    P->VBlankTicks = Frequency.QuadPart * (Wire.VBlankEnd - Wire.VBlankStart) * Wire.HTotal /
+    P->ScanLines = Gen3FieldLines(Wire, Wire.VBlankStart);
+    P->VBlankTicks = Frequency.QuadPart * Gen3FieldLines(Wire, Wire.VBlankEnd - Wire.VBlankStart) * Wire.HTotal /
                        ((LONGLONG)Link->PixelClockKHz * 1000);
     P->ScanPitch = Timing->Pitch;
     P->ScanBits = Timing->BitsPerPixel;
@@ -1326,7 +1328,7 @@ static BOOLEAN Gen3MovePicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE*
     const GEN3_PIPE_TIMING Wire = Gen3PipeTiming(Same);
     for (ULONG Waited = 0; Waited < 50000; Waited += 50)
     {
-        if ((IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK) < Same.VActive / 2) break;
+        if ((IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK) < Gen3FieldLines(Wire, Same.VActive) / 2) break;
         KeStallExecutionProcessor(50);
     }
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VBLANK_A), ((Wire.VBlankEnd - 1) << 16) | (Wire.VBlankStart - 1));
@@ -1337,7 +1339,7 @@ static BOOLEAN Gen3MovePicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE*
     const ULONG Conf = Gen3PipeReg(P, INTEL_REG_PIPEACONF);
     IntelWrite32(Dev, Conf, IntelRead32(Dev, Conf));
     IntelPostingRead32(Dev, Conf);
-    P->ScanLines = Wire.VBlankStart;
+    P->ScanLines = Gen3FieldLines(Wire, Wire.VBlankStart);
     P->Mode = Same;
     return TRUE;
 }

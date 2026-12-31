@@ -764,7 +764,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SetSourceModeAndPath(CONST D3DKMDT_VIDPN_SOURCE_M
     INTEL_MODES* Modes = ModesOf(Targets);
     if (Modes == NULL) return STATUS_NO_MEMORY;
     const INTEL_DISPLAY_TIMING* Mode = pSignal ?
-        IntelHwFindSignal(Modes, Width, Height, pSignal->TotalSize.cx, pSignal->TotalSize.cy, (ULONG)(pSignal->PixelRate / 1000)) :
+        IntelHwFindSignal(Modes, Width, Height, pSignal->TotalSize.cx, pSignal->TotalSize.cy, (ULONG)(pSignal->PixelRate / 1000),
+                          pSignal->ScanLineOrdering == D3DDDI_VSSLO_INTERLACED_UPPERFIELDFIRST) :
         IntelHwFindMode(Modes, Width, Height);
     INTEL_DISPLAY_TIMING Timing = {};
     if (Mode != NULL) Timing = *Mode;
@@ -917,9 +918,11 @@ static VOID PopulateVideoSignalInfo(_Out_ D3DKMDT_VIDEO_SIGNAL_INFO* SignalInfo,
     SignalInfo->PixelRate = (SIZE_T)PixelRateHz;
     SignalInfo->HSyncFreq.Numerator = (UINT)PixelRateHz;
     SignalInfo->HSyncFreq.Denominator = Mode->HTotal;
-    SignalInfo->VSyncFreq.Numerator = (UINT)PixelRateHz;
+    // The rate of the fields for an interlaced mode, because the vertical blank interrupt comes that often.
+    // Windows 7 halves it for programs, so they see 1080i with 60 fields per second as an interlaced 30 Hz mode.
+    SignalInfo->VSyncFreq.Numerator = (UINT)PixelRateHz * (Mode->Interlaced ? 2 : 1);
     SignalInfo->VSyncFreq.Denominator = Mode->HTotal * Mode->VTotal;
-    SignalInfo->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
+    SignalInfo->ScanLineOrdering = Mode->Interlaced ? D3DDDI_VSSLO_INTERLACED_UPPERFIELDFIRST : D3DDDI_VSSLO_PROGRESSIVE;
 }
 
 // Clones share the timing of one pipe.

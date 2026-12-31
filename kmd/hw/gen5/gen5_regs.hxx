@@ -115,6 +115,7 @@ Notes:
 #define GEN5_PIPECONF_BITS_MASK         (7u << 5)
 #define GEN5_PIPECONF_6_BITS            (2u << 5)  // For each color. 8 is zero.
 #define GEN5_PIPECONF_DITHER            (1u << 4)
+#define GEN5_PIPECONF_INTERLACED        (3u << 21) // With GEN4_REG_VSYNCSHIFT_A. The transcoder has the same bits.
 #define GEN5_DISPPLANE_NO_TRICKLE       (1u << 14)
 #define GEN5_REG_FIT_POS_A              0x68070
 #define GEN5_REG_FIT_SIZE_A             0x68074    // Makes the other two take effect
@@ -177,6 +178,7 @@ Notes:
 #define GEN5_REG_FPA0                   0xC6040
 #define GEN5_REG_FPB0                   0xC6048
 #define GEN5_REG_TRANS_HTOTAL           0xE0000    // The same six as from INTEL_REG_HTOTAL_A
+#define GEN5_REG_TRANS_VSYNCSHIFT       0xE0028
 #define GEN5_REG_TRANSCONF              0xF0008
 #define GEN5_TRANS_ENABLE               (1u << 31)
 #define GEN5_TRANS_ACTIVE               (1u << 30)

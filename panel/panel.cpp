@@ -81,7 +81,7 @@ static int Slider(HWND Dialog, int Id) { return (int)SendDlgItemMessageW(Dialog,
 
 static std::wstring Describe(const IGFX_TIMING& t)
 {
-    std::wstring s = Print(L"%u x %u, %.2f Hz, %.2f MHz", WidthOf(t), HeightOf(t), RefreshOf(t), t.ClockKHz / 1000.0);
+    std::wstring s = Print(L"%u x %u, %.2f Hz%s, %.2f MHz", WidthOf(t), HeightOf(t), RefreshOf(t), IsInterlaced(t) ? L" interlaced" : L"", t.ClockKHz / 1000.0);
     if (t.Left | t.Right | t.Top | t.Bottom) s += Print(L", in a signal of %u x %u", t.HActive, t.VActive);
     return s;
 }
@@ -175,7 +175,7 @@ static INT_PTR CALLBACK ConfirmProc(HWND Dialog, UINT Message, WPARAM w, LPARAM 
             SetWindowLongPtrW(Dialog, DWLP_USER, l);
             const IGFX_TIMING& t = q->Display->Now.Timing;
             std::wstring Text = L"Do you want to keep these settings?";
-            if (q->Display->Now.State & IGFX_DISPLAY_SHOWN) Text += Print(L"\n%s: %u x %u, %.2f Hz", q->Display->Name.c_str(), WidthOf(t), HeightOf(t), RefreshOf(t));
+            if (q->Display->Now.State & IGFX_DISPLAY_SHOWN) Text += Print(L"\n%s: %u x %u, %.2f Hz%s", q->Display->Name.c_str(), WidthOf(t), HeightOf(t), RefreshOf(t), IsInterlaced(t) ? L" interlaced" : L"");
             Say(Dialog, IDC_QUESTION, Text);
             Count();
             CenterOn(Dialog, q->Display->Device);
@@ -465,14 +465,16 @@ static void ShowTiming(HWND Dialog, EDITOR* e, int Except)
     if (Manual && Except != IDC_HZ) Say(Dialog, IDC_HZ, Print(L"%.2f", RefreshOf(t)));
     CheckDlgButton(Dialog, IDC_HPOSITIVE, t.Flags & IGFX_TIMING_HSYNC_POSITIVE ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(Dialog, IDC_VPOSITIVE, t.Flags & IGFX_TIMING_VSYNC_POSITIVE ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(Dialog, IDC_INTERLACED, IsInterlaced(t) ? BST_CHECKED : BST_UNCHECKED);
     for (int Id : { IDC_CLOCK, IDC_HPOSITIVE, IDC_VPOSITIVE }) Enable(Dialog, Id, Manual);
     Enable(Dialog, IDC_HZ, !Manual && !Fixed);
     Enable(Dialog, IDC_METHOD, !Fixed);
+    Enable(Dialog, IDC_INTERLACED, !Fixed);
     e->Filling = false;
 
     const wchar_t* Why = WhyNot(t, e->Display->Now.MaxClockKHz);
     std::wstring Info = Fixed ? L"This screen always gets the same signal, and the picture is scaled to it." : !t.HTotal ? L"" :
-        Print(L"Signal: %u x %u of %u x %u, %.2f kHz, %.2f Hz", t.HActive, t.VActive, t.HTotal, t.VTotal, LineRateOf(t), RefreshOf(t));
+        Print(L"Signal: %u x %u of %u x %u, %.2f kHz, %.2f Hz%s", t.HActive, t.VActive, t.HTotal, t.VTotal, LineRateOf(t), RefreshOf(t), IsInterlaced(t) ? L" interlaced" : L"");
     const std::wstring Warn = Why ? std::wstring(Why) : Fixed ? L"" : Warning(e->Display->Now, t);
     if (!Warn.empty()) Info += (Info.empty() ? L"" : L"\n") + Warn;
     Say(Dialog, IDC_INFO, Info);
@@ -486,12 +488,13 @@ static void ReadTiming(HWND Dialog, EDITOR* e, int Changed)
     auto Number = [&](int Id) { return (int)std::min(GetDlgItemInt(Dialog, Id, NULL, FALSE), 9999u); };
     const METHOD Method = (METHOD)std::max(Choice(Dialog, IDC_METHOD), 0);
     const int Left = Number(IDC_BLEFT), Right = Number(IDC_BRIGHT), Top = Number(IDC_BTOP), Bottom = Number(IDC_BBOTTOM);
+    const bool Interlaced = IsDlgButtonChecked(Dialog, IDC_INTERLACED) != 0;
     const int w = Number(IDC_WIDTH) + Left + Right, h = Number(IDC_HEIGHT) + Top + Bottom;
     if (Method != METHOD_MANUAL)
     {
         if (e->Method == METHOD_MANUAL) SetDlgItemTextW(Dialog, IDC_HZ, Print(L"%.4g", RefreshOf(e->Timing)).c_str());
         e->Hz = Decimal(Dialog, IDC_HZ);
-        e->Timing = w >= 320 && h >= 200 && e->Hz >= 10 && e->Hz <= 500 ? Calculate(Method, w, h, e->Hz, e->Display->Now.Port != IGFX_PORT_VGA) : IGFX_TIMING{};
+        e->Timing = w >= 320 && h >= 200 && e->Hz >= 10 && e->Hz <= 500 ? Calculate(Method, w, h, e->Hz, e->Display->Now.Port != IGFX_PORT_VGA, Interlaced) : IGFX_TIMING{};
     }
     else if (e->Method == METHOD_MANUAL) // Otherwise it starts with what the formula had
         e->Timing = MakeTiming(std::min(Decimal(Dialog, IDC_CLOCK), 1000.0) * 1000, w, Number(IDC_HFRONT), Number(IDC_HSYNC), Number(IDC_HBACK),
@@ -500,8 +503,9 @@ static void ReadTiming(HWND Dialog, EDITOR* e, int Changed)
     else
     {
         const IGFX_TIMING& t = e->Display->Now.Timing; // Or with the exact signal of now, if it is for the same picture
-        if ((int)t.HActive == w && (int)t.VActive == h && t.Left == Left && t.Right == Right && t.Top == Top && t.Bottom == Bottom && fabs(RefreshOf(t) - e->Hz) < 0.6) e->Timing = t;
+        if ((int)t.HActive == w && (int)t.VActive == h && t.Left == Left && t.Right == Right && t.Top == Top && t.Bottom == Bottom && IsInterlaced(t) == Interlaced && fabs(RefreshOf(t) - e->Hz) < 0.6) e->Timing = t;
     }
+    e->Timing.Flags = (e->Timing.Flags & ~IGFX_TIMING_INTERLACED) | (Interlaced ? IGFX_TIMING_INTERLACED : 0);
     e->Method = Method;
     e->Timing.HActive = (UINT16)w;
     e->Timing.VActive = (UINT16)h;
@@ -539,7 +543,7 @@ static INT_PTR CALLBACK TimingProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l
         case WM_COMMAND:
             if (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL) { EndDialog(Dialog, LOWORD(w) == IDOK); return TRUE; }
             if (HIWORD(w) == EN_CHANGE || (LOWORD(w) == IDC_METHOD && HIWORD(w) == CBN_SELCHANGE) ||
-                LOWORD(w) == IDC_HPOSITIVE || LOWORD(w) == IDC_VPOSITIVE) ReadTiming(Dialog, e, LOWORD(w));
+                LOWORD(w) == IDC_HPOSITIVE || LOWORD(w) == IDC_VPOSITIVE || LOWORD(w) == IDC_INTERLACED) ReadTiming(Dialog, e, LOWORD(w));
             return TRUE;
     }
     return FALSE;
@@ -565,10 +569,16 @@ static void EditTiming(int Index, const IGFX_TIMING& Start, METHOD Method)
     c.Height = HeightOf(e.Timing);
     c.Bits = CurrentMode(*d, &m) ? m.dmBitsPerPel : 32;
     c.Hz = d->Now.State & IGFX_DISPLAY_FIXED ? 0 : RefreshOf(e.Timing);
+    c.Interlaced = IsInterlaced(e.Timing);
     Try(c);
 }
 
 // ---- First page: resolution ----
+
+// The refresh rate of a mode as an entry of the list holds it. The interlaced ones have another bit and
+// come after all others.
+#define RATE_INTERLACED 0x10000u
+static DWORD RateOf(const DEVMODEW& m) { return ShownRate(m) | (IsInterlaced(m) ? RATE_INTERLACED : 0); }
 
 static void FillRates(HWND Page, DWORD Wanted)
 {
@@ -577,14 +587,14 @@ static void FillRates(HWND Page, DWORD Wanted)
     std::vector<DWORD> Rates;
     if (const DISPLAY* d = Now())
         for (const DEVMODEW& m : ModesOf(*d))
-            if (m.dmPelsWidth == LOWORD(Size) && m.dmPelsHeight == HIWORD(Size) && m.dmBitsPerPel == (DWORD)Bits) Rates.push_back(m.dmDisplayFrequency);
+            if (m.dmPelsWidth == LOWORD(Size) && m.dmPelsHeight == HIWORD(Size) && m.dmBitsPerPel == (DWORD)Bits) Rates.push_back(RateOf(m));
     std::sort(Rates.begin(), Rates.end());
     Rates.erase(std::unique(Rates.begin(), Rates.end()), Rates.end());
     ComboBox_ResetContent(List);
     int Best = -1;
     for (DWORD r : Rates)
     {
-        const int i = ComboBox_AddString(List, Print(L"%u Hz", r).c_str());
+        const int i = ComboBox_AddString(List, Print(r & RATE_INTERLACED ? L"%u Hz interlaced" : L"%u Hz", LOWORD(r)).c_str());
         ComboBox_SetItemData(List, i, r);
         if (Best < 0 || abs((int)(r - Wanted)) < abs((int)(ComboBox_GetItemData(List, Best) - Wanted))) Best = i;
     }
@@ -612,7 +622,7 @@ static void ReadModePage()
     ComboBox_SetItemData(Bits, ComboBox_AddString(Bits, L"32 bits (true color)"), 32);
     ComboBox_SetItemData(Bits, ComboBox_AddString(Bits, L"16 bits (high color)"), 16);
     ComboBox_SetCurSel(Bits, Current.dmBitsPerPel == 16);
-    FillRates(Page, Current.dmDisplayFrequency);
+    FillRates(Page, RateOf(Current));
 
     // Other monitors get a signal of each size and scale it by themselves.
     const bool Fixed = d && (d->Now.State & IGFX_DISPLAY_FIXED);
@@ -644,8 +654,8 @@ static bool PickedMode(DEVMODEW* m)
     const DISPLAY* d = Now();
     if (!d || !CurrentMode(*d, m)) return false;
     const LPARAM Size = ChoiceData(Page, IDC_RESOLUTION);
-    const DWORD Hz = (DWORD)ChoiceData(Page, IDC_RATE);
-    return Size && Hz && (LOWORD(Size) != m->dmPelsWidth || HIWORD(Size) != m->dmPelsHeight || Hz != m->dmDisplayFrequency);
+    const DWORD Rate = (DWORD)ChoiceData(Page, IDC_RATE);
+    return Size && Rate && (LOWORD(Size) != m->dmPelsWidth || HIWORD(Size) != m->dmPelsHeight || Rate != RateOf(*m));
 }
 
 static INT_PTR CALLBACK ModeProc(HWND Page, UINT Message, WPARAM w, LPARAM)
@@ -1443,7 +1453,13 @@ static WHAT Collect(CHANGE* c, const wchar_t** Why)
             if (d.Now.State & IGFX_DISPLAY_CLONE) *Why = L"Two monitors share this picture and its signal. Extend the desktop or use only one of them first.";
             // Without the own signal, only a mode from the list of the monitor is left.
             DEVMODEW Full;
-            if (!Original || FindWindowsMode(d, WidthOf(t), HeightOf(t), Bits, RefreshOf(t), &Full)) { c->Width = WidthOf(t); c->Height = HeightOf(t); c->Hz = RefreshOf(t); }
+            if (!Original || FindWindowsMode(d, WidthOf(t), HeightOf(t), Bits, RefreshOf(t), IsInterlaced(t), &Full))
+            {
+                c->Width = WidthOf(t);
+                c->Height = HeightOf(t);
+                c->Hz = RefreshOf(t);
+                c->Interlaced = IsInterlaced(t);
+            }
         }
         else if (Picked || Bits != m.dmBitsPerPel)
         {
@@ -1452,7 +1468,9 @@ static WHAT Collect(CHANGE* c, const wchar_t** Why)
             c->Width = LOWORD(Size);
             c->Height = HIWORD(Size);
             c->Bits = Bits;
-            c->Hz = (double)ChoiceData(Pages[PAGE_MODE], IDC_RATE);
+            const DWORD Rate = (DWORD)ChoiceData(Pages[PAGE_MODE], IDC_RATE);
+            c->Hz = LOWORD(Rate);
+            c->Interlaced = (Rate & RATE_INTERLACED) != 0;
         }
     }
     if (d.Now.State & IGFX_DISPLAY_FIXED) c->Settings.Scaling = Choice(Pages[PAGE_MODE], IDC_SCALING);

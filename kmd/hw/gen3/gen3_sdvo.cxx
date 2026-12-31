@@ -754,7 +754,8 @@ VOID Gen3SdvoDisable(_Inout_ INTEL_HW_DEVICE* Dev)
     }
 }
 
-// Both halves of a timing, with the same layout as in an EDID
+// Both halves of a timing, with the same layout as in an EDID. An encoder wants the lines of the whole
+// frame for an interlaced one.
 static VOID SdvoPack(_In_ const INTEL_DISPLAY_TIMING* Timing, _Out_writes_(16) UCHAR* Raw)
 {
     PAGED_CODE();
@@ -777,7 +778,7 @@ static VOID SdvoPack(_In_ const INTEL_DISPLAY_TIMING* Timing, _Out_writes_(16) U
         (UCHAR)HOff, (UCHAR)HSync,
         (UCHAR)(((VOff & 0xF) << 4) | (VSync & 0xF)),
         (UCHAR)(((HOff & 0x300) >> 2) | ((HSync & 0x300) >> 4) | ((VOff & 0x30) >> 2) | ((VSync & 0x30) >> 4)),
-        (UCHAR)(0x18 | (Timing->HSyncPositive ? 2 : 0) | (Timing->VSyncPositive ? 4 : 0)),
+        (UCHAR)(0x18 | (Timing->HSyncPositive ? 2 : 0) | (Timing->VSyncPositive ? 4 : 0) | (Timing->Interlaced ? 0x80 : 0)),
         0,
         (UCHAR)(VOff & 0xC0),
         0,

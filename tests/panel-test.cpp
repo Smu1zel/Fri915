@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include "../panel/timings.h"
+#include <initializer_list>
 #include "../panel/colors.h"
 
 static int Checks, Failures;
@@ -103,6 +104,36 @@ int main()
     Check(fabs(RefreshOf(Calculate(METHOD_AUTO, 1920, 1080, 24, true)) - 24) < 0.01, "film");
     Check(fabs(RefreshOf(Calculate(METHOD_AUTO, 1920, 1080, 50, true)) - 50) < 0.01, "50 Hz");
 
+    // Interlaced ones, in the numbers of CEA-861 and in those of the VESA generator
+    Compare("1080i 60", Calculate(METHOD_AUTO, 1920, 1080, 60, true, true), { 74250, 7, 1920, 2008, 2052, 2200, 1080, 1084, 1094, 1125 });
+    Compare("1080i 50", Calculate(METHOD_AUTO, 1920, 1080, 50, true, true), { 74250, 7, 1920, 2448, 2492, 2640, 1080, 1084, 1094, 1125 });
+    Check(fabs(RefreshOf(Calculate(METHOD_AUTO, 1920, 1080, 59.94, true, true)) - 59.94) < 0.001, "1080i, a little slower");
+    Check(RefreshOf(*KnownTiming(1920, 1080, 60, true)) == 60 && !IsInterlaced(*KnownTiming(1920, 1080, 60)) && !KnownTiming(1280, 720, 60, true), "each kind by itself");
+    int Two = 0;
+    for (unsigned w = 640; w <= 2048; w += 22) for (unsigned h = 480; h <= 1536; h += 34)
+        for (double Hz : { 50.0, 59.94, 60.0, 87.0, 100.0 }) for (int m = METHOD_AUTO; m <= METHOD_GTF; ++m)
+        {
+            const IGFX_TIMING t = Calculate((METHOD)m, w, h, Hz, true, true);
+            const bool Clock = t.ClockKHz >= 25000 && t.ClockKHz <= 200000;
+            Check((WhyNot(t, 200000) == NULL) == Clock, "possible interlaced signal", w, h, Hz);
+            if (!Clock) continue;
+            ++Two;
+            Check(IsInterlaced(t) && (t.VTotal & 1) && t.VActive == h && !(t.VSyncStart & 1) && !(t.VSyncEnd & 1), "two fields", w, h, t.VTotal);
+            Check(fabs(RefreshOf(t) - Hz) < 0.01, "rate of the fields", RefreshOf(t), Hz);
+            for (int By = -91; By <= 91; By += 13)
+            {
+                const IGFX_TIMING a = Adjust(t, 0, 90, 0, By);
+                Check(WhyNot(a, 200000) == NULL && !((a.VSyncStart | a.VSyncEnd | a.Top | a.Bottom) & 1), "moved fields", w, h, By);
+            }
+        }
+    Check(Two > 5000, "enough of them", Two);
+    IGFX_TIMING Even = *KnownTiming(1920, 1080, 60, true);
+    ++Even.VTotal;
+    Check(WhyNot(Even, 200000) != NULL, "an even number of lines");
+    Even = *KnownTiming(1920, 1080, 60, true);
+    Even.Top = Even.Bottom = 5;
+    Check(WhyNot(Even, 200000) != NULL, "borders of odd lines");
+
     // Every size, rate and method: what is refused is refused for its clock, or 24 Hz that came out as less than 23.
     int Good = 0;
     static const double Rates[] = { 24, 50, 59.94, 60, 75, 85, 120 };
@@ -143,6 +174,7 @@ int main()
     Check(!PutTiming(&s, -1, t) && s.Count == IGFX_CUSTOM_MODES, "full");
     Check(PutTiming(&s, 3, t) && s.Count == IGFX_CUSTOM_MODES && FindTiming(s, t) == IGFX_CUSTOM_MODES - 1, "replace");
     Check(PutTiming(&s, -1, Calculate(METHOD_REDUCED, 1920, 1080, 60, true)) && s.Count == IGFX_CUSTOM_MODES && FindTiming(s, t) < 0, "same for Windows");
+    Check(PutTiming(&s, 0, *KnownTiming(1920, 1080, 60, true)) && s.Count == IGFX_CUSTOM_MODES && KnownTiming(1920, 1080, 60, true), "not the same as an interlaced one");
     for (int i = 0; i < 8; ++i) RemoveTiming(&s, 0);
     RemoveTiming(&s, 0);
     Check(!s.Count && !s.Modes[0].HActive, "empty");

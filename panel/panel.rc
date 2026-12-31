@@ -218,6 +218,7 @@ BEGIN
     LTEXT "Hz", -1, 240, 10, 14, 9
     LTEXT "&Timing:", -1, 8, 29, 26, 9
     COMBOBOX IDC_METHOD, 36, 27, 200, 90, COMBO
+    AUTOCHECKBOX "&Interlaced", IDC_INTERLACED, 248, 29, 84, 10
 
     GROUPBOX "Signal", -1, 8, 46, 232, 86
     LTEXT "&Pixel clock:", -1, 16, 60, 38, 9

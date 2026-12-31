@@ -9,7 +9,9 @@
 
 enum METHOD { METHOD_AUTO, METHOD_CVT, METHOD_REDUCED, METHOD_GTF, METHOD_MANUAL };
 
-inline double RefreshOf(const IGFX_TIMING& t) { return t.HTotal && t.VTotal ? t.ClockKHz * 1000.0 / t.HTotal / t.VTotal : 0; }
+inline bool IsInterlaced(const IGFX_TIMING& t) { return (t.Flags & IGFX_TIMING_INTERLACED) != 0; }
+// Counts the fields of an interlaced signal and not the whole frames, as Windows and monitors do
+inline double RefreshOf(const IGFX_TIMING& t) { return t.HTotal && t.VTotal ? t.ClockKHz * (IsInterlaced(t) ? 2000.0 : 1000.0) / t.HTotal / t.VTotal : 0; }
 inline double LineRateOf(const IGFX_TIMING& t) { return t.HTotal ? (double)t.ClockKHz / t.HTotal : 0; }
 inline unsigned WidthOf(const IGFX_TIMING& t) { return t.HActive - t.Left - t.Right; }
 inline unsigned HeightOf(const IGFX_TIMING& t) { return t.VActive - t.Top - t.Bottom; }
@@ -32,12 +34,19 @@ inline IGFX_TIMING MakeTiming(double ClockKHz, unsigned w, unsigned HFront, unsi
     return t;
 }
 
-// VESA coordinated video timings
-inline IGFX_TIMING CvtTiming(unsigned w, unsigned h, double Hz, bool Reduced)
+// The lines of the vertical sync tell a monitor the shape of the picture.
+inline unsigned CvtSync(unsigned w, unsigned h)
 {
     static const struct { unsigned x, y, Lines; } Shapes[] = { { 4, 3, 4 }, { 16, 9, 5 }, { 16, 10, 6 }, { 5, 4, 7 }, { 15, 9, 7 } };
-    unsigned VSync = 10;
-    for (const auto& s : Shapes) if (h * s.x / s.y / 8 * 8 == w) { VSync = s.Lines; break; }
+    for (const auto& s : Shapes) if (h * s.x / s.y / 8 * 8 == w) return s.Lines;
+    return 10;
+}
+
+// VESA coordinated video timings. VSync has a value of its own only for one field of an interlaced picture,
+// which has another shape than the whole.
+inline IGFX_TIMING CvtTiming(unsigned w, unsigned h, double Hz, bool Reduced, unsigned VSync = 0)
+{
+    if (!VSync) VSync = CvtSync(w, h);
     if (Reduced)
     {
         const double Line = (1e6 / Hz - 460) / h; // Microseconds, with 460 for the vertical blanking
@@ -68,8 +77,20 @@ inline IGFX_TIMING GtfTiming(unsigned w, unsigned h, double Hz)
     return MakeTiming(Total / Line * 1000, w, HBlank / 2 - HSync, HSync, HBlank / 2, h, 1, 3, Back - 3, false, true);
 }
 
+// Two of these fields and one more line make a frame, so that the lines of the second field lie between
+// those of the first one.
+inline IGFX_TIMING FrameOf(IGFX_TIMING Field)
+{
+    Field.VActive *= 2;
+    Field.VSyncStart *= 2;
+    Field.VSyncEnd *= 2;
+    Field.VTotal = Field.VTotal * 2 + 1;
+    Field.Flags |= IGFX_TIMING_INTERLACED;
+    return Field;
+}
+
 // What monitors and TVs know by heart. NULL if there is nothing.
-inline const IGFX_TIMING* KnownTiming(unsigned w, unsigned h, double Hz)
+inline const IGFX_TIMING* KnownTiming(unsigned w, unsigned h, double Hz, bool Interlaced = false)
 {
     static const IGFX_TIMING List[] =
     {
@@ -104,22 +125,31 @@ inline const IGFX_TIMING* KnownTiming(unsigned w, unsigned h, double Hz)
         { 74250, 3, 1920, 2558, 2602, 2750, 1080, 1084, 1089, 1125 },
         { 74250, 3, 1920, 2448, 2492, 2640, 1080, 1084, 1089, 1125 },
         { 74250, 3, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125 },
+        { 74250, 3 | IGFX_TIMING_INTERLACED, 1920, 2008, 2052, 2200, 1080, 1084, 1094, 1125 },
+        { 74250, 3 | IGFX_TIMING_INTERLACED, 1920, 2448, 2492, 2640, 1080, 1084, 1094, 1125 },
     };
     for (const IGFX_TIMING& t : List)
-        if (t.HActive == w && t.VActive == h && fabs(RefreshOf(t) - Hz) < 0.6) return &t;
+        if (t.HActive == w && t.VActive == h && IsInterlaced(t) == Interlaced && fabs(RefreshOf(t) - Hz) < 0.6) return &t;
     return NULL;
 }
 
 // The clock of 60 Hz and 59.94 Hz differs, the rest does not.
 inline IGFX_TIMING AtRefresh(IGFX_TIMING t, double Hz)
 {
-    t.ClockKHz = (UINT32)(Hz * t.HTotal * t.VTotal / 1000 + 0.5);
+    t.ClockKHz = (UINT32)(Hz * t.HTotal * t.VTotal / (IsInterlaced(t) ? 2000 : 1000) + 0.5);
     return t;
 }
 
-// w and h are those of the whole signal, with the borders.
-inline IGFX_TIMING Calculate(METHOD Method, unsigned w, unsigned h, double Hz, bool Digital)
+// w and h are those of the whole signal, with the borders. For an interlaced one Hz counts the fields.
+inline IGFX_TIMING Calculate(METHOD Method, unsigned w, unsigned h, double Hz, bool Digital, bool Interlaced = false)
 {
+    if (Interlaced)
+    {
+        const IGFX_TIMING* Known = Method == METHOD_AUTO ? KnownTiming(w, h, Hz, true) : NULL;
+        if (Known) return Hz == floor(Hz) ? *Known : AtRefresh(*Known, Hz);
+        const bool Reduced = Method == METHOD_REDUCED || (Method == METHOD_AUTO && Digital && fabs(Hz - 60) < 1);
+        return AtRefresh(FrameOf(Method == METHOD_GTF ? GtfTiming(w, h / 2, Hz) : CvtTiming(w, h / 2, Hz, Reduced, CvtSync(w, h))), Hz);
+    }
     if (Method == METHOD_GTF) return GtfTiming(w, h, Hz);
     if (Method == METHOD_CVT || Method == METHOD_REDUCED) return CvtTiming(w, h, Hz, Method == METHOD_REDUCED);
     // 60 Hz of a table often is 59.9 or 60.3.
@@ -163,7 +193,13 @@ inline IGFX_TIMING Adjust(IGFX_TIMING t, int PercentX, int PercentY, int x, int 
     Resize(t.HActive, &t.Left, &t.Right, PercentX, 640, 8);
     Resize(t.VActive, &t.Top, &t.Bottom, PercentY, 480, 2);
     Move(x, &t.Left, &t.Right, t.HActive, &t.HSyncStart, &t.HSyncEnd, t.HTotal, 2);
-    Move(y, &t.Top, &t.Bottom, t.VActive, &t.VSyncStart, &t.VSyncEnd, t.VTotal, 1);
+    // Both fields of an interlaced picture move by the same number of lines.
+    Move(y, &t.Top, &t.Bottom, t.VActive, &t.VSyncStart, &t.VSyncEnd, t.VTotal, IsInterlaced(t) ? 2 : 1);
+    if (IsInterlaced(t) && (t.VSyncStart & 1)) // Right behind the picture. One line later is still before the end.
+    {
+        ++t.VSyncStart;
+        ++t.VSyncEnd;
+    }
     return t;
 }
 
@@ -173,10 +209,12 @@ inline const wchar_t* WhyNot(const IGFX_TIMING& t, UINT32 MaxClockKHz)
     if (t.Left + t.Right + 640 > t.HActive || t.Top + t.Bottom + 480 > t.VActive) return L"The resolution must be at least 640 x 480.";
     if (t.HActive > 2048 || t.VActive > 1536) return L"This graphics chip shows 2048 x 1536 pixels at most, with the borders.";
     if ((t.HActive | t.Left | t.Right) & 1) return L"The width and the borders at the left and right must be even numbers.";
+    if (IsInterlaced(t) && ((t.VActive | t.Top | t.Bottom) & 1)) return L"The height and the borders at the top and bottom of an interlaced picture must be even numbers.";
     if (t.HTotal > 4096 || t.VTotal > 4096) return L"There can be 4096 pixels in a line and 4096 lines at most, with the blanking.";
     if (t.HSyncEnd <= t.HSyncStart || t.VSyncEnd <= t.VSyncStart) return L"The sync pulses need a width.";
     if (t.HSyncStart < t.HActive || t.VSyncStart < t.VActive || t.HSyncEnd > t.HTotal || t.VSyncEnd > t.VTotal ||
         t.HTotal < t.HActive + 16 || t.VTotal < t.VActive + 2) return L"The blanking is too short.";
+    if (IsInterlaced(t) && !(t.VTotal & 1)) return L"An interlaced signal needs an odd number of lines, with the blanking.";
     if (t.HSyncStart - t.HActive > 1023 || t.HSyncEnd - t.HSyncStart > 1023) return L"The front porch and the sync pulse can have 1023 pixels at most.";
     if (t.VSyncStart - t.VActive > 255 || t.VSyncEnd - t.VSyncStart > 63) return L"The vertical front porch can have 255 lines, and the sync pulse 63.";
     if (t.ClockKHz < 25000) return L"The pixel clock must be at least 25 MHz. A higher refresh rate or more blanking raises it.";
@@ -209,7 +247,7 @@ inline bool PutTiming(IGFX_MONITOR_SETTINGS* s, int Index, const IGFX_TIMING& t)
 {
     RemoveTiming(s, Index);
     for (int i = (int)s->Count - 1; i >= 0; --i)
-        if (WidthOf(s->Modes[i]) == WidthOf(t) && HeightOf(s->Modes[i]) == HeightOf(t) &&
+        if (WidthOf(s->Modes[i]) == WidthOf(t) && HeightOf(s->Modes[i]) == HeightOf(t) && IsInterlaced(s->Modes[i]) == IsInterlaced(t) &&
             floor(RefreshOf(s->Modes[i]) + 0.5) == floor(RefreshOf(t) + 0.5)) RemoveTiming(s, i);
     if (s->Count == IGFX_CUSTOM_MODES) return false;
     s->Modes[s->Count++] = t;

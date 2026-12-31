@@ -87,7 +87,8 @@ static void CheckTiming(const PIPE& p, const INTEL_DISPLAY_TIMING& t)
 {
     Check(Reg(p.HTotal) == ((t.HTotal - 1) << 16 | (t.HActive - 1)), "HTOTAL");
     Check(Reg(p.HTotal + 8) == ((t.HSyncEnd - 1) << 16 | (t.HSyncStart - 1)), "HSYNC");
-    Check(Reg(p.HTotal + 12) == ((t.VTotal - 1) << 16 | (t.VActive - 1)), "VTOTAL");
+    // The chip adds half a line to each field.
+    Check(Reg(p.HTotal + 12) == ((t.VTotal - 1 - (t.Interlaced ? 1 : 0)) << 16 | (t.VActive - 1)) && Reg(p.HTotal + 16) == Reg(p.HTotal + 12), "VTOTAL and VBLANK");
     Check(Reg(p.HTotal + 20) == ((t.VSyncEnd - 1) << 16 | (t.VSyncStart - 1)), "VSYNC");
 }
 
@@ -134,6 +135,12 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
         if (Panel) Check(!(Reg(LVDS) >> 15 & 1), "no borders on the link", Reg(LVDS));
     }
     Check(Reg(p.Src) == ((m.HActive - 1) << 16 | (m.VActive - 1)), "size of the pipe");
+    // The second field starts half a line later, which a port and an encoder learn in different ways.
+    const bool Encoder = Dvi && !OwnPort();
+    Check((Reg(p.Conf) >> 21 & 7) == (!m.Interlaced ? 0u : Encoder ? 6u : 5u), "fields of the pipe", Reg(p.Conf));
+    Check(Reg(p.HTotal + 40) == (!m.Interlaced ? 0 : Encoder ? (m.HTotal - 1) / 2 : m.HSyncStart - m.HTotal / 2), "start of the second field", Reg(p.HTotal + 40));
+    if (Encoder) Check(Sim.Sdvo[0].Input[12] >> 7 == (m.Interlaced ? 1 : 0), "fields for the encoder", Sim.Sdvo[0].Input[12]);
+    if (!Panel) Check(Dev.Pipes[Pipe].ScanLines == m.VActive / (m.Interlaced ? 2 : 1), "lines until blanking", Dev.Pipes[Pipe].ScanLines);
     Check(Reg(p.Size) == ((m.VActive - 1) << 16 | (m.HActive - 1)) && !Reg(p.Pos), "size of the plane");
     Check((Reg(p.Cntr) >> 24 & 3) == b, "pipe of the plane");
     Check((Reg(p.Cntr) >> 26 & 15) == (m.BitsPerPixel == 16 ? 5u : 6u), "format");
@@ -292,7 +299,9 @@ static void AllModes(ULONG Pipe, ULONG Ports, const UCHAR* Edid, UINT32 Scaling 
 {
     INTEL_MODES Modes;
     IntelHwSetupModes(&Dev, Pipe, Edid, &Modes);
-    const IGFX_MONITOR_SETTINGS Own = { 0, {}, Scaling };
+    // Other modes than those of the monitor, and two of them interlaced. A panel takes only their size.
+    const IGFX_MONITOR_SETTINGS Own = { Ports == INTEL_PORT_PANEL ? 0u : 2u, { { 74250, 7, 1920, 2008, 2052, 2200, 1080, 1084, 1094, 1125 },
+                                        { 44900, 7, 1024, 1032, 1208, 1264, 768, 768, 776, 817 } }, Scaling };
     IntelHwAddCustomModes(&Dev, Pipe, &Own, &Modes);
     for (ULONG i = 0; i < Modes.Count; ++i)
     {

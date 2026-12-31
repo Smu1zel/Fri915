@@ -947,7 +947,7 @@ static VOID Gen4StartSelfRefresh(_Inout_ INTEL_HW_DEVICE* Dev)
         if (P != NULL) return;
         P = &Dev->Pipes[i];
     }
-    if (P == NULL || P->PlaneWaits || !Gen4PipeRuns(Dev, P) ||
+    if (P == NULL || P->PlaneWaits || P->Mode.Interlaced || !Gen4PipeRuns(Dev, P) ||
         !(IntelRead32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPACNTR)) & GEN3_DISPPLANE_ENABLE)) return;
     const INTEL_DISPLAY_TIMING* Wire = Dev->Panel ? &Dev->PanelTiming : &P->Mode;
     ULONG Plane, Pointer;
@@ -1030,7 +1030,8 @@ static BOOLEAN Gen4HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIP
            m->VActive == t->VActive && m->VSyncStart == t->VSyncStart && m->VSyncEnd == t->VSyncEnd && m->VTotal == t->VTotal &&
            m->HSyncPositive == t->HSyncPositive && m->VSyncPositive == t->VSyncPositive &&
            m->Left == t->Left && m->Right == t->Right && m->Top == t->Top && m->Bottom == t->Bottom &&
-           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && m->Scaling == t->Scaling && Gen4PipeRuns(Dev, P) &&
+           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && m->Scaling == t->Scaling && m->Interlaced == t->Interlaced &&
+           Gen4PipeRuns(Dev, P) &&
            (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_DPLL_A)) & GEN3_DPLL_VCO_ENABLE) &&
            IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC)) ==
                (((P->ScreenWidth - 1) << 16) | (P->ScreenHeight - 1));
@@ -1195,7 +1196,8 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     if (Link->PixelClockKHz > Dev->CoreClockKHz * 9 / 10 && !Panel) return STATUS_NOT_SUPPORTED;
     const BOOLEAN OwnPort = Sdvo && Dev->DviPins;
     if (OwnPort && (Link->PixelClockKHz < GEN4_DVI_MIN_KHZ || Link->PixelClockKHz > GEN4_DVI_MAX_KHZ)) return STATUS_NOT_SUPPORTED;
-    const ULONG Multiplier = Sdvo && !OwnPort ? Gen3SdvoMultiplier(Link->PixelClockKHz) : 1;
+    const BOOLEAN Encoder = Sdvo && !OwnPort;
+    const ULONG Multiplier = Encoder ? Gen3SdvoMultiplier(Link->PixelClockKHz) : 1;
     const ULONG ClockKHz = Link->PixelClockKHz * Multiplier;
     const BOOLEAN DualChannel = (Dev->PanelPort & GEN3_LVDS_CLOCK_B) != 0;
     const GEN4_CLOCK Kind = Panel ? (DualChannel ? GEN4_CLOCK_PANEL_DUAL : GEN4_CLOCK_PANEL)
@@ -1289,6 +1291,7 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VTOTAL_A), ((Wire.VTotal - 1) << 16) | (Wire.VActive - 1));
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VBLANK_A), ((Wire.VBlankEnd - 1) << 16) | (Wire.VBlankStart - 1));
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VSYNC_A),  ((Wire.VSyncEnd - 1) << 16) | (Wire.VSyncStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(P, GEN4_REG_VSYNCSHIFT_A), Gen4SyncShift(Wire, Encoder));
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC), ((Timing->HActive - 1) << 16) | (Timing->VActive - 1));
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_BCLRPAT_A), 0); // Black
 
@@ -1304,7 +1307,8 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     Gen4SetFifo(Dev, P, Timing, Link);
 
     // 6. Enable the pipe
-    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF), GEN3_PIPECONF_ENABLE);
+    IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF),
+                 GEN3_PIPECONF_ENABLE | (!Wire.Interlaced ? 0 : Encoder ? GEN3_PIPECONF_INTERLACED : GEN4_PIPECONF_INTERLACED));
     IntelPostingRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF));
     Gen4SleepMs(5);
 
@@ -1332,8 +1336,8 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     KeQueryPerformanceCounter(&Frequency);
     P->HActive = Timing->HActive;
     P->VActive = Timing->VActive;
-    P->ScanLines = Wire.VBlankStart;
-    P->VBlankTicks = Frequency.QuadPart * (Wire.VBlankEnd - Wire.VBlankStart) * Wire.HTotal /
+    P->ScanLines = Gen3FieldLines(Wire, Wire.VBlankStart);
+    P->VBlankTicks = Frequency.QuadPart * Gen3FieldLines(Wire, Wire.VBlankEnd - Wire.VBlankStart) * Wire.HTotal /
                        ((LONGLONG)Link->PixelClockKHz * 1000);
     P->ScanPitch = Timing->Pitch;
     P->ScanBits = Timing->BitsPerPixel;
@@ -1433,7 +1437,7 @@ static BOOLEAN Gen4MovePicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE*
     const GEN3_PIPE_TIMING Wire = Gen3PipeTiming(Same);
     for (ULONG Waited = 0; Waited < 50000; Waited += 50)
     {
-        if ((IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK) < Same.VActive / 2) break;
+        if ((IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK) < Gen3FieldLines(Wire, Same.VActive) / 2) break;
         KeStallExecutionProcessor(50);
     }
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VBLANK_A), ((Wire.VBlankEnd - 1) << 16) | (Wire.VBlankStart - 1));
@@ -1444,7 +1448,7 @@ static BOOLEAN Gen4MovePicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE*
     const ULONG Conf = Gen3PipeReg(P, INTEL_REG_PIPEACONF);
     IntelWrite32(Dev, Conf, IntelRead32(Dev, Conf) & ~GEN4_PIPECONF_ACTIVE);
     IntelPostingRead32(Dev, Conf);
-    P->ScanLines = Wire.VBlankStart;
+    P->ScanLines = Gen3FieldLines(Wire, Wire.VBlankStart);
     P->Mode = Same;
     return TRUE;
 }

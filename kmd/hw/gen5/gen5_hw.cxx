@@ -349,7 +349,8 @@ static BOOLEAN Gen5HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIP
            m->VActive == t->VActive && m->VSyncStart == t->VSyncStart && m->VSyncEnd == t->VSyncEnd && m->VTotal == t->VTotal &&
            m->HSyncPositive == t->HSyncPositive && m->VSyncPositive == t->VSyncPositive &&
            m->Left == t->Left && m->Right == t->Right && m->Top == t->Top && m->Bottom == t->Bottom &&
-           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && m->Scaling == t->Scaling && Gen4PipeRuns(Dev, P) &&
+           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && m->Scaling == t->Scaling && m->Interlaced == t->Interlaced &&
+           Gen4PipeRuns(Dev, P) &&
            (IntelRead32(Dev, Gen5DpllReg(P->PipeB)) & GEN3_DPLL_VCO_ENABLE) &&
            IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC)) ==
                (((P->ScreenWidth - 1) << 16) | (P->ScreenHeight - 1));
@@ -438,6 +439,8 @@ static NTSTATUS Gen5SetMode(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ 
     const INTEL_DISPLAY_TIMING Signal = Panel ? Dev->PanelTiming : Gen3WholeTiming(*Timing);
     if (Timing->HActive > Signal.HActive || Timing->VActive > Signal.VActive) return STATUS_NOT_SUPPORTED;
     const GEN3_PIPE_TIMING Wire = Gen3PipeTiming(Signal);
+    // The fitter makes the borders here, and it would have to know about the fields.
+    if (Wire.Interlaced && (Timing->Left | Timing->Right | Timing->Top | Timing->Bottom)) return STATUS_NOT_SUPPORTED;
     const ULONG ClockKHz = Signal.PixelClockKHz;
     if (ClockKHz > Dev->CoreClockKHz * 9 / 10 && !Panel) return STATUS_NOT_SUPPORTED;
     if (Dvi && (ClockKHz < GEN5_DVI_MIN_KHZ || ClockKHz > GEN5_DVI_MAX_KHZ)) return STATUS_NOT_SUPPORTED;
@@ -506,13 +509,15 @@ static NTSTATUS Gen5SetMode(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ 
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VTOTAL_A), ((Wire.VTotal - 1) << 16) | (Wire.VActive - 1));
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VBLANK_A), ((Wire.VBlankEnd - 1) << 16) | (Wire.VBlankStart - 1));
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_VSYNC_A),  ((Wire.VSyncEnd - 1) << 16) | (Wire.VSyncStart - 1));
+    IntelWrite32(Dev, Gen3PipeReg(P, GEN4_REG_VSYNCSHIFT_A), Gen4SyncShift(Wire, FALSE));
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC), ((Timing->HActive - 1) << 16) | (Timing->VActive - 1));
     IntelWrite32(Dev, Gen5Reg(P->PipeB, GEN5_REG_DATA_M), Link.DataM);
     IntelWrite32(Dev, Gen5Reg(P->PipeB, GEN5_REG_DATA_N), Link.DataN);
     IntelWrite32(Dev, Gen5Reg(P->PipeB, GEN5_REG_LINK_M), Link.LinkM);
     IntelWrite32(Dev, Gen5Reg(P->PipeB, GEN5_REG_LINK_N), Link.LinkN);
     const ULONG Conf = Gen3PipeReg(P, INTEL_REG_PIPEACONF);
-    const ULONG ConfVal = Link.Bits == 24 ? 0 : GEN5_PIPECONF_6_BITS | GEN5_PIPECONF_DITHER;
+    const ULONG ConfVal = (Link.Bits == 24 ? 0 : GEN5_PIPECONF_6_BITS | GEN5_PIPECONF_DITHER) |
+                          (Wire.Interlaced ? GEN5_PIPECONF_INTERLACED : 0);
     IntelWrite32(Dev, Conf, ConfVal);
     IntelPostingRead32(Dev, Conf);
 
@@ -548,8 +553,8 @@ static NTSTATUS Gen5SetMode(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ 
     KeQueryPerformanceCounter(&Frequency);
     P->HActive = Timing->HActive;
     P->VActive = Timing->VActive;
-    P->ScanLines = Wire.VBlankStart;
-    P->VBlankTicks = Frequency.QuadPart * (Wire.VBlankEnd - Wire.VBlankStart) * Wire.HTotal / ((LONGLONG)ClockKHz * 1000);
+    P->ScanLines = Gen3FieldLines(Wire, Wire.VBlankStart);
+    P->VBlankTicks = Frequency.QuadPart * Gen3FieldLines(Wire, Wire.VBlankEnd - Wire.VBlankStart) * Wire.HTotal / ((LONGLONG)ClockKHz * 1000);
     P->ScanPitch = Timing->Pitch;
     P->ScanBits = Timing->BitsPerPixel;
     P->PlaceX = P->PlaceY = 0;

@@ -206,6 +206,8 @@ static __inline ULONG Gen3StolenBytes(_In_ BOOLEAN G33, _In_ USHORT Ggc)
 // PIPEACONF / PIPEBCONF bits
 #define GEN3_PIPECONF_ENABLE            (1u << 31)
 #define GEN3_PIPECONF_DOUBLE_WIDE       (1u << 30)  // Two pixels per clock, pipe A only
+#define GEN3_PIPECONF_INTERLACE_MASK    (7u << 21)
+#define GEN3_PIPECONF_INTERLACED        (6u << 21)  // The field is told to the port
 
 // DSPACNTR / DSPBCNTR bits
 #define GEN3_DISPPLANE_ENABLE           (1u << 31)

@@ -154,6 +154,7 @@ struct GEN3_PIPE_TIMING
 {
     ULONG HActive, HBlankStart, HBlankEnd, HSyncStart, HSyncEnd, HTotal;
     ULONG VActive, VBlankStart, VBlankEnd, VSyncStart, VSyncEnd, VTotal;
+    BOOLEAN Interlaced;
 };
 
 struct GEN3_PANEL_FIT
@@ -164,8 +165,17 @@ struct GEN3_PANEL_FIT
 
 inline GEN3_PIPE_TIMING Gen3PipeTiming(const INTEL_DISPLAY_TIMING& t)
 {
+    // An interlaced pipe adds half a line to each of its two fields by itself.
+    const ULONG Halves = t.Interlaced ? 1 : 0;
     return { t.HActive, t.HActive + t.Right, t.HTotal - t.Left, t.HSyncStart, t.HSyncEnd, t.HTotal,
-             t.VActive, t.VActive + t.Bottom, t.VTotal - t.Top, t.VSyncStart, t.VSyncEnd, t.VTotal };
+             t.VActive, t.VActive + t.Bottom, t.VTotal - t.Top - Halves, t.VSyncStart, t.VSyncEnd, t.VTotal - Halves, t.Interlaced };
+}
+
+// How many of these lines the pipe sends before the picture begins again at the top. Its line counter and
+// its vertical blank interrupt follow the fields.
+inline ULONG Gen3FieldLines(const GEN3_PIPE_TIMING& t, ULONG Lines)
+{
+    return t.Interlaced ? Lines / 2 : Lines;
 }
 
 // As the monitor sees it. The borders are part of its picture.

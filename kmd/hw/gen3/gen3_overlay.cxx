@@ -120,10 +120,11 @@ static VOID ShowOverlay(_Inout_ INTEL_HW_DEVICE* Dev)
     if (Dev->OverlayPage == NULL) return;
     const INTEL_PIPE* P = &Dev->Pipes[Dev->Overlay.Pipe];
     if (Dev->OverlayPipe != P->Index) StopOverlay(Dev); // There is only one
-    // The chip cannot do it while the pipe sends pixels in pairs.
+    // The chip cannot do it while the pipe sends pixels in pairs. An interlaced picture would need other
+    // settings for each field.
     const ULONG Pipe = Dev->Powered ? IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEACONF)) : 0;
     const BOOLEAN Possible = Dev->OverlayWanted && P->OverlayAllowed && (Pipe & GEN3_PIPECONF_ENABLE) &&
-                             !(Pipe & GEN3_PIPECONF_DOUBLE_WIDE);
+                             !(Pipe & (GEN3_PIPECONF_DOUBLE_WIDE | GEN3_PIPECONF_INTERLACE_MASK));
     GEN3_OVERLAY_SCREEN Screen = { P->ScreenWidth, P->ScreenHeight, 0, P->PipeB, P->ScanBits == 16 && !P->Scaled };
     if (Possible && (P->Ports & INTEL_PORT_PANEL) && P->HActive > 1024 && (IntelRead32(Dev, INTEL_REG_PFIT_CONTROL) & (1u << 31)))
         Screen.Ratio = IntelRead32(Dev, INTEL_REG_PFIT_RATIOS) >> 20;
@@ -181,7 +182,8 @@ NTSTATUS Gen3SetOverlay(_Inout_ INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_OVERL
     if (Overlay != NULL) Dev->Overlay = *Overlay;
     ShowOverlay(Dev);
     ExReleaseFastMutex(&Dev->OverlayMutex);
-    return Overlay != NULL && Dev->Powered && (IntelRead32(Dev, Gen3PipeReg(&Dev->Pipes[Overlay->Pipe], INTEL_REG_PIPEACONF)) & GEN3_PIPECONF_DOUBLE_WIDE) ?
+    return Overlay != NULL && Dev->Powered && (IntelRead32(Dev, Gen3PipeReg(&Dev->Pipes[Overlay->Pipe], INTEL_REG_PIPEACONF)) &
+                                                (GEN3_PIPECONF_DOUBLE_WIDE | GEN3_PIPECONF_INTERLACE_MASK)) ?
            STATUS_NOT_SUPPORTED : STATUS_SUCCESS;
 }
 
