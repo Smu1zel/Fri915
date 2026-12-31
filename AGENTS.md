@@ -11,4 +11,5 @@
 * Older versions of Linux are preferable for reference, given newer versions have complicated guards everywhere that make analyzing older GPU generations without public documentation more difficult. If the user is unaware, suggest Linux 2.6.39 as the current project standard.
 * Keep kernel-mode code (`kmd/`) strictly integer-only: do not use floating-point math or SIMD in the KMD. If you have a good reason to do so, ask the user before overriding.
 * Always bound VidPN/display loops by `PipeCount` and `ChildCount()`, never `MAX_VIEWS` or `MAX_CHILDREN`, so single-output and single-pipe hardware stays working.
+* Commit titles should have the fix named, not the end result (no "8.14.1.63: Toshiba NB255 has brightness now," but rather "8.14.1.63: Implement brightness control"). Put the end result in the body (where GitHub requires the users to press `...` to display) instead.
 * When bumping the driver version, keep `common/igfx_version.h` and `<TimeStamp>` in `kmd/igfxkmd.vcxproj` in sync.
