@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MS-PL
 // Decodes a video file with the decoders of Windows 7 and later, through Media Foundation, as Windows Media Player does.
-//   mf-check video.mp4 [frames.yuv|-]   compares the pictures with those of another decoder
-// It says whether the pictures are Direct3D surfaces, which means that the graphics chip has decoded them. That is not so for
-// WMV files, because their decoder also fills such surfaces with the processor, and only knows older modes than VLD. FFmpeg makes the
-// reference, and the pictures of H.264 have to be equal to it in every sample. With Direct3D, the decoder of Windows 7 leaves
-// out the first pictures of some files, so the comparison begins at the picture of the reference that fits:
+//   mf-check video.mp4 [frames.yuv|-] [width height]   compares the pictures with those of another decoder
+// The size is for files whose visible part Windows does not tell, such as WMV with 1080 lines, where it says 1088.
+// It says whether the pictures are Direct3D surfaces, which means that the graphics chip has decoded them. That is not certain for
+// WMV files. If the driver does not offer the mode that their decoder knows, which is older than VLD, it fills such surfaces with the
+// processor. FFmpeg makes the reference, and the pictures have to be equal to it in every sample. With Direct3D, the decoder of
+// Windows 7 leaves out the first pictures of some files, so the comparison begins at the picture of the reference that fits:
 //   ffmpeg -i video.mp4 -fps_mode passthrough -pix_fmt yuv420p -f rawvideo frames.yuv
 // Build: gcc -O2 -static -o mf-check.exe mf-check.c -ld3d9 -ldxva2 -lmfreadwrite -lmfplat -lmf -lmfuuid -lole32
 #define COBJMACROS
@@ -56,15 +57,17 @@ static int compare(IDirect3DSurface9 *surface, const BYTE *want, int width, int 
    int bad = 0;
    for (int c = 0; c < 3; c++) // Y, U, and V. The surface has U and V in turns.
       for (int y = 0; y < height >> !!c; y++, want += width >> !!c) {
-         const BYTE *row = (BYTE *)l.pBits + (c ? ((int)d.Height + y) * l.Pitch + c - 1 : y * l.Pitch);
+         const BYTE *from = (BYTE *)l.pBits + (c ? ((int)d.Height + y) * l.Pitch : y * l.Pitch);
+         BYTE row[4096]; // Reading single bytes of the surface would be slow.
+         memcpy(row, from, width);
          for (int x = 0; x < width >> !!c; x++)
-            bad += row[c ? 2 * x : x] != want[x];
+            bad += row[c ? 2 * x + c - 1 : x] != want[x];
       }
    IDirect3DSurface9_UnlockRect(surface);
    return bad;
 }
 
-static void test(IDirect3DDevice9 *device, const char *file, FILE *reference)
+static void test(IDirect3DDevice9 *device, const char *file, FILE *reference, int visible_width, int visible_height)
 {
    WCHAR name[MAX_PATH];
    MultiByteToWideChar(CP_ACP, 0, file, -1, name, MAX_PATH);
@@ -115,6 +118,13 @@ static void test(IDirect3DDevice9 *device, const char *file, FILE *reference)
             }
             IMFMediaType_Release(now);
          }
+         if (visible_width > 0 && visible_width <= width && visible_height > 0 && visible_height <= height) {
+            width = visible_width;
+            height = visible_height;
+         }
+         CHECK(width <= 4096, "%d samples in a line are too many", width);
+         if (width > 4096)
+            reference = NULL;
          want = malloc((size_t)width * height * 3 / 2 + 1);
       }
       IMFMediaBuffer *buffer = NULL;
@@ -157,7 +167,7 @@ static void test(IDirect3DDevice9 *device, const char *file, FILE *reference)
 int main(int argc, char **argv)
 {
    if (argc < 2) {
-      printf("mf-check video.mp4 [frames.yuv|-]\n");
+      printf("mf-check video.mp4 [frames.yuv|-] [width height]\n");
       return 1;
    }
    setvbuf(stdout, NULL, _IONBF, 0);
@@ -180,7 +190,7 @@ int main(int argc, char **argv)
    CHECK(SUCCEEDED(hr), "device: %08lx", hr);
    if (device) {
       FILE *reference = argc > 2 && strcmp(argv[2], "-") ? fopen(argv[2], "rb") : NULL;
-      test(device, argv[1], reference);
+      test(device, argv[1], reference, argc > 4 ? atoi(argv[3]) : 0, argc > 4 ? atoi(argv[4]) : 0);
       if (reference)
          fclose(reference);
       IDirect3DDevice9_Release(device);
