@@ -87,7 +87,9 @@ ULONG SimBridge(ULONG Slot, ULONG* Value, ULONG Offset, ULONG Length)
     return Length;
 }
 
-// Gen 4 loses its display with a reset. The request is done when it is read again.
+void SimSetTimer(PKDPC Dpc) { Sim.Timer = Dpc; }
+
+// Gen 4 loses its display with a reset, but not when it is only that of the bitstream engine. The request is done when it is read again.
 ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length)
 {
     if (Sim.Config.size() && Length == 4)
@@ -102,8 +104,14 @@ ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length)
     if (Sim.Is4 && !v) Sim.Resets.push_back(0xFF); // Back to normal
     if (!(v & 1)) return Length;
     if (Sim.Is4 && v >> 2 == 3 && !(Reg(0x620C) >> 4 & 1)) Fault("media reset without the clock of the video unit");
-    if (Reg(INTEL_REG_PRB0_CTL) & 1) Fault("reset while the ring runs");
     Sim.Resets.push_back((UCHAR)(v >> 2 & 3));
+    if (Sim.Is4 && v >> 2 == 3)
+    {
+        if (Reg(0x403C) & 1) Fault("reset while the ring of the engine runs");
+        memset(Sim.Regs + 0x4000 / 4, 0, 0x1000);
+        return Length;
+    }
+    if (Reg(INTEL_REG_PRB0_CTL) & 1) Fault("reset while the ring runs");
     memset(Sim.Regs + 0x2000 / 4, 0, 0x1000);
     memset(Sim.Regs + 0x6000 / 4, 0, 0x1000);
     memset(Sim.Regs + 0x60000 / 4, 0, 0x20000);
@@ -686,7 +694,7 @@ static bool Write4(ULONG r, ULONG Value, ULONG Before)
             break;
         }
         case INTEL_REG_PRB0_TAIL:
-            if (Reg(INTEL_REG_PRB0_CTL) & 1) Sim.Regs[INTEL_REG_PRB0_HEAD / 4] = Value; // It is that fast
+            if ((Reg(INTEL_REG_PRB0_CTL) & 1) && !Sim.Busy) Sim.Regs[INTEL_REG_PRB0_HEAD / 4] = Value; // It is that fast
             break;
         case INTEL_REG_HWS_PGA: if (Value & 0xF0F) Fault("status page address"); break;
         case INTEL_REG_DPLL_A: case INTEL_REG_DPLL_B:

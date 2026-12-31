@@ -48,6 +48,7 @@ struct INTEL_BLT
     // its relocations. Patch sets ExecReady once every address is resolved.
     ULONG ExecBytes, ExecReady, ExecAddress;
     ULONG VideoState; // Byte offset in the stream of the state for motion compensation, or zero
+    ULONG Bitstream;  // The stream is for the bitstream engine of the 4 series
     // Gen 4: the last SelfCount words of the DMA buffer say which words of the stream hold addresses in the
     // stream itself. They count on SelfAddress as its start, and it has to run there.
     ULONG SelfCount, SelfAddress;

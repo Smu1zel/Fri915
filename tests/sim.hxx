@@ -33,6 +33,7 @@ PMDL SimPages(SIZE_T Size);
 LARGE_INTEGER SimCounter(LARGE_INTEGER* Frequency);
 ULONG SimBridge(ULONG Slot, ULONG* Value, ULONG Offset, ULONG Length);
 ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length);
+void SimSetTimer(PKDPC Dpc); // NULL stops it.
 
 #undef DbgPrintEx
 #undef READ_REGISTER_ULONG
@@ -48,6 +49,11 @@ ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length);
 #undef KeRaiseIrql
 #undef KeLowerIrql
 #undef KeInitializeSpinLock
+#undef KeInitializeTimer
+#undef KeInitializeDpc
+#undef KeSetTimer
+#undef KeCancelTimer
+#undef KeFlushQueuedDpcs
 #undef KeAcquireSpinLock
 #undef KeReleaseSpinLock
 #undef KeAcquireSpinLockAtDpcLevel
@@ -85,6 +91,11 @@ ULONG SimSetConfig(ULONG Slot, const void* Value, ULONG Offset, ULONG Length);
 #define KeRaiseIrql(New, Old) (*(Old) = PASSIVE_LEVEL)
 #define KeLowerIrql(Old) ((void)(Old))
 #define KeInitializeSpinLock(Lock) (*(Lock) = 0)
+#define KeInitializeTimer(Timer) ((void)(Timer))
+#define KeInitializeDpc(Dpc, Routine, Context) ((Dpc)->DeferredRoutine = (Routine), (Dpc)->DeferredContext = (Context))
+#define KeSetTimer(Timer, Due, Dpc) SimSetTimer(Dpc)
+#define KeCancelTimer(Timer) SimSetTimer(NULL)
+#define KeFlushQueuedDpcs() ((void)0)
 #define KeAcquireSpinLock(Lock, Old) (*(Old) = PASSIVE_LEVEL)
 #define KeReleaseSpinLock(Lock, Old) ((void)(Old))
 #define KeAcquireSpinLockAtDpcLevel(Lock) ((void)(Lock))

@@ -840,9 +840,12 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
     const bool isPicture = head.Version == IGFX_EXEC_PICTURE_VERSION && IntelHasUnfencedTiles(&m_HwDevice);
     const bool isVideo = head.Version == IGFX_EXEC_VIDEO_VERSION && IntelHasVideo(&m_HwDevice);
     const bool hasTables = head.Version == IGFX_EXEC_STATE_VERSION && IntelHasStateStreams(&m_HwDevice);
-    if (head.Magic != IGFX_RENDER_MAGIC || (head.Version != IGFX_EXEC_VERSION && !isPicture && !isVideo && !hasTables) ||
-        !head.WordCount || head.WordCount > (hasTables ? IGFX_EXEC_STATE_MAX_WORDS : IGFX_EXEC_MAX_WORDS) ||
-        head.RelocCount > (hasTables ? IGFX_EXEC_STATE_MAX_RELOCS : IGFX_EXEC_MAX_RELOCS) ||
+    const bool isBitstream = head.Version == IGFX_EXEC_BITSTREAM_VERSION && IntelHasBitstream(&m_HwDevice);
+    const ULONG maxWords = hasTables ? IGFX_EXEC_STATE_MAX_WORDS : isBitstream ? IGFX_EXEC_STATE_MAX_PART : IGFX_EXEC_MAX_WORDS;
+    if (head.Magic != IGFX_RENDER_MAGIC ||
+        (head.Version != IGFX_EXEC_VERSION && !isPicture && !isVideo && !hasTables && !isBitstream) ||
+        !head.WordCount || head.WordCount > maxWords ||
+        head.RelocCount > (hasTables || isBitstream ? IGFX_EXEC_STATE_MAX_RELOCS : IGFX_EXEC_MAX_RELOCS) ||
         !p->AllocationListSize || p->AllocationListSize > IntelMaxBuffers(&m_HwDevice) || (isVideo && head.RelocCount))
         return STATUS_INVALID_PARAMETER;
     const ULONG wordBytes = head.WordCount * sizeof(UINT32);
@@ -853,6 +856,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
     INTEL_STREAM stream = {};
     stream.Commands = head.WordCount;
     stream.RelocCount = head.RelocCount;
+    stream.Bitstream = isBitstream;
     if (hasTables)
     {
         IGFX_EXEC_TABLES tables;
@@ -948,6 +952,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
         b->Magic = INTEL_BLT_MAGIC;
         b->RenderOp = INTEL_RENDER_EXEC;
         b->VideoState = isVideo ? stream.StateWord * sizeof(UINT32) : 0;
+        b->Bitstream = isBitstream;
 
         D3DDDI_PATCHLOCATIONLIST* patch = p->pPatchLocationListOut;
         RtlZeroMemory(patch, relocCount * sizeof(*patch));
@@ -1013,7 +1018,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Render(_In_ HANDLE hContext, _Inout_ DXGKARG_REND
             return STATUS_INVALID_PARAMETER;
         }
         if (version == IGFX_EXEC_VERSION || version == IGFX_EXEC_PICTURE_VERSION || version == IGFX_EXEC_VIDEO_VERSION ||
-            version == IGFX_EXEC_STATE_VERSION)
+            version == IGFX_EXEC_STATE_VERSION || version == IGFX_EXEC_BITSTREAM_VERSION)
             return RenderExec(p);
     }
     if (!hContext || !p || !p->pCommand ||
@@ -1461,6 +1466,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CollectDbgInfo(_In_ CONST DXGKARG_COLLECTDBGINFO*
     m_HwDevice.Ops->ReadState(&m_HwDevice, &g_GpuState);
     IGFX_LOG_ERR("GPU stopped: ACTHD=%08X IPEHR=%08X IPEIR=%08X INSTDONE=%08X", g_GpuState.Acthd,
                  g_GpuState.Ipehr, g_GpuState.Ipeir, g_GpuState.InstDone);
+    if (g_GpuState.DecoderWaits)
+        IGFX_LOG_ERR("  waits for the bitstream engine: ACTHD=%08X IPEHR=%08X IPEIR=%08X head=%x tail=%x", g_GpuState.DecoderActhd,
+                     g_GpuState.DecoderIpehr, g_GpuState.DecoderIpeir, g_GpuState.DecoderHead, g_GpuState.DecoderTail);
     if (pCollectDbgInfo && pCollectDbgInfo->pBuffer)
         RtlCopyMemory(pCollectDbgInfo->pBuffer, &g_GpuState,
                       min(pCollectDbgInfo->BufferSize, sizeof(g_GpuState)));

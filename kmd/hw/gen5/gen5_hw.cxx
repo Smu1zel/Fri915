@@ -81,8 +81,7 @@ VOID Gen5ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     Gen5InterruptsOff(Dev);
     IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
-    Gen4ReleaseRing(Dev); // The ring is off. This only forgets the held tail.
-    Dev->RingTail = Dev->RingReady = 0;
+    Gen4EmptyRing(Dev);
     IntelWrite32(Dev, INTEL_REG_PRB0_HEAD, 0);
     IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, 0);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);

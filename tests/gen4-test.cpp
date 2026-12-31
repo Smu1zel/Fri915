@@ -640,6 +640,7 @@ static ULONG RunRing(ULONG From, ULONG* Rects, ULONG* Interrupts, bool* Flushed)
             if (d[1] >> 2 == GEN3_HWS_FENCE_INDEX) Fence = d[2];
         }
         else if (v == 0x01000000) ++*Interrupts;
+        else if (v == 0x69040000) Check(Is4(Sim.Device) && Batch && *Flushed, "back to the 3D pipeline after the stream");
         else Check(v == 0, "unknown command", v);
         At += Length * 4;
         Check(At <= Dev.RingSize, "command over the end of the ring");
@@ -966,6 +967,469 @@ static void GdiStream()
     Check(Dev.Ops->RenderGdi(&Dev, &Args, &Stream) == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER, "small buffer");
     Check(Dev.Ops->RenderPresent(&Dev, &Args, &Present, &Stream) == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER, "small buffer for a present");
     NoFaults();
+}
+
+// A picture of 4 by 2 macroblocks for the bitstream engine, with one slice. The same without the slice comes first.
+struct BITSTREAM
+{
+    enum { FIRST = 192, PICTURE = FIRST, SCALING = FIRST + 6, SOURCE = FIRST + 32, BUFFERS = FIRST + 35, SLICE = FIRST + 109, END = FIRST + 117, WORDS = FIRST + 126, COMMANDS = 1, DATA = 2, INPUT = 3,
+           VECTORS = 4 * 128 * 64 }; // Motion vectors of one picture: four rows of 128 macroblocks
+    UINT32 Words[2048];
+    IGFX_EXEC_RELOC Relocs[24];
+    INTEL_EXEC_BUFFER Buffers[4]; // Rows and vectors, the commands, the data and edges, and the slices
+    INTEL_STREAM Stream;
+    UINT32 n;
+
+    void Reloc(UINT32 Word, UINT32 Buffer, UINT32 Offset, UINT32 Flags)
+    {
+        const IGFX_EXEC_RELOC r = { Word, Buffer, Offset, Flags };
+        Relocs[n++] = r;
+    }
+    IGFX_EXEC_RELOC& At(UINT32 Word)
+    {
+        for (UINT32 i = 0; i < n; ++i) if (Relocs[i].Word == Word) return Relocs[i];
+        return Relocs[23];
+    }
+    // Copies the state of the picture and its end to the first part.
+    void Repeat()
+    {
+        memcpy(Words, Words + FIRST, (SLICE - FIRST) * 4);
+        memcpy(Words + SLICE - FIRST, Words + END, 36);
+        Words[END - FIRST + 1] = 0x05000000;
+        for (UINT32 i = 0; i < n / 2; ++i)
+        {
+            Relocs[i] = Relocs[n / 2 + i];
+            Relocs[i].Word -= FIRST;
+        }
+    }
+    BITSTREAM()
+    {
+        memset(this, 0, sizeof(*this));
+        const UINT32 Picture[] = { 0x74000004, 8, 2 << 16 | 4, 0x5010, 48u << 24 | 1 << 10 | 1 << 8 | 1 << 7 | 1 << 2, 0x7101000A };
+        memcpy(Words + PICTURE, Picture, sizeof(Picture));
+        Words[SCALING] = 0x74010018;
+        Words[SCALING + 1] = 0x3F;
+        Words[SOURCE] = 0x74040001;
+        Words[BUFFERS] = 0x74030048;
+        const UINT32 Slice[] = { 0x74080006, 1000, 64, 2, 0, 26 << 16, 0, 0x87 };
+        memcpy(Words + SLICE, Slice, sizeof(Slice));
+        Words[END] = 0x74080006;
+        Words[END + 6] = 8;
+        Words[END + 8] = 0x02000000;
+        Stream.Commands = WORDS;
+        Stream.Bitstream = 1;
+        Gen4LayoutStream(&Stream, FALSE);
+        Buffers[0].Size = 4096 + 2 * VECTORS; Buffers[1].Size = 8 * 64 + 8; Buffers[2].Size = 8 * (2048 + 128); Buffers[3].Size = 1064;
+        Buffers[0].Writable = Buffers[1].Writable = Buffers[2].Writable = true;
+        Reloc(SOURCE + 1, INPUT, 0, 0);
+        Reloc(BUFFERS + 1, 0, 0, IGFX_EXEC_WRITE);
+        Reloc(BUFFERS + 2, 0, 384, IGFX_EXEC_WRITE);
+        Reloc(BUFFERS + 3, COMMANDS, 0, IGFX_EXEC_WRITE);
+        Reloc(BUFFERS + 4, DATA, 0, IGFX_EXEC_WRITE);
+        Reloc(BUFFERS + 5, DATA, 8 * 2048, IGFX_EXEC_WRITE);
+        Reloc(BUFFERS + 6, 0, 4096, 0); // A reference
+        Reloc(BUFFERS + 38, 0, 4096 + VECTORS, IGFX_EXEC_WRITE);
+        Reloc(BUFFERS + 39, 0, 4096 + VECTORS, IGFX_EXEC_WRITE);
+        memcpy(Relocs + n, Relocs, n * sizeof(Relocs[0]));
+        n *= 2;
+        Repeat();
+    }
+    bool Passes()
+    {
+        Stream.Words = Words;
+        Stream.Relocs = Relocs;
+        Stream.RelocCount = n;
+        Stream.Buffers = Buffers;
+        Stream.BufferCount = 4;
+        return Gen4FinishStream(&Dev, &Stream) != FALSE;
+    }
+};
+
+static void BitstreamStreams()
+{
+    Case += ", bitstream";
+    static BITSTREAM b;
+#define NO(What, ...) do { b = BITSTREAM(); __VA_ARGS__; Check(!b.Passes(), "refuses " What); } while (0)
+#define YES(What, ...) do { b = BITSTREAM(); __VA_ARGS__; Check(b.Passes(), What, b.Stream.BadWord); } while (0)
+    enum { P = BITSTREAM::PICTURE, B = BITSTREAM::BUFFERS, S = BITSTREAM::SLICE, E = BITSTREAM::END };
+    YES("a picture", (void)0);
+    Check(b.Words[BITSTREAM::WORDS] == 0x05000000, "end of the commands");
+    // The state of the picture
+    NO("a picture without its state", memset(b.Words + P, 0, 24));
+    NO("the state of two pictures", memcpy(b.Words + BITSTREAM::SCALING, b.Words + P, 24); b.Words[P + 12] = 0x74010012);
+    NO("a wrong number of macroblocks", b.Words[P + 1] = 9);
+    NO("a picture without height", b.Words[P + 1] = 0; b.Words[P + 2] = 4);
+    NO("a picture that is too wide", b.Words[P + 1] = 129; b.Words[P + 2] = 1 << 16 | 129);
+    NO("another command for the macroblocks", b.Words[P + 5] = 0x18800180);
+    NO("a longer command for the macroblocks", b.Words[P + 5] = 0x7101000B);
+    NO("synchronized threads", b.Words[P + 4] |= 1 << 16);
+    NO("4:2:2", b.Words[P + 4] ^= 3 << 10);
+    NO("a field without a structure", b.Words[P + 4] |= 1);
+    NO("a frame with the structure of a field", b.Words[P + 3] |= 1 << 8);
+    YES("a frame with pairs of macroblocks", b.Words[P + 4] |= 2);
+    NO("pairs in a field", b.Words[P + 4] |= 3; b.Words[P + 3] |= 1 << 8; b.Words[E + 6] = 4);
+    NO("pairs in an odd number of rows", b.Words[P + 4] |= 2; b.Words[P + 1] = 4; b.Words[P + 2] = 1 << 16 | 4; b.Words[E + 6] = 4; b.Repeat());
+    YES("an odd number of rows", b.Words[P + 1] = 4; b.Words[P + 2] = 1 << 16 | 4; b.Words[E + 6] = 4; b.Repeat());
+    NO("vectors to a reference", b.Words[P + 3] ^= 0x10);
+    YES("a field", b.Words[P + 4] |= 1; b.Words[P + 3] |= 3 << 8; b.Words[E + 6] = 4);
+    NO("a field with the end of a frame", b.Words[P + 4] |= 1; b.Words[P + 3] |= 3 << 8);
+    NO("a field with half of the data", b.Words[P + 4] |= 1; b.Words[P + 3] |= 3 << 8; b.Words[E + 6] = 4; b.At(B + 4).Offset = 4 * 2048);
+    // Its buffers
+    NO("commands without room for their end", b.Buffers[1].Size -= 1);
+    NO("a larger picture than the buffers are for", b.Words[P + 1] = 12; b.Words[P + 2] = 3 << 16 | 4; b.Words[E + 6] = 12);
+    NO("data past the end", b.At(B + 4).Offset = 1088);
+    NO("edges past the end", b.At(B + 5).Offset += 64);
+    NO("edges that nobody asked for", b.Words[P + 4] &= ~(1u << 8));
+    NO("no buffer for the edges", b.At(B + 5).Word = B + 40);
+    NO("a row past the end", b.At(B + 1).Offset = b.Buffers[0].Size - 320);
+    NO("vectors past the end", b.At(B + 38).Offset += 64);
+    NO("vectors of a reference past the end", b.At(B + 6).Offset += BITSTREAM::VECTORS + 64);
+    NO("no vectors of its own", b.At(B + 38).Word = B + 37);
+    NO("output without saying so", b.At(B + 3).Flags = 0);
+    NO("output into what is only read", b.At(B + 3).Buffer = BITSTREAM::INPUT);
+    NO("output between two lines", b.At(B + 2).Offset = 392);
+    NO("a fixed address", b.Words[B + 7] = 0x1000);
+    NO("an address among the order counts", b.At(B + 39).Word = B + 40);
+    // The slices
+    NO("a slice before its buffers", memmove(b.Words + B, b.Words + S, 32); memset(b.Words + B + 8, 0, 74 * 4); b.n = 10);
+    NO("no slices to read", b.Words[S - 77] = 0; b.At(S - 76).Word = S - 75);
+    NO("a slice past the end", b.Words[S + 1] = 1001);
+    NO("a slice that starts past the end", b.Words[S + 2] = 1064);
+    NO("a slice that starts far away", b.Words[S + 2] = 0xFFFFFF00);
+    NO("a slice below the picture", b.Words[S + 6] = 2 << 24 | 8);
+    NO("a slice at the wrong place", b.Words[S + 6] = 1 << 24 | 3);
+    YES("a slice in the second row", b.Words[S + 6] = 1 << 24 | 1 << 16 | 5);
+    NO("a slice of no kind", b.Words[S + 3] = 3);
+    NO("too many references", b.Words[S + 4] = 33 << 16);
+    NO("a picture without an end", memset(b.Words + E, 0, 32));
+    NO("a slice after the end", memcpy(b.Words + E + 9, b.Words + S, 32); b.Stream.Commands = E + 17);
+    NO("an end for another size", b.Words[E + 6] = 7);
+    NO("a command that is cut off", b.Stream.Commands = E + 7);
+    for (UINT32 Command : { 0x18800180u, 0x05000000u, 0x10400002u, 0x01000000u, 0x11000001u, 0x70000001u, 0x74050000u, 0x69040001u, 0xFFFFFFFFu })
+        NO("other commands", b.Words[E + 8] = Command);
+    NO("an address in place of a command", b.Words[E + 9] = b.Words[E + 10] = 0; b.Stream.Commands = E + 11; b.Reloc(E + 10, BITSTREAM::INPUT, 0, 0));
+    YES("empty words at the end", b.Words[E + 9] = b.Words[E + 10] = 0; b.Stream.Commands = E + 11);
+    // The part that runs after the engine has stopped
+    enum { R = BITSTREAM::SLICE - BITSTREAM::FIRST, R_END = R + 9 };
+    YES("both parts for a field", b.Words[P + 4] |= 1; b.Words[P + 3] |= 3 << 8; b.Words[E + 6] = 4; b.Repeat());
+    NO("no first part", memset(b.Words, 0, 192 * 4); memmove(b.Relocs, b.Relocs + 9, 9 * sizeof(b.Relocs[0])); b.n = 9);
+    NO("only the first part", b.Stream.Commands = 192; b.n = 9);
+    NO("a first part that does not end", b.Words[R_END] = 0);
+    NO("a first part that runs on", b.Words[191] = 0x02000000);
+    NO("a jump out of the first part", b.Words[R_END] = 0x18800180);
+    NO("a first part without its picture", b.Words[R] = 0; memset(b.Words + R, 0, 32));
+    NO("a first part that starts late", b.Words[0] = 0x05000000);
+    NO("slices in the first part", memcpy(b.Words + R, b.Words + S, 32); memcpy(b.Words + R + 8, b.Words + E, 36); b.Words[R + 17] = 0x05000000);
+    NO("vectors past the end in the first part", b.At(B - 192 + 38).Offset += 64);
+    NO("an address behind the first part", b.Reloc(150, BITSTREAM::INPUT, 0, 0); std::rotate(b.Relocs + 9, b.Relocs + 18, b.Relocs + 19));
+#undef YES
+#undef NO
+    // Damage to a single word must not crash.
+    for (int i = 0; i < 20000; ++i)
+    {
+        b = BITSTREAM();
+        const UINT32 Value = rand() & 1 ? (UINT32)rand() << 17 ^ (UINT32)rand() << 8 ^ rand() : 1u << rand() % 32;
+        if (rand() & 1) b.Words[rand() % BITSTREAM::WORDS] ^= Value;
+        else ((UINT32*)b.Relocs)[rand() % (b.n * 4)] ^= Value;
+        if (!b.Passes()) continue;
+        bool Good = true;
+        for (UINT32 r = 0; r < b.n; ++r) Good &= b.Relocs[r].Word < BITSTREAM::WORDS && b.Relocs[r].Buffer < 4 && b.Relocs[r].Offset < b.Buffers[b.Relocs[r].Buffer].Size;
+        Check(Good, "addresses of a damaged stream");
+    }
+}
+
+// The two streams that draw what the bitstream engine has read
+static void MacroblockStreams()
+{
+    Case += ", macroblocks";
+    static DECODING d;
+    const UINT32 Jump = 26;
+    const auto Blocks = [&] // The threads for the macroblocks, with a jump at the end
+    {
+        d = DECODING();
+        d.Drop(26, 14);
+        d.Words[10] = 0; d.Words[11] = 0; // The data has a base of its own.
+        IGFX_EXEC_RELOC Data = { 11, 1, 1, 0 };
+        memmove(d.Relocs + 2, d.Relocs + 1, (d.n - 1) * sizeof(Data));
+        d.Relocs[1] = Data;
+        ++d.n;
+        d.State(DECODING::UNIT)[1] = 7 << 3 | 23 << 9 | 15 << 16 | 21 << 25;
+        d.Words[Jump] = 0x18800180;
+        IGFX_EXEC_RELOC To = { Jump + 1, 1, 1024, 0 };
+        UINT32 i = d.n++;
+        for (; i && d.Relocs[i - 1].Word > To.Word; --i) d.Relocs[i] = d.Relocs[i - 1];
+        d.Relocs[i] = To;
+        d.Stream.Commands = Jump + 2;
+        d.State(DECODING::DESCRIPTORS + 16 * 16)[3] = DECODING::TABLE; // Where the binding table was, which is empty here
+        d.Reloc(d.Stream.StateWord + (DECODING::DESCRIPTORS + 16 * 16) / 4, 1, 1024 | 15);
+    };
+    const auto Threads = [&] // One thread that starts all others
+    {
+        d = DECODING();
+        d.Drop(26, 12);
+        d.Drop(20, 1);
+        d.State(DECODING::UNIT)[0] = 0;
+        d.State(DECODING::UNIT)[1] = 1 << 2 | 1 << 9;
+        d.Words[26] = 0x71000004;
+        d.Words[27] = 4;
+    };
+#define NO(Kind, What, ...) do { Kind(); __VA_ARGS__; Check(!d.Passes(), "refuses " What); } while (0)
+    const UINT32 U = d.Stream.StateWord + DECODING::UNIT / 4;
+    Blocks();
+    Check(d.Passes(), "macroblocks", d.Stream.BadWord);
+    const UINT32 Unit = d.Stream.StateWord + DECODING::UNIT / 4;
+    (void)U;
+    NO(Blocks, "commands after the jump", d.Stream.Commands = Jump + 3);
+    NO(Blocks, "less than 17 programs", --d.n);
+    NO(Blocks, "a jump into the tables", d.At(Jump + 1).Buffer = IGFX_EXEC_STATE);
+    NO(Blocks, "a jump between two lines", d.At(Jump + 1).Offset = 1032);
+    NO(Blocks, "a jump with privileges", d.Words[Jump] = 0x18800080);
+    NO(Blocks, "a jump to a fixed address", d.At(Jump + 1).Word = Jump; d.Words[Jump + 1] = 0x1000);
+    NO(Blocks, "a jump without units", d.Drop(19, 3));
+    NO(Blocks, "a jump without fences", d.Drop(16, 3));
+    NO(Blocks, "a jump without a base for the data", d.At(11).Word = 28; d.Words[11] = 1);
+    NO(Blocks, "a base for the data in the middle of a page", d.At(11).Offset = 65);
+    NO(Blocks, "a jump with the unit for MPEG-2", d.Words[Unit + 1] = 1 << 3 | 28 << 9 | 12 << 16);
+    NO(Blocks, "a jump with threads that start others", d.Words[Unit + 1] |= 4);
+    Blocks();
+    d.Words[Unit + 1] |= 2;
+    Check(d.Passes(), "threads with a number", d.Stream.BadWord);
+    NO(Blocks, "threads with a number that never changes", d.Words[Unit + 1] |= 1);
+    const auto Directed = [&] // With a thread that directs the others
+    {
+        Blocks();
+        d.Words[Jump + 12] = d.Words[Jump];
+        d.Words[Jump + 13] = 0;
+        d.At(Jump + 1).Word = Jump + 13;
+        const UINT32 Director[12] = { 0x7102000A, 0, 16 << 24 | 1 << 23, 0, 3 | 1 << 16, 8 };
+        memcpy(d.Words + Jump, Director, sizeof(Director));
+        d.Stream.Commands = Jump + 14;
+    };
+    Directed();
+    Check(d.Passes(), "a thread that directs the others", d.Stream.BadWord);
+    NO(Directed, "a director that does not exist", d.Words[Jump + 2] = 17 << 24);
+    NO(Directed, "a director that waits for another one", d.Words[Jump + 2] |= 1 << 20);
+    NO(Directed, "a director with data from an address", d.Words[Jump + 3] = 64);
+    NO(Directed, "a director that is too long", d.Words[Jump] += 5);
+    NO(Directed, "a director for MPEG-2", d.Words[Unit + 1] = 1 << 3 | 28 << 9 | 12 << 16);
+    NO(Directed, "a director and no macroblocks", d.Drop(Jump + 12, 2); d.Stream.Commands = Jump + 12);
+    Threads();
+    Check(d.Passes(), "threads that start others", d.Stream.BadWord);
+    NO(Threads, "scratch memory", d.Words[Unit] = 1);
+    NO(Threads, "a program that does not exist", d.Words[27] = 16);
+    NO(Threads, "data from an address", d.Words[28] = 64);
+    NO(Threads, "another mode", d.Words[Unit + 1] |= 7 << 3);
+    NO(Threads, "an end in the media pipeline", d.Words[39] = 0);
+#undef NO
+    static DRAWING g;
+    g = DRAWING();
+    g.Words[43] = 0x18800180;
+    Check(!g.Passes(), "refuses a jump from a drawing");
+}
+
+// The ring of the bitstream engine, and how the main one waits for it
+static void Decoder(USHORT Chip)
+{
+    if (!Start(Chip, VGA)) return;
+    Check(IntelHasBitstream(&Dev) == Is4(Chip), "who has the engine");
+    if (!Is4(Chip))
+    {
+        Check(!Reg(0x403C) && !(Reg(0x20A0) >> 25 & 1), "nothing on for it");
+        IntelHwCleanup(&Dev);
+        return;
+    }
+    BitstreamStreams();
+    MacroblockStreams();
+    Start(Chip, VGA);
+    volatile ULONG* Page = Dev.Decoder.Memory;
+    const ULONG Place = 8 * 1024 * 1024 + 65536; // In the page table: its status, and then the ring
+    Check(Reg(0x4080) == Place && Reg(0x4038) == Place + 4096 && Reg(0x403C) == 1 && !Reg(0x4030), "ring of the engine");
+    Check((Table()[Place >> 12] & 1) && (Table()[(Place >> 12) + 1] & 1), "its pages");
+    Check((Reg(0x20A0) >> 25 & 1) && !(Reg(0x20A8) >> 25 & 1), "its interrupt");
+    static INTEL_BLT Stream, Work;
+    memset(&Stream, 0, sizeof(Stream));
+    Stream.Magic = INTEL_BLT_MAGIC;
+    Stream.RenderOp = INTEL_RENDER_EXEC;
+    Stream.ExecReady = 1;
+    Work = Stream;
+    Stream.Bitstream = 1;
+    ULONG Rects, Interrupts, Events, Done;
+    bool Flushed;
+    const auto Ready = [&](ULONG Number, bool Claimed = true)
+    {
+        Page[0x40] = Number;
+        Sim.Regs[0x20A4 / 4] = 1u << 25;
+        Check(!!IntelHwHandleInterrupt(&Dev, &Events, &Done) == Claimed && !Events, "interrupt of the engine", Events);
+        Sim.Regs[0x20A4 / 4] = 0;
+    };
+    ULONG Fence = 0, Number = Page[0x40];
+    for (int i = 0; i < 700; ++i) // Several times around both rings
+    {
+        const ULONG Before = Reg(0x2030), Tail = Reg(0x4030);
+        Stream.ExecAddress = 0x03000000 + i * 4096;
+        Work.ExecAddress = 0x04000000 + i * 4096;
+        IntelHwSubmitBlt(&Dev, ++Fence, &Work);
+        const ULONG First = Reg(0x2030);
+        Check(First == Dev.RingTail, "earlier work runs");
+        Check(NT_SUCCESS(IntelHwSubmitBlt(&Dev, ++Fence, &Stream)), "stream for the engine");
+        Check(Reg(0x2030) == First && Reg(0x4030) == ((Tail + 64) & 4095), "only the engine starts", Reg(0x4030), Tail);
+        const volatile ULONG* w = Page + 1024 + Tail / 4;
+        ++Number;
+        Check(w[0] == 0x18800180 && w[1] == Stream.ExecAddress + 768 && w[2] == 0x02000000 && w[4] == 0x10800001 && w[5] == 0x100 && w[6] == Number && w[8] == 0x01000000 && !w[10] && !w[15], "commands of the engine");
+        IntelHwSubmitBlt(&Dev, ++Fence, &Work);
+        IntelHwSubmitBlt(&Dev, ++Fence, &Stream);
+        IntelHwSubmitBlt(&Dev, ++Fence, &Work);
+        Check(Reg(0x2030) == First, "later work waits");
+        Check(RunRing(Before, &Rects, &Interrupts, &Flushed) == Fence - 4 && Batch == Work.ExecAddress, "what came before");
+        Ready(Number - 1);
+        Check(Reg(0x2030) == First, "an old number changes nothing");
+        Ready(Number);
+        const ULONG Second = Reg(0x2030);
+        Check(Second != First && Second != Dev.RingTail, "goes on up to the next one");
+        Check(RunRing(First, &Rects, &Interrupts, &Flushed) == Fence - 2 && Interrupts == 2, "two fences");
+        Ready(++Number);
+        Check(Reg(0x2030) == Dev.RingTail && RunRing(Second, &Rects, &Interrupts, &Flushed) == Fence && Interrupts == 2, "all of it");
+        Check(!Dev.Decoder.Count, "nothing left");
+    }
+    // More than the engine takes at once
+    for (ULONG i = 0; i < INTEL_DECODER_STREAMS; ++i) Check(NT_SUCCESS(IntelHwSubmitBlt(&Dev, ++Fence, &Stream)), "a long queue", i);
+    const ULONG Tail = Reg(0x4030);
+    Check(!NT_SUCCESS(IntelHwSubmitBlt(&Dev, Fence + 1, &Stream)) && Reg(0x4030) == Tail, "a full queue");
+    Dev.SubmissionStopped = FALSE; // Only a reset does this otherwise.
+    Ready(Number += INTEL_DECODER_STREAMS);
+    Check(Reg(0x2030) == Dev.RingTail && !Dev.Decoder.Count, "all at once");
+
+    // Damaged data stops the engine. The timer notices that, and the 3D engine keeps running.
+    const auto Tick = [&]
+    {
+        PKDPC Dpc = Sim.Timer;
+        Sim.Timer = NULL;
+        if (Dpc) Dpc->DeferredRoutine(Dpc, Dpc->DeferredContext, NULL, NULL);
+        return Dpc != NULL;
+    };
+    while (Tick()) {}
+    Check(!Dev.Decoder.Watched && !Sim.Timer, "nobody looks at an empty queue");
+    for (int Ahead = 0; Ahead < 40; ++Ahead) // From every place in the ring
+    {
+        for (int i = 0; i < Ahead; ++i)
+        {
+            IntelHwSubmitBlt(&Dev, ++Fence, &Stream);
+            Ready(++Number);
+        }
+        while (Tick()) {}
+        Sim.Resets.clear();
+        for (ULONG i = 0; i < 3; ++i)
+        {
+            Stream.ExecAddress = 0x05000000 + i * 4096;
+            IntelHwSubmitBlt(&Dev, ++Fence, &Stream);
+            IntelHwSubmitBlt(&Dev, ++Fence, &Work);
+        }
+        const ULONG Held = Reg(0x2030);
+        Check(Sim.Timer != NULL, "the timer runs");
+        // Neither while the 3D engine is busy nor while this one moves
+        Sim.Busy = true;
+        Sim.Regs[0x2034 / 4] = Held ^ 64;
+        for (int i = 0; i < 20; ++i) Tick();
+        Sim.Busy = false;
+        for (int i = 0; i < 20; ++i) Sim.Regs[0x4074 / 4] += 4, Tick();
+        Check(Sim.Resets.empty() && Reg(0x4030) != 192, "patience");
+        for (int i = 0; i < 4; ++i) Tick();
+        Check(Sim.Resets.size() == 2 && Sim.Resets[0] == 3 && Sim.Resets[1] == 0xFF && !(Reg(0x620C) >> 4 & 1), "resets only this engine", (ULONG)Sim.Resets.size());
+        Check(Reg(0x403C) == 1 && !Reg(0x4034) && Reg(0x4030) == 192 && Reg(0x4038) == Place + 4096 && Reg(0x4080) == Place, "it runs again", Reg(0x4030));
+        Check(Reg(0x2030) == Held && (Reg(0x203C) & 1) && (Reg(0x20A8) >> 25 & 1) == 0 && Dev.Resets == 0, "the 3D engine does not notice");
+        for (ULONG i = 0; i < 3; ++i)
+        {
+            const volatile ULONG* w = Page + 1024 + i * 16;
+            Check(w[0] == 0x18800180 && w[1] == 0x05000000 + i * 4096 + (i ? 768 : 0) && w[6] == Number + 1 + i, "without slices, and then the others", (double)w[1], (double)i);
+        }
+        if (Ahead == 39) break;
+        Ready(++Number);
+        Check(Reg(0x2030) != Held, "the picture is drawn");
+        Ready(Number += 2);
+        Check(Reg(0x2030) == Dev.RingTail, "and the others");
+        Sim.Regs[0x2034 / 4] = Reg(0x2030);
+        while (Tick()) {}
+    }
+    // If that did not help either, Windows has to reset everything.
+    Sim.Resets.clear();
+    for (int i = 0; i < 20; ++i) Tick();
+    Check(Sim.Resets.empty(), "only once for a picture");
+    Ready(Number += 3);
+    while (Tick()) {}
+    Sim.Regs[0x2034 / 4] = Reg(0x2030);
+
+    // A hang. The engine starts again, and nothing waits for what was lost.
+    IntelHwSubmitBlt(&Dev, ++Fence, &Stream);
+    IntelHwSubmitBlt(&Dev, ++Fence, &Work);
+    Check(Reg(0x2030) != Dev.RingTail, "waits for a picture that never comes");
+    INTEL_GPU_STATE* State = (INTEL_GPU_STATE*)calloc(1, sizeof(INTEL_GPU_STATE));
+    Dev.Ops->ReadState(&Dev, State);
+    Check(State->DecoderWaits == 1 && State->DecoderTail == Reg(0x4030), "the report names the engine", State->DecoderWaits);
+    free(State);
+    Check(NT_SUCCESS(Dev.Ops->Reset(&Dev)), "reset");
+    Check(Reg(0x403C) == 1 && !Reg(0x4030) && !Dev.Decoder.Count && Reg(0x2030) == Dev.RingTail && Dev.HwsCpuBase[GEN3_HWS_FENCE_INDEX] == Fence, "both rings are empty");
+    Check(NT_SUCCESS(Dev.Ops->Restart(&Dev)), "restart");
+    Number = Page[0x40];
+    IntelHwSubmitBlt(&Dev, ++Fence, &Stream);
+    Check(Reg(0x2030) != Dev.RingTail, "a new number");
+    Ready(++Number);
+    Check(Reg(0x2030) == Dev.RingTail, "works again");
+    // Sleep
+    IntelHwSetPower(&Dev, FALSE, FALSE);
+    Check(!Reg(0x403C) && !Sim.Timer, "off in sleep");
+    memset(Sim.Regs, 0, sizeof(Sim.Regs));
+    IntelHwSetPower(&Dev, TRUE, FALSE);
+    Check(Reg(0x4080) == Place && Reg(0x4038) == Place + 4096 && Reg(0x403C) == 1 && (Table()[Place >> 12] & 1), "back after sleep");
+    NoFaults();
+    const ULONG Entry = Table()[Place >> 12], Scratch = Dev.ScratchPagePte;
+    IntelHwCleanup(&Dev);
+    Check(!Reg(0x403C) && !Dev.Decoder.Memory && Entry != Scratch && Table()[Place >> 12] == Scratch, "off at the end", Table()[Place >> 12], Scratch);
+
+    // A flip and a picture at the same time. What was submitted before both of them must run.
+    if (!Start(Chip, DVI)) return;
+    const INTEL_DISPLAY_TIMING m = With(*IntelHwFindStandardTiming(1024, 768));
+    Check(Set(0, INTEL_PORT_DVI, m), "mode");
+    const ULONG a = Dev.VidMmApertureOffset + 0x400000, b = a + 0x301000;
+    Show(0, a, m.Pitch);
+    IntelHwEnableVSync(&Dev, TRUE);
+    Interrupt(0, INTEL_HW_EVENT_VSYNC);
+    static INTEL_BLT Draw;
+    memset(&Draw, 0, sizeof(Draw));
+    Draw.Magic = INTEL_BLT_MAGIC;
+    Draw.Count = 1;
+    Draw.Dst.Offset = a - Dev.VidMmApertureOffset;
+    Draw.Dst.Pitch = m.Pitch;
+    Draw.Dst.Width = 1024;
+    Draw.Dst.Height = 768;
+    Draw.Dst.Size = m.Pitch * 768;
+    Draw.Rects[0].Right = Draw.Rects[0].Bottom = 10;
+    Number = Dev.Decoder.Memory[0x40];
+    Page = Dev.Decoder.Memory;
+    for (int Order = 0; Order < 2; ++Order)
+    {
+        // The work after the picture is for a surface that is still visible.
+        IntelHwSubmitBlt(&Dev, 1, &Stream);
+        const ULONG Held = Reg(0x2030);
+        Draw.Dst.Offset = (Order ? b : a) - Dev.VidMmApertureOffset;
+        IntelHwSetPrimarySurface(&Dev, 0, Order ? a : b, m.Pitch, TRUE);
+        const ULONG Drawing = Dev.RingTail;
+        Check(NT_SUCCESS(IntelHwSubmitBlt(&Dev, 2, &Draw)) && Reg(0x2030) == Held && Dev.Pipes[0].Flip.Held, "waits for both");
+        if (Order == 0)
+        {
+            Ready(++Number);
+            Check(Reg(0x2030) == Drawing && Drawing != Held, "the fence of the picture does not wait for the screen");
+            Interrupt(0, INTEL_HW_EVENT_VSYNC);
+        }
+        else
+        {
+            Interrupt(0, INTEL_HW_EVENT_VSYNC);
+            Check(Reg(0x2030) == Held, "the screen alone is not enough");
+            Ready(++Number);
+        }
+        Check(Reg(0x2030) == Dev.RingTail && !Dev.Pipes[0].Flip.Held, "goes on after both");
+    }
+    NoFaults();
+    IntelHwCleanup(&Dev);
 }
 
 static void Streams(USHORT Chip)
@@ -1495,6 +1959,7 @@ int main(int Count, char**)
         Flips(Chip);
         Ring(Chip);
         Streams(Chip);
+        Decoder(Chip);
         Swizzle(Chip);
         FlushPage(Chip);
         Memory(Chip);

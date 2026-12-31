@@ -14,6 +14,7 @@ struct INTEL_STREAM
     UINT32 Commands;   // Words that came from the program
     UINT32 StateWords; // Tables that came with them, see IGFX_EXEC_STATE_VERSION
     UINT32 RelocCount; // Those of the program, then all that the stream has
+    UINT32 Bitstream;  // Not zero for a stream of IGFX_EXEC_BITSTREAM_VERSION
 
     // Filled in by LayoutStream, in words
     UINT32 FirstWord;  // Where the commands go

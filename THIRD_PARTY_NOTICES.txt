@@ -23,11 +23,16 @@ license texts are included in LICENSE (MS-PL) and the licenses\ directory.
    Built from mesa-fri915 (Mesa 26.3 branch):
    - Core Mesa, i915g, crocus, softpipe, Gallium Nine, and WGL frontend:
      MIT license (licenses\Mesa-MIT.txt)
-   - MPEG-2 decoding on the 4 series follows Intel's VA-API driver
-     (intel-vaapi-driver, src/shaders/mpeg2/vld and src/i965_media*.c):
+   - MPEG-2 and H.264 decoding on the 4 series follows Intel's VA-API driver
+     (https://github.com/intel/intel-vaapi-driver, commit fd727a4e;
+     src/shaders/mpeg2/vld, src/i965_media*.c, src/i965_avc_bsd.c,
+     src/i965_avc_ildb.c, and src/i965_decoder_utils.c). The Direct3D 9
+     driver contains its programs for H.264 prediction and deblocking
+     (src/shaders/h264), and igfxkmd.sys follows the command layouts in
+     src/i965_avc_bsd.c:
      MIT license (licenses\Mesa-MIT.txt)
-     Copyright (c) 2009-2010, 2023 Intel Corporation
-       (Zou Nan hai, Yan Li, Liu Xi bin)
+     Copyright (c) 2006-2012, 2023 Intel Corporation
+       (Xiang Haihao, Zou Nan hai, Yan Li, Liu Xi bin)
    - C11 threads emulation for Windows (src/c11/impl/threads_win32.c):
      Boost Software License 1.0 (licenses\Mesa-BSL-1.0.txt)
    - OpenGL / GLX headers and components:

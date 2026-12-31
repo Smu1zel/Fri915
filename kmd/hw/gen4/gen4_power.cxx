@@ -53,6 +53,7 @@ Notes:
 #include "gen4_regs.hxx"
 #include "gen4_panel.hxx"
 #include "gen4_cursor.hxx"
+#include "gen4_decoder.hxx"
 #include "gen4_dvi.hxx"
 #include "gen4_power.hxx"
 #include "../gen3/gen3_sdvo.hxx"
@@ -198,6 +199,7 @@ static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
     IntelWrite32(Dev, INTEL_REG_IMR, 0xFFFFFFFFu);
     IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
+    Gen4DecoderOff(Dev);
 
     SaveBiosRegs(Dev);
     Dev->SavedPgtblCtl = IntelRead32(Dev, INTEL_REG_PGTBL_CTL);
@@ -285,11 +287,12 @@ VOID Gen4SetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN Ke
     IGFX_LOG_INFO("Power %s in %lu ms", On ? "up" : "down", (ULONG)((End - Start) * 1000 / Frequency.QuadPart));
 }
 
-// Resets this part of the chip. The request goes away when it is done.
+#pragma code_seg(push)
+#pragma code_seg()
+
+// Resets this part of the chip. The request goes away when it is done, which takes far less than a millisecond.
 static BOOLEAN ResetPart(_In_ UCHAR Part)
 {
-    PAGED_CODE();
-
     PCI_SLOT_NUMBER Slot;
     Slot.u.AsULONG = 0;
     Slot.u.bits.DeviceNumber = 2; // The graphics are always here
@@ -306,20 +309,16 @@ static BOOLEAN ResetPart(_In_ UCHAR Part)
 #pragma warning(suppress : 4996)
         HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &Now, GEN3_PCI_RESET, 1);
         if (!(Now & GEN3_PCI_RESET_REQUEST)) return TRUE;
-        PowerSleepMs(1);
+        // Nothing may sleep in a DPC, so there it gets at most 10 ms.
+        if (KeGetCurrentIrql() < DISPATCH_LEVEL) PowerSleepMs(1);
+        else KeStallExecutionProcessor(20);
     }
     return FALSE;
 }
 
-// Everything that runs commands
-static BOOLEAN ResetEngines(_In_ const INTEL_HW_DEVICE* Dev)
+BOOLEAN Gen4ResetDecoder(_In_ const INTEL_HW_DEVICE* Dev)
 {
-    PAGED_CODE();
-
-    if (!ResetPart(GEN4_PCI_RESET_RENDER)) return FALSE;
-    if (!IntelIs4Series(Dev)) return ResetPart(GEN4_PCI_RESET_MEDIA);
-
-    // Here the video unit needs its clock for that, and the register goes back to zero at the end.
+    // The video unit needs its clock for that, and the register goes back to zero at the end.
     IntelWrite32(Dev, GEN4_REG_VDECCLK_GATE_D, IntelRead32(Dev, GEN4_REG_VDECCLK_GATE_D) | GEN4_VDECCLK_DISABLE_VCP);
     IntelPostingRead32(Dev, GEN4_REG_VDECCLK_GATE_D);
     const BOOLEAN Ok = ResetPart(GEN4_PCI_RESET_MEDIA);
@@ -332,6 +331,17 @@ static BOOLEAN ResetEngines(_In_ const INTEL_HW_DEVICE* Dev)
 #pragma warning(suppress : 4996)
     HalSetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &Control, GEN3_PCI_RESET, 1);
     return Ok;
+}
+
+#pragma code_seg(pop)
+
+// Everything that runs commands
+static BOOLEAN ResetEngines(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    if (!ResetPart(GEN4_PCI_RESET_RENDER)) return FALSE;
+    return IntelIs4Series(Dev) ? Gen4ResetDecoder(Dev) : ResetPart(GEN4_PCI_RESET_MEDIA);
 }
 
 NTSTATUS Gen4Reset(_Inout_ INTEL_HW_DEVICE* Dev)

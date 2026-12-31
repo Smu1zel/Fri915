@@ -12,12 +12,21 @@
 // everything that the unit reads, and return to the 3D pipeline before it ends, because the streams of other
 // programs and the kernel driver's own ones expect that pipeline.
 //
+// The same pipeline draws H.264, in two streams for each picture. In the first one the unit starts one thread for
+// each macroblock, following commands that the bitstream engine has written (see gen4_bitstream.hxx). The stream ends with
+// a jump to them. They are not checked, like shaders, because the program can write to them as well. In the second
+// one a single thread starts others that smooth the edges of all macroblocks.
+//
+// A macroblock with intra prediction needs its neighbors, which other threads draw at the same time. The first stream
+// can therefore start one thread before the jump that keeps track of all the others and tells them when to go on.
+//
 // Command layouts follow the 965 and G45 programmer's reference manuals and src/intel/genxml of Mesa.
 #pragma once
 #include "../intel_exec.hxx"
 
 #define GEN4_MI_NOOP 0u
 #define GEN4_MI_BATCH_BUFFER_END 0x05000000u
+#define GEN4_MI_BATCH_JUMP 0x18800180u // MI_BATCH_BUFFER_START without privileges
 
 // What a primitive needs
 #define GEN4_HAS_BASE 1u
@@ -35,6 +44,9 @@
 #define GEN4_FLUSHED 256u           // Nothing happened since the last MI_FLUSH
 #define GEN4_HAS_MEDIA_POINTERS 512u
 #define GEN4_HAS_MEDIA_FENCES 1024u
+#define GEN4_HAS_BLOCK_BASE 2048u   // The data of the macroblocks is not addressed from zero
+#define GEN4_MEDIA_BLOCKS 4096u     // The unit is set up for commands of the bitstream engine
+#define GEN4_MEDIA_THREADS 8192u    // The unit is set up for threads that start others
 #define GEN4_HAS_ALL_MEDIA (GEN4_MEDIA | GEN4_HAS_BASE | GEN4_HAS_CONSTANTS | GEN4_HAS_MEDIA_POINTERS | GEN4_HAS_MEDIA_FENCES)
 
 struct GEN4_EXEC_VALIDATOR
@@ -42,6 +54,7 @@ struct GEN4_EXEC_VALIDATOR
     bool Is4Series;
     bool OwnKernels = false; // Host tests of GDI streams, which have their programs with the tables
     bool HasMedia = false;   // Whether streams may use the media pipeline
+    bool HasBitstream = false; // Whether they may do it for H.264 as well
 
     const UINT32* Words; // Commands, and tables from Tables on
     UINT32 Commands, Tables, StateBytes;
@@ -138,22 +151,39 @@ struct GEN4_EXEC_VALIDATOR
         return vs && vs <= gs && gs <= clip && clip <= sf && sf <= cs;
     }
 
-    // The state of the unit that reads MPEG-2, in the layout of struct i965_vfe_state in Intel's VA-API driver:
+    // The state of the unit that starts the threads, in the layout of struct i965_vfe_state in Intel's VA-API driver:
     // the state of the picture, and that of the unit itself, which leads to one descriptor for each program.
-    bool MediaPointers(UINT32 at) const
+    // Mode gets the bit of the kind of stream, or zero for MPEG-2.
+    bool MediaPointers(UINT32 at, UINT32* mode) const
     {
-        const UINT32 descriptors = 16; // The state of the picture can choose any of them.
         UINT32 picture, unit;
-        // The lowest bit of the first address turns the state of the picture on.
-        if (!Unit(at + 1, 4, 0, &picture) || (Find(at + 1)->Offset & 31) != 1) return false;
         if (!Unit(at + 2, 3, 0, &unit) || (Find(at + 2)->Offset & 31)) return false;
         const UINT32* u = Words + Tables + unit / 4;
-        for (UINT32 i = 0; i < 4; ++i) if (Find(Tables + picture / 4 + i)) return false;
         if (Find(Tables + unit / 4) || Find(Tables + unit / 4 + 1)) return false;
         const UINT32 entries = u[1] >> 9 & 0x7F, threads = (u[1] >> 25) + 1;
-        // No scratch memory, no threads that start others, and the mode for variable-length codes.
-        // The 4 series has 50 threads.
-        if (u[0] != 0x80 || (u[1] & 0x1FF) != 1u << 3 || !entries || threads > 50) return false;
+        // The mode for the codes of MPEG-2, the one for the macroblocks of H.264, or no mode and threads that start others
+        // The threads for macroblocks may want to know their number, which the unit counts from the first one.
+        const UINT32 kind = u[1] & 0x1FF, counted = 2;
+        if (kind == 1u << 3) *mode = 0;
+        else if ((kind & ~counted) == 7u << 3 && HasBitstream) *mode = GEN4_MEDIA_BLOCKS;
+        else if (kind == 1u << 2 && HasBitstream) *mode = GEN4_MEDIA_THREADS;
+        else return false;
+        // The state of the picture or a thread can choose any of these. For H.264 the state maps the first 16 numbers to
+        // others below 16, so the thread that directs the macroblocks has the one behind them.
+        const UINT32 descriptors = *mode == GEN4_MEDIA_BLOCKS ? 17 : 16;
+        // No scratch memory. The 4 series has 50 threads.
+        if (u[0] != (*mode == GEN4_MEDIA_THREADS ? 0u : 0x80u) || !entries || threads > 50) return false;
+        if (*mode == GEN4_MEDIA_THREADS)
+        {
+            if (Find(at + 1) || Words[at + 1]) return false; // There is no state of the picture.
+        }
+        else
+        {
+            // The lowest bit of the first address turns the state of the picture on.
+            const UINT32 words = *mode ? 8 : 4;
+            if (!Unit(at + 1, words, 0, &picture) || (Find(at + 1)->Offset & 31) != 1) return false;
+            for (UINT32 i = 0; i < words; ++i) if (Find(Tables + picture / 4 + i)) return false;
+        }
         const IGFX_EXEC_RELOC* r = Find(Tables + unit / 4 + 2);
         if (!r || r->Buffer != IGFX_EXEC_STATE || (r->Offset & 31) || r->Offset + descriptors * 16 > StateBytes) return false;
         for (UINT32 i = 0; i < descriptors; ++i)
@@ -183,12 +213,17 @@ struct GEN4_EXEC_VALIDATOR
             return n;
         }
         case 0x70000000u: // MEDIA_STATE_POINTERS
-            if (n != 3 || (w[0] & 0xFF00) || !(*has & GEN4_HAS_BASE) || !MediaPointers(at)) return 0;
-            *addresses = Bit(1) | Bit(2);
-            *has |= GEN4_HAS_MEDIA_POINTERS;
-            return n;
-        case 0x71000000u: // MEDIA_OBJECT. One slice, which the unit reads from a buffer.
         {
+            UINT32 mode;
+            if (n != 3 || (w[0] & 0xFF00) || !(*has & GEN4_HAS_BASE) || !MediaPointers(at, &mode)) return 0;
+            *addresses = Bit(1) | Bit(2);
+            *has = (*has & ~(GEN4_MEDIA_BLOCKS | GEN4_MEDIA_THREADS)) | GEN4_HAS_MEDIA_POINTERS | mode;
+            return n;
+        }
+        case 0x71000000u: // MEDIA_OBJECT. One slice of MPEG-2, which the unit reads from a buffer, or one thread
+        {
+            if (*has == (GEN4_HAS_ALL_MEDIA | GEN4_MEDIA_THREADS))
+                return n >= 6 && n <= 20 && !(w[0] & 0xFF00) && w[1] < 16 && !w[2] && !w[3] ? n : 0;
             const IGFX_EXEC_RELOC* r = n == 6 ? Find(at + 3) : 0;
             if (!r || (w[0] & 0xFF00) || w[1] || *has != GEN4_HAS_ALL_MEDIA) return 0;
             if (r->Buffer == IGFX_EXEC_STATE || (r->Flags & IGFX_EXEC_WRITE)) return 0;
@@ -196,6 +231,9 @@ struct GEN4_EXEC_VALIDATOR
             *addresses = Bit(3);
             return n;
         }
+        case 0x71020000u: // MEDIA_OBJECT_PRT. The thread that directs those of the macroblocks, which may have to wait for it
+            if (*has != (GEN4_HAS_ALL_MEDIA | GEN4_HAS_BLOCK_BASE | GEN4_MEDIA_BLOCKS)) return 0;
+            return n >= 5 && n <= 16 && !(w[0] & 0xFF00) && !w[1] && w[2] >> 24 <= 16 && !(w[2] & 0x7FFFFFu) && !w[3] ? n : 0;
         }
         return 0;
     }
@@ -243,6 +281,16 @@ struct GEN4_EXEC_VALIDATOR
         {
         case 0:
             if (w[0] == GEN4_MI_NOOP) return 1;
+            if (w[0] == GEN4_MI_BATCH_JUMP)
+            {
+                // To the commands of the macroblocks. They end the stream, and the kernel driver then selects the 3D pipeline.
+                const IGFX_EXEC_RELOC* r = left == 2 ? Find(at + 1) : 0;
+                if (!r || r->Buffer == IGFX_EXEC_STATE || (r->Offset & 63)) return 0;
+                if ((*has & ~GEN4_FLUSHED) != (GEN4_HAS_ALL_MEDIA | GEN4_HAS_BLOCK_BASE | GEN4_MEDIA_BLOCKS)) return 0;
+                *addresses = Bit(1);
+                *has = 0;
+                return 2;
+            }
             if ((w[0] & ~0x3Fu) != 0x02000000u) return 0;
             *has |= GEN4_FLUSHED; // MI_FLUSH
             return 1;
@@ -312,14 +360,18 @@ struct GEN4_EXEC_VALIDATOR
             *addresses = Bit(1);
             return !(w[0] & 0x100) || Find(at + 1) ? n : 0;
 
-        case 0x61010000u: // STATE_BASE_ADDRESS. The tables are ours, the other two start at zero.
+        case 0x61010000u: // STATE_BASE_ADDRESS. The tables are ours, and the other two start at zero.
         {
             GEN4_FIXED(6);
             if (w[0] & 0xFF00) return 0;
             const IGFX_EXEC_RELOC* r = Find(at + 2);
-            if (w[1] != 1 || w[3] != 1 || !r || r->Buffer != IGFX_EXEC_STATE || r->Offset != 1) return 0;
-            *addresses = Bit(2);
-            *has = (*has | GEN4_HAS_BASE) & ~(GEN4_HAS_POINTERS | GEN4_HAS_TABLES | GEN4_HAS_MEDIA_POINTERS);
+            if (w[1] != 1 || !r || r->Buffer != IGFX_EXEC_STATE || r->Offset != 1) return 0;
+            // Only the bitstream engine counts the data of the macroblocks from the start of their buffer.
+            const IGFX_EXEC_RELOC* data = Find(at + 3);
+            if (data ? !HasBitstream || !(*has & GEN4_MEDIA) || data->Buffer == IGFX_EXEC_STATE || (data->Offset & 4095) != 1 : w[3] != 1) return 0;
+            *addresses = Bit(2) | (data ? Bit(3) : 0);
+            *has = (*has | GEN4_HAS_BASE) & ~(GEN4_HAS_POINTERS | GEN4_HAS_TABLES | GEN4_HAS_MEDIA_POINTERS | GEN4_HAS_BLOCK_BASE);
+            if (data) *has |= GEN4_HAS_BLOCK_BASE;
             return n;
         }
         case 0x61020000u: // STATE_SIP, without a handler

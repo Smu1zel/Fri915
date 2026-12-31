@@ -21,6 +21,7 @@ Environment:
 #include "../intel_gdi_stream.hxx"
 #include "gen4_hw.hxx"
 #include "gen4_exec.hxx"
+#include "gen4_bitstream.hxx"
 #include "gen4_gdi.hxx"
 #include "gen4_render.hxx"
 
@@ -49,9 +50,19 @@ BOOLEAN Gen4FinishStream(_In_ const INTEL_HW_DEVICE* Dev, _Inout_ INTEL_STREAM* 
     PAGED_CODE();
 
     if (Stream->Video != NULL) return FALSE;
+    if (Stream->Bitstream)
+    {
+        GEN4_BITSTREAM_VALIDATOR Validator;
+        if (!Validator.Run(Stream->Words, Stream->Commands, Stream->Relocs, Stream->RelocCount, Stream->Buffers,
+                           Stream->BufferCount, &Stream->BadWord))
+            return FALSE;
+        Gen4EndStream(Stream);
+        return TRUE;
+    }
     GEN4_EXEC_VALIDATOR Validator;
     Validator.Is4Series = IntelIs4Series(Dev);
     Validator.HasMedia = IntelHasMedia(Dev);
+    Validator.HasBitstream = IntelHasBitstream(Dev);
     if (!Validator.Run(Stream->Words, Stream->Commands, Stream->StateWord, Stream->StateWords, Stream->Relocs, Stream->RelocCount,
                        Stream->Buffers, Stream->BufferCount, &Stream->BadWord))
         return FALSE;

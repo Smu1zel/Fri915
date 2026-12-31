@@ -113,6 +113,17 @@ typedef struct _IGFX_EXEC_TABLES
     UINT32 CommandWords;
 } IGFX_EXEC_TABLES;
 
+// V8 is for the bitstream engine of the 4 series, which reads the slices of an H.264 picture. It has the format of
+// V4 with the limits of V7, without tables. The stream runs beside earlier work of the 3D engine, but later work
+// waits for it. So whatever it writes to must not be in use any more. It writes the commands that draw the
+// macroblocks into a buffer, and a V7 stream can end with a jump to them. Needs IGFX_FEATURE_BITSTREAM.
+//
+// Damaged slices can stop the engine for good. The first IGFX_EXEC_BITSTREAM_START words are therefore a stream of their
+// own, which only runs after that has happened: the same picture without any slices, so that the engine makes up all of
+// its macroblocks. It ends with MI_BATCH_BUFFER_END, and zeros fill the rest. The picture itself follows.
+#define IGFX_EXEC_BITSTREAM_VERSION 8u
+#define IGFX_EXEC_BITSTREAM_START 192u
+
 // V6 decodes MPEG-2 macroblocks into three 8-bit planes, with the residuals already
 // transformed. The stream holds only GEN3_MPEG_* commands and no relocations. This record
 // follows it and the kernel builds all other state from it. Needs IGFX_FEATURE_VIDEO.
@@ -176,6 +187,7 @@ typedef struct _IGFX_ADAPTER_STATS
 #define IGFX_FEATURE_SCALED 16u // The screen may show a scaled copy, made whenever the GPU draws
 #define IGFX_FEATURE_STATE 32u // Knows IGFX_EXEC_STATE_VERSION
 #define IGFX_FEATURE_MEDIA 64u // Streams with tables may use the media pipeline to decode MPEG-2
+#define IGFX_FEATURE_BITSTREAM 128u // Knows IGFX_EXEC_BITSTREAM_VERSION, and media streams for H.264
 // Gen 4 and 5: how the memory controller mixes address bits into bit 6 of tiled surfaces, which a processor that
 // reads them has to do as well. IGFX_SWIZZLE_* for X tiles and, four bits further, for Y tiles.
 #define IGFX_FEATURE_SWIZZLE_SHIFT 8u

@@ -35,6 +35,10 @@ VOID Gen4ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev);
 VOID Gen4EnableVSync(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Enable);
 // Refuse new work, and wait for a DPC that may be writing to the ring.
 VOID Gen4StopSubmission(_Inout_ INTEL_HW_DEVICE* Dev);
+// Lets the ring go on as far as nothing has to wait. With FlipLock held.
+VOID Gen4StartRing(_Inout_ INTEL_HW_DEVICE* Dev);
+// Forgets everything in the ring, and what it waited for. The ring has to be off.
+VOID Gen4EmptyRing(_Inout_ INTEL_HW_DEVICE* Dev);
 // Start held work now. Needed whenever a pipe stops, as no interrupt would do it.
 VOID Gen4ReleaseRing(_Inout_ INTEL_HW_DEVICE* Dev);
 
@@ -51,6 +55,9 @@ VOID Gen4PageTableOn(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Control);
 VOID Gen4InitClockGating(_In_ const INTEL_HW_DEVICE* Dev);
 VOID Gen4GetChipsetFlush(_Out_writes_(2) ULONG* Value);
 VOID Gen4RestoreChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev);
+
+// Resets only the bitstream engine of the 4 series. The 3D engine has to be idle. Up to DISPATCH_LEVEL.
+BOOLEAN Gen4ResetDecoder(_In_ const INTEL_HW_DEVICE* Dev);
 
 // ---- Also for Gen 5, whose ring, planes and page table are those of the 4 series ----
 

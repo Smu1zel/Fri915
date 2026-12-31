@@ -70,6 +70,8 @@ struct SIM
     LONGLONG PipeStop[2];   // Gen 4 and 5: a pipe that was turned off runs until then
     UCHAR    Factor;        // Gen 4: of the backlight, in the configuration space
     std::vector<UCHAR> Resets; // Gen 4: the parts, in order
+    PKDPC Timer;               // Runs when a test wants it to
+    bool Busy;                 // Gen 4: the ring does not reach its end.
     bool     Is4;           // The 4 series
     bool     HeadStuck;     // Its ring keeps the old head until it has an address
     int      Senses;        // Looks at VGA since the last answer

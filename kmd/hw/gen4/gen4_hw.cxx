@@ -54,6 +54,7 @@ Notes:
 #include "gen4_timing.hxx"
 #include "gen4_panel.hxx"
 #include "gen4_cursor.hxx"
+#include "gen4_decoder.hxx"
 #include "gen4_dvi.hxx"
 #include "gen4_power.hxx"
 #include "gen4_render.hxx"
@@ -254,8 +255,7 @@ VOID Gen4ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelWrite32(Dev, INTEL_REG_IMR, 0xFFFFFFFFu);
     IntelWrite32(Dev, INTEL_REG_PRB0_CTL, 0);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
-    Gen4ReleaseRing(Dev); // The ring is off. This only forgets the held tail.
-    Dev->RingTail = Dev->RingReady = 0;
+    Gen4EmptyRing(Dev);
     IntelWrite32(Dev, INTEL_REG_PRB0_HEAD, 0);
     IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, 0);
     IntelPostingRead32(Dev, INTEL_REG_PRB0_CTL);
@@ -274,6 +274,8 @@ VOID Gen4ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
                      GEN4_CACHE_NO_PIPELINED_FLUSH << GEN3_MASK_SHIFT | GEN4_CACHE_NO_PIPELINED_FLUSH :
                      GEN4_CACHE_RC_OP_FLUSH << GEN3_MASK_SHIFT);
 
+    Gen4DecoderOn(Dev);
+
     // Laptops: finish writes to memory while the processor sleeps deeply. Without this the fences
     // could stay behind until something else wakes it.
     if (!IntelIs4Series(Dev)) IntelWrite32(Dev, INTEL_REG_MI_ARB_STATE, GEN3_MI_ARB_C3_WRITES << GEN3_MASK_SHIFT | GEN3_MI_ARB_C3_WRITES);
@@ -281,7 +283,7 @@ VOID Gen4ProgramRing(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelWrite32(Dev, INTEL_REG_HWSTAM, GEN4_HWSTAM);
     IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
     Dev->MonitorIrq = FALSE; // Until Gen3WatchMonitors
-    const ULONG Sources = GEN3_IRQ_USER_INTERRUPT | Gen3PipeEvents(Dev);
+    const ULONG Sources = GEN3_IRQ_USER_INTERRUPT | Gen3PipeEvents(Dev) | (Dev->Decoder.Memory != NULL ? GEN4_IRQ_DECODER : 0);
     IntelWrite32(Dev, INTEL_REG_IMR, ~Sources);
     IntelWrite32(Dev, INTEL_REG_IER, Sources);
     IntelPostingRead32(Dev, INTEL_REG_IER);
@@ -301,6 +303,15 @@ VOID Gen4ReadState(_In_ const INTEL_HW_DEVICE* Dev, _Out_ INTEL_GPU_STATE* State
     State->Tail = IntelRead32(Dev, INTEL_REG_PRB0_TAIL);
     if (Dev->ChipInfo->Generation == INTEL_GEN_4) State->Isr = IntelRead32(Dev, INTEL_REG_ISR); // Later chips have it elsewhere
     State->PageErrors = IntelRead32(Dev, INTEL_REG_PGTBL_ER);
+    if (Dev->Decoder.Memory != NULL)
+    {
+        State->DecoderHead = IntelRead32(Dev, GEN4_REG_DECODER_HEAD);
+        State->DecoderTail = IntelRead32(Dev, GEN4_REG_DECODER_TAIL);
+        State->DecoderActhd = IntelRead32(Dev, GEN4_REG_DECODER_ACTHD);
+        State->DecoderIpehr = IntelRead32(Dev, GEN4_REG_DECODER_IPEHR);
+        State->DecoderIpeir = IntelRead32(Dev, GEN4_REG_DECODER_IPEIR);
+        State->DecoderWaits = Dev->Decoder.Count;
+    }
     const ULONG Head = (State->Head & GEN3_RING_HEAD_ADDR_MASK) / sizeof(ULONG);
     for (ULONG i = 0; i < RTL_NUMBER_OF(State->Ring); ++i)
         State->Ring[i] = Dev->RingCpuBase[(Head + 4 - RTL_NUMBER_OF(State->Ring) + i) &
@@ -705,6 +716,7 @@ static NTSTATUS Gen4Init(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_IN
     Gen4DetectOutput(Dev);
     Gen4InitPipes(Dev);
     Gen4CursorInit(Dev);
+    Gen4DecoderInit(Dev);
     return Gen4InitRingBuffer(Dev, Gen4ProgramRing);
 }
 
@@ -725,6 +737,7 @@ static VOID Gen4Cleanup(_Inout_ INTEL_HW_DEVICE* Dev)
         IntelWrite32(Dev, INTEL_REG_IIR, 0xFFFFFFFFu);
         IntelPostingRead32(Dev, INTEL_REG_IER);
     }
+    Gen4DecoderCleanup(Dev);
     Gen4Release(Dev);
 }
 
@@ -1525,10 +1538,26 @@ static __inline BOOLEAN Gen4RingHeld(_In_ const INTEL_HW_DEVICE* Dev)
     return FALSE;
 }
 
-// With FlipLock held. The commands themselves are already in memory.
-static VOID Gen4StartRing(_Inout_ INTEL_HW_DEVICE* Dev)
+// With FlipLock held. The commands themselves are already in memory. The ring goes on up to the first thing that
+// has to wait, for a flip or for the bitstream engine. What was submitted before it must not wait with it, because
+// Windows may not flip before that is done.
+VOID Gen4StartRing(_Inout_ INTEL_HW_DEVICE* Dev)
 {
-    if (!Gen4RingHeld(Dev)) IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, Dev->RingReady & GEN3_RING_TAIL_ADDR_MASK);
+    const ULONG Started = Dev->RingStarted;
+    ULONG Go = (Dev->RingReady - Started) & GEN3_RING_MASK, Place;
+    if (Gen4RingHeld(Dev)) Go = min(Go, (Dev->RingHeldAt - Started) & GEN3_RING_MASK);
+    if (Gen4DecoderHolds(Dev, &Place)) Go = min(Go, (Place - Started) & GEN3_RING_MASK);
+    Dev->RingStarted = (Started + Go) & GEN3_RING_MASK;
+    IntelWrite32(Dev, INTEL_REG_PRB0_TAIL, Dev->RingStarted & GEN3_RING_TAIL_ADDR_MASK);
+}
+
+VOID Gen4EmptyRing(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    const KIRQL OldIrql = Gen4LockFlip(Dev);
+    for (ULONG i = 0; i < Dev->PipeCount; ++i) Dev->Pipes[i].Flip.Held = FALSE;
+    Dev->Decoder.Count = 0;
+    Dev->RingTail = Dev->RingReady = Dev->RingStarted = Dev->RingHeldAt = 0;
+    Gen4UnlockFlip(Dev, OldIrql);
 }
 
 // With FlipLock held. What this pipe waited for has happened.
@@ -1778,7 +1807,8 @@ static BOOLEAN Gen4MustHold(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P,
     return FALSE;
 }
 
-// Starts a stream of a program, and waits until all that it drew is in memory. What the chip remembers
+// Starts a stream of a program, and waits until all that it drew is in memory. Streams that decode H.264 end
+// in the media pipeline, and what follows expects the other one. What the chip remembers
 // of other streams goes first. That takes a while, and the only way to wait for it are writes and
 // many more flushes, as in Linux.
 static VOID Gen4EmitStream(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Address)
@@ -1797,7 +1827,7 @@ static VOID Gen4EmitStream(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Address)
     Gen4RingEmit(Dev, GEN3_MI_BATCH_BUFFER_START | GEN4_MI_BATCH_NON_SECURE);
     Gen4RingEmit(Dev, Address);
     Gen4RingEmit(Dev, GEN3_MI_FLUSH);
-    Gen4RingEmit(Dev, GEN3_MI_NOOP);
+    Gen4RingEmit(Dev, Dev->Decoder.Memory != NULL ? GEN4_PIPELINE_SELECT_3D : GEN3_MI_NOOP);
 }
 
 // QWORD-aligned fence write to HWS_PGA + MI_USER_INTERRUPT
@@ -1818,7 +1848,7 @@ NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_
     {
         return STATUS_DEVICE_NOT_READY;
     }
-    const bool Exec = Blt && Blt->RenderOp == INTEL_RENDER_EXEC;
+    const bool Exec = Blt && Blt->RenderOp == INTEL_RENDER_EXEC, Bitstream = Exec && Blt->Bitstream;
     // The core offers nothing of this kind here. If it comes anyway, then only its fence counts.
     if (Blt && !Exec && (Blt->RenderOp || Blt->Copy == INTEL_BLT_STRETCH))
     {
@@ -1843,7 +1873,7 @@ NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_
     for (ULONG Spin = 0; ; ++Spin)
     {
         const ULONG Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
-        if (Head < GEN3_RING_SIZE && Gen3FreeBytes(Head, Dev->RingTail) >= Bytes + Pad) break;
+        if (Head < GEN3_RING_SIZE && Gen3FreeBytes(Head, Dev->RingTail) >= Bytes + Pad && (!Bitstream || Gen4DecoderHasRoom(Dev))) break;
         if (Spin == 1000 && Gen4RingHeld(Dev))
         {
             Gen4ReleaseRing(Dev); // Held work fills the ring. Better a flash than a stop.
@@ -1859,8 +1889,10 @@ NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_
         KeStallExecutionProcessor(1);
     }
 
+    const ULONG Begin = Dev->RingTail;
     for (ULONG i = 0; i < Pad; i += 4) Gen4RingEmit(Dev, GEN3_MI_NOOP);
-    if (Exec) Gen4EmitStream(Dev, Blt->ExecAddress);
+    if (Bitstream) {} // It runs in the other ring. This one gets its fence.
+    else if (Exec) Gen4EmitStream(Dev, Blt->ExecAddress);
     else if (Blt && Blt->Count)
     {
         // The blitter takes the same commands as on Gen 3.
@@ -1881,10 +1913,13 @@ NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_
     if (Dev->ChipsetFlushPage != NULL) WRITE_REGISTER_ULONG(Dev->ChipsetFlushPage, 1);
     const KIRQL FlipIrql = Gen4LockFlip(Dev);
     Dev->RingReady = Dev->RingTail;
+    if (Bitstream) Gen4DecoderStart(Dev, Blt->ExecAddress, Begin);
+    if (!Gen4RingHeld(Dev)) Dev->RingHeldAt = Begin;
     for (ULONG i = 0; i < Dev->PipeCount; ++i)
         if (Gen4MustHold(Dev, &Dev->Pipes[i], Blt)) Dev->RingHolds++;
     Gen4StartRing(Dev);
     Gen4UnlockFlip(Dev, FlipIrql);
+    if (Bitstream) Gen4DecoderWatch(Dev);
     KeReleaseSpinLock(&Dev->RingLock, OldIrql);
     return STATUS_SUCCESS;
 }
@@ -1934,7 +1969,8 @@ static BOOLEAN Gen4HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
     }
 
     ULONG Iir = IntelRead32(Dev, INTEL_REG_IIR);
-    Iir &= GEN3_IRQ_USER_INTERRUPT | Gen3PipeEvents(Dev) | (Dev->MonitorIrq ? GEN3_IRQ_HOTPLUG : 0);
+    Iir &= GEN3_IRQ_USER_INTERRUPT | Gen3PipeEvents(Dev) | (Dev->MonitorIrq ? GEN3_IRQ_HOTPLUG : 0) |
+           (Dev->Decoder.Memory != NULL ? GEN4_IRQ_DECODER : 0);
     if (Iir == 0)
     {
         return FALSE;
@@ -1970,6 +2006,13 @@ static BOOLEAN Gen4HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
     IntelWrite32(Dev, INTEL_REG_IIR, Iir);
     IntelPostingRead32(Dev, INTEL_REG_IIR);
 
+    if (Iir & GEN4_IRQ_DECODER)
+    {
+        // The main ring may have waited for this.
+        KeAcquireSpinLockAtDpcLevel(&Dev->FlipLock);
+        Gen4StartRing(Dev);
+        KeReleaseSpinLockFromDpcLevel(&Dev->FlipLock);
+    }
     if (Iir & GEN3_IRQ_USER_INTERRUPT)
     {
         Dev->IrqCount++;

@@ -114,10 +114,23 @@ static __inline ULONG Gen4TableBytes(_In_ ULONG PgtblCtl)
 #define GEN4_CACHE_NO_PIPELINED_FLUSH   (1u << 8) // 4 series: a flush in the pipeline can hang the render cache
 #define GEN4_HWSTAM                     0xFFFFEFFEu
 
+// 4 series: the bitstream engine for H.264 and VC-1, see gen4_decoder.hxx. Its ring works like the main one.
+#define GEN4_REG_DECODER_TAIL           0x04030
+#define GEN4_REG_DECODER_HEAD           0x04034
+#define GEN4_REG_DECODER_START          0x04038
+#define GEN4_REG_DECODER_CTL            0x0403C
+#define GEN4_REG_DECODER_IPEIR          0x04064
+#define GEN4_REG_DECODER_IPEHR          0x04068
+#define GEN4_REG_DECODER_ACTHD          0x04074
+#define GEN4_REG_DECODER_HWS_PGA        0x04080
+#define GEN4_IRQ_DECODER                (1u << 25) // Its MI_USER_INTERRUPT, in IIR
+#define GEN4_GTT_DECODER_OFFSET         (GEN3_GTT_RING_OFFSET + GEN3_RING_SIZE) // Two pages
+
 // Commands around a stream of a program
 #define GEN4_MI_FLUSH_PROGRAMS          (1u << 1) // In MI_FLUSH: forget shaders and state that the chip has cached
 #define GEN4_MI_FLUSH_POINTERS          (1u << 5) // 4 series: and where the state was
 #define GEN4_MI_BATCH_NON_SECURE        (1u << 8) // In MI_BATCH_BUFFER_START. Gen 3 has it in the address.
+#define GEN4_PIPELINE_SELECT_3D         0x69040000u // 4 series
 #define GEN4_PIPE_CONTROL_WRITE         0x7A004002u // Writes a QWORD when all before it is done
 #define GEN4_PIPE_CONTROL_GTT           (1u << 2)
 #define GEN4_HWS_SCRATCH_INDEX          0x40u     // In the status page. Nobody reads it.

@@ -228,6 +228,31 @@ typedef struct _INTEL_HW_OPS
                               _Out_ INTEL_GDI_STREAM* Stream);
 } INTEL_HW_OPS;
 
+// A place in the main ring that has to wait for a stream of the bitstream engine
+struct INTEL_DECODER_WAIT
+{
+    ULONG   Sequence, Place;
+    ULONG   Address;  // Of the stream
+    BOOLEAN Repaired; // The engine has stopped in it, and runs its first part instead.
+};
+
+// The bitstream engine of the 4 series, see gen4/gen4_decoder.hxx
+#define INTEL_DECODER_STREAMS 32u // That can wait or run. Windows never queues that many.
+struct INTEL_DECODER
+{
+    volatile ULONG*    Memory;   // Its status page and its ring. NULL if there is no engine.
+    ULONG              Tail;
+    ULONG              Sequence; // Of the last stream
+    INTEL_DECODER_WAIT Waits[INTEL_DECODER_STREAMS]; // A queue with Count entries from First on
+    ULONG              First, Count;
+    // Looks after the engine while there is something in the queue
+    KTIMER             Timer;
+    KDPC               Dpc;
+    BOOLEAN            Watched;
+    ULONG              SeenSequence, SeenAddress; // Where the engine was the last time
+    ULONG              Still;                     // How often it was at the same place
+};
+
 // What the GPU was doing when it stopped
 struct INTEL_GPU_STATE
 {
@@ -236,6 +261,7 @@ struct INTEL_GPU_STATE
     ULONG Ring[32];     // Up to four words after the head
     ULONG BatchAddress; // Of the last batch that the ring started before the head
     ULONG Batch[2048];
+    ULONG DecoderHead, DecoderTail, DecoderActhd, DecoderIpehr, DecoderIpeir, DecoderWaits; // Zero without this engine
 };
 
 // One picture: a pipe, the plane that feeds it, and its pointer. Its number is that of the
@@ -400,6 +426,9 @@ typedef struct _INTEL_HW_DEVICE
     KSPIN_LOCK             FlipLock;        // Taken at HIGH_LEVEL outside the interrupt handler, after RingLock
     ULONG                  LateFlips;
     ULONG                  RingReady;       // Tail to write when held work may start
+    ULONG                  RingStarted;     // Gen 4: tail that was written last
+    ULONG                  RingHeldAt;      // Gen 4: where the work begins that waits for a flip
+    INTEL_DECODER          Decoder;         // Gen 4
     ULONG                  RingHolds;
     // Private surfaces that fast fullscreen programs are shown from. One pipe can have them.
     FAST_MUTEX             ShadowMutex;
@@ -488,6 +517,12 @@ static __inline bool IntelHasStateStreams(_In_ const INTEL_HW_DEVICE* Dev)
 static __inline bool IntelHasMedia(_In_ const INTEL_HW_DEVICE* Dev)
 {
     return IntelIs4Series(Dev) && IntelHasStateStreams(Dev);
+}
+
+// Whether there is a ring for the bitstream engine, which reads H.264
+static __inline bool IntelHasBitstream(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return IntelHasMedia(Dev) && Dev->Decoder.Memory != NULL;
 }
 
 // GDI acceleration, in the same kind of streams as the programs' ones
