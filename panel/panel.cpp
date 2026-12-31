@@ -614,17 +614,25 @@ static void ReadModePage()
     ComboBox_SetCurSel(Bits, Current.dmBitsPerPel == 16);
     FillRates(Page, Current.dmDisplayFrequency);
 
+    // Other monitors get a signal of each size and scale it by themselves.
+    const bool Fixed = d && (d->Now.State & IGFX_DISPLAY_FIXED);
+    const HWND Scaling = GetDlgItem(Page, IDC_SCALING);
+    if (!ComboBox_GetCount(Scaling))
+        for (const wchar_t* Name : { L"Keep the aspect ratio", L"Fill the screen", L"Original size" }) ComboBox_AddString(Scaling, Name); // As IGFX_SCALE_*
+    ComboBox_SetCurSel(Scaling, d ? d->Now.Settings.Scaling : IGFX_SCALE_ASPECT);
+    for (int Id : { IDC_SCALING, IDC_SCALING_TEXT }) ShowWindow(GetDlgItem(Page, Id), Fixed ? SW_SHOW : SW_HIDE);
+
     ListBox_ResetContent(Own);
     const bool Tv = d && d->Now.Port == IGFX_PORT_TV;
     for (UINT32 i = 0; d && i < d->Now.Settings.Count; ++i) ListBox_AddString(Own, Describe(d->Now.Settings.Modes[i]).c_str());
     if (d) ListBox_SetCurSel(Own, FindTiming(d->Now.Settings, d->Now.Timing));
-    for (int Id : { IDC_RESOLUTION, IDC_RATE, IDC_BITS }) Enable(Page, Id, Shown);
+    for (int Id : { IDC_RESOLUTION, IDC_RATE, IDC_BITS, IDC_SCALING }) Enable(Page, Id, Shown);
     Enable(Page, IDC_NEW, Shown && !Tv);
     Enable(Page, IDC_OWN, Shown && !Tv);
 
     for (int Id : { IDC_EDIT, IDC_REMOVE }) Enable(Page, Id, Shown && !Tv && ListBox_GetCurSel(Own) >= 0);
     Say(Page, IDC_HINT, Tv ? L"The signal of a TV follows its standard. See the TV page." :
-        d && d->Now.State & IGFX_DISPLAY_FIXED ? L"This screen always gets the same signal, and other resolutions are scaled to it." : L"Windows lists them together with the others.");
+        Fixed ? L"This screen always gets the same signal, and other resolutions are scaled to it." : L"Windows lists them together with the others.");
 }
 
 static void ReadSizePage();
@@ -660,6 +668,9 @@ static INT_PTR CALLBACK ModeProc(HWND Page, UINT Message, WPARAM w, LPARAM)
             Changed();
             return TRUE;
         }
+        case IDC_SCALING:
+            if (HIWORD(w) == CBN_SELCHANGE) Changed();
+            return TRUE;
         case IDC_OWN:
             if (HIWORD(w) == LBN_SELCHANGE) for (int Id : { IDC_EDIT, IDC_REMOVE }) Enable(Page, Id, Index >= 0);
             if (HIWORD(w) == LBN_DBLCLK && Index >= 0) EditTiming(Index, d->Now.Settings.Modes[Index], METHOD_MANUAL);
@@ -739,7 +750,7 @@ static void ShowSizePage()
     if (!Can)
     {
         Say(Page, IDC_OFFSET, L"");
-        Say(Page, IDC_RESULT, !d ? L"" : d->Now.Port == IGFX_PORT_TV ? L"See the TV page." : L"Not possible with this screen.");
+        Say(Page, IDC_RESULT, !d ? L"" : d->Now.Port == IGFX_PORT_TV ? L"See the TV page." : d->Now.State & IGFX_DISPLAY_FIXED ? L"See the scaling options on the Resolution page." : L"Not possible with this screen.");
     }
     else
     {
@@ -1444,6 +1455,8 @@ static WHAT Collect(CHANGE* c, const wchar_t** Why)
             c->Hz = (double)ChoiceData(Pages[PAGE_MODE], IDC_RATE);
         }
     }
+    if (d.Now.State & IGFX_DISPLAY_FIXED) c->Settings.Scaling = Choice(Pages[PAGE_MODE], IDC_SCALING);
+    if (c->Settings.Scaling != d.Now.Settings.Scaling) What = WHAT_SIGNAL;
     if (d.Now.Port == IGFX_PORT_TV) c->Tv = PickedTv();
     c->Saving = PickedSaving();
     if (memcmp(&c->Tv, &d.Now.Tv, sizeof(c->Tv)) || memcmp(&c->Saving, &d.Now.Saving, sizeof(c->Saving))) What = WHAT_SIGNAL;

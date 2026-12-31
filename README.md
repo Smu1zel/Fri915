@@ -19,7 +19,7 @@ With the advent of new artificial intelligence technologies, could a small team 
 * The GMA 900 has a WDDM driver! No more XPDM, and Windows 8-11 work as well.
 * Full OpenGL 2.1 support, thanks to Mesa's i915g. Proprietary is stuck on 1.4.
 * A complete, custom DirectX 9 UMD, through a fork of the Gallium Nine state tracker that's been ported to Mesa 26.3.
-* A control panel, with resolution, color (also for red, green, and blue separately), TV, and overscan settings on all supported outputs, not just analog television ones. It can also adjust the colors of videos, and set vertical sync and anisotropic filtering for all 3D programs or for a single one. Red lines and arrows mark the edges of the picture while its size is adjusted. It fits the small screens of netbooks and appears in the modern right-click menu of the desktop on Windows 11 (22H2 and later).
+* A control panel, with resolution, color (also for red, green, and blue separately), TV, and overscan settings on all supported outputs, not just analog television ones. It can also adjust the colors of videos, and set vertical sync and anisotropic filtering for all 3D programs or for a single one. On laptop screens, you can choose whether smaller resolutions keep their aspect ratio, fill the screen, or stay at their original size. Red lines and arrows mark the edges of the picture while its size is adjusted. It fits the small screens of netbooks and appears in the modern right-click menu of the desktop on Windows 11 (22H2 and later).
 * GDI acceleration on Windows 7 and later, thanks to WDDM 1.1. Proprietary lacks this completely.
 * Hardware cursor.
 * The resolutions and refresh rates that a monitor lists in its EDID, including the 75/85 Hz modes of CRTs.
@@ -53,7 +53,7 @@ The graphics in the first Core i3, i5, i7, Pentium, and Celeron processors with 
 * **Duplicated (cloned) displays:** Both monitors must share a single timing rather than running independent timings per output.
 * **No HDMI audio:** HDMI add-in cards are driven as DVI (video works, audio does not).
 * **Uncommon outputs & TV standards:** Secondary SDVO VGA/LVDS cards, dual add-in cards, and PAL-M / PAL-N / NTSC 4.43 TV formats are not supported yet.
-* **Control panel:** Laptop panel scaling options, saved profiles, and interlaced modes are not yet implemented. Vertical sync cannot be turned off for Direct3D programs, because Windows does not allow the driver to do that.
+* **Control panel:** Saved profiles and interlaced modes are not yet implemented. Vertical sync cannot be turned off for Direct3D programs, because Windows does not allow the driver to do that.
 * **Frame Buffer Compression:** Not out-of-scope, but would require extensive refactoring to work.
 * **Hybrid graphics (Optimus / switchable GPUs) & ambient light sensors:** Unable to test, and requires reverse-engineering undocumented Intel-Nvidia interfaces.
 

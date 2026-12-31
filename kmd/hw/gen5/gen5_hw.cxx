@@ -313,7 +313,7 @@ static VOID Gen5ShowColors(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
 // the blanking, so the fitter makes them.
 static GEN5_FIT Gen5FitOf(_In_ const INTEL_DISPLAY_TIMING* Timing, _In_opt_ const INTEL_DISPLAY_TIMING* Panel)
 {
-    if (Panel) return Gen5FitPanel(Timing->HActive, Timing->VActive, Panel->HActive, Panel->VActive);
+    if (Panel) return Gen5FitPanel(Timing->HActive, Timing->VActive, Panel->HActive, Panel->VActive, Timing->Scaling);
     if (!(Timing->Left | Timing->Right | Timing->Top | Timing->Bottom)) return {};
     return Gen5Window(Timing->Left, Timing->Top, Timing->HActive, Timing->VActive);
 }
@@ -349,7 +349,7 @@ static BOOLEAN Gen5HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIP
            m->VActive == t->VActive && m->VSyncStart == t->VSyncStart && m->VSyncEnd == t->VSyncEnd && m->VTotal == t->VTotal &&
            m->HSyncPositive == t->HSyncPositive && m->VSyncPositive == t->VSyncPositive &&
            m->Left == t->Left && m->Right == t->Right && m->Top == t->Top && m->Bottom == t->Bottom &&
-           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && Gen4PipeRuns(Dev, P) &&
+           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && m->Scaling == t->Scaling && Gen4PipeRuns(Dev, P) &&
            (IntelRead32(Dev, Gen5DpllReg(P->PipeB)) & GEN3_DPLL_VCO_ENABLE) &&
            IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC)) ==
                (((P->ScreenWidth - 1) << 16) | (P->ScreenHeight - 1));

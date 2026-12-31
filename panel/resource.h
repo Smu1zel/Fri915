@@ -26,7 +26,9 @@
 #define IDC_NEW          214
 #define IDC_EDIT         215
 #define IDC_REMOVE       216
+#define IDC_SCALING_TEXT 217
 #define IDC_HINT         218
+#define IDC_SCALING      219
 
 #define IDC_PREVIEW      230
 #define IDC_LEFT         231

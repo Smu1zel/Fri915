@@ -393,6 +393,11 @@ VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, 
         Modes->List[Slot] = m;
         IGFX_LOG_INFO("Custom mode %lux%lu @ %lu Hz, %lu kHz", m.HActive, m.VActive, IntelHwRefreshRate(&m), m.PixelClockKHz);
     }
+    // The mode of the screen itself needs no scaling. Without this value there, another choice does not
+    // interrupt its picture.
+    for (ULONG i = 0; Only && i < Modes->Count; ++i)
+        if (Modes->List[i].HActive != Only->HActive || Modes->List[i].VActive != Only->VActive)
+            Modes->List[i].Scaling = (UCHAR)Settings->Scaling;
 }
 
 BOOLEAN IntelHwSetTv(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const IGFX_TV_SETTINGS* Settings)

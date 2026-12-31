@@ -375,19 +375,18 @@ VOID Gen4PanelDark(_Inout_ INTEL_HW_DEVICE* Dev)
     IntelPostingRead32(Dev, INTEL_REG_LVDS);
 }
 
-VOID Gen4PanelPort(_In_ const INTEL_HW_DEVICE* Dev)
+VOID Gen4PanelPort(_In_ const INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Border)
 {
     PAGED_CODE();
 
-    IntelWrite32(Dev, INTEL_REG_LVDS, Dev->PanelPort);
+    IntelWrite32(Dev, INTEL_REG_LVDS, Dev->PanelPort | (Border ? GEN3_LVDS_BORDER : 0));
     IntelPostingRead32(Dev, INTEL_REG_LVDS);
 }
 
-VOID Gen4PanelFit(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Width, _In_ ULONG Height)
+VOID Gen4PanelFit(_In_ const INTEL_HW_DEVICE* Dev, _In_ const GEN3_PANEL_FIT* Fit)
 {
     PAGED_CODE();
 
-    IntelWrite32(Dev, INTEL_REG_PFIT_CONTROL,
-                 Gen4FitPanel(Width, Height, Dev->PanelTiming.HActive, Dev->PanelTiming.VActive, Gen4PanelOnPipeB(Dev)));
+    IntelWrite32(Dev, INTEL_REG_PFIT_CONTROL, Fit->Control);
     IntelPostingRead32(Dev, INTEL_REG_PFIT_CONTROL);
 }

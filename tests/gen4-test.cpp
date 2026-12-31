@@ -118,7 +118,21 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
     else if (Dvi) Check(Clock > 99000 && Clock < 201000 && (Reg(p.Dpll) >> 30 & 1), "clock of the link", Clock);
     else Check(Times == 1 && !(Reg(p.Dpll) >> 30 & 1), "no link");
     Check(!(Reg(p.Md) & ~0x3F00u), "multiplier register");
-    CheckTiming(p, t);
+    const bool Centered = Panel && m.Scaling == IGFX_SCALE_CENTER;
+    if (Centered)
+    {
+        // The borders and the picture together have the size of the panel, and the line has its length.
+        const ULONG h = Reg(p.HTotal), hb = Reg(p.HTotal + 4), hs = Reg(p.HTotal + 8), v = Reg(p.HTotal + 12), vb = Reg(p.HTotal + 16), vs = Reg(p.HTotal + 20);
+        Check(h == ((t.HTotal - 1) << 16 | (m.HActive - 1)) && v == ((t.VTotal - 1) << 16 | (m.VActive - 1)), "totals around a centered picture", h, v);
+        Check(t.HTotal - 1 - (hb >> 16) + (hb & 0xFFFF) + 1 == t.HActive && t.VTotal - 1 - (vb >> 16) + (vb & 0xFFFF) + 1 == t.VActive, "borders", hb, vb);
+        Check((hs & 0xFFFF) >= (hb & 0xFFFF) && hs >> 16 <= hb >> 16 && (vs & 0xFFFF) >= (vb & 0xFFFF) && vs >> 16 <= vb >> 16, "sync in blanking", hs, vs);
+        Check(Reg(LVDS) >> 15 & 1, "borders on the link", Reg(LVDS));
+    }
+    else
+    {
+        CheckTiming(p, t);
+        if (Panel) Check(!(Reg(LVDS) >> 15 & 1), "no borders on the link", Reg(LVDS));
+    }
     Check(Reg(p.Src) == ((m.HActive - 1) << 16 | (m.VActive - 1)), "size of the pipe");
     Check(Reg(p.Size) == ((m.VActive - 1) << 16 | (m.HActive - 1)) && !Reg(p.Pos), "size of the plane");
     Check((Reg(p.Cntr) >> 24 & 3) == b, "pipe of the plane");
@@ -153,9 +167,10 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
         const ULONG l = Reg(LVDS), f = Reg(PFIT);
         Check((l >> 31) && (l >> 30 & 1) == b && (Reg(PP) & 1), "panel on");
         const bool Same = m.HActive == t.HActive && m.VActive == t.VActive;
-        Check((f >> 31) == (Same ? 0u : 1u) && (Same || (f >> 29 & 3) == b), "fitter", f);
+        const bool Off = Same || Centered;
+        Check((f >> 31) == (Off ? 0u : 1u) && (Off || (f >> 29 & 3) == b), "fitter", f);
         const LONG Wide = (LONG)(t.HActive * m.VActive) - (LONG)(m.HActive * t.VActive);
-        if (!Same) Check((f >> 26 & 7) == (Wide > 0 ? 2u : Wide < 0 ? 3u : 0u), "bars", f >> 26 & 7);
+        if (!Off) Check((f >> 26 & 7) == (m.Scaling == IGFX_SCALE_STRETCH ? 0u : Wide > 0 ? 2u : Wide < 0 ? 3u : 0u), "bars", f >> 26 & 7);
         Check((Reg(PWM) & 0xFFFF) != 0, "light");
     }
     Check((Dev.PortsOn & Ports) == Ports, "ports on");
@@ -273,10 +288,18 @@ static void Startup(USHORT Chip)
     NoFaults();
 }
 
-static void AllModes(ULONG Pipe, ULONG Ports, const UCHAR* Edid)
+static void AllModes(ULONG Pipe, ULONG Ports, const UCHAR* Edid, UINT32 Scaling = IGFX_SCALE_ASPECT)
 {
     INTEL_MODES Modes;
     IntelHwSetupModes(&Dev, Pipe, Edid, &Modes);
+    const IGFX_MONITOR_SETTINGS Own = { 0, {}, Scaling };
+    IntelHwAddCustomModes(&Dev, Pipe, &Own, &Modes);
+    for (ULONG i = 0; i < Modes.Count; ++i)
+    {
+        const INTEL_DISPLAY_TIMING& m = Modes.List[i];
+        const bool Smaller = Ports == INTEL_PORT_PANEL && (m.HActive != Dev.PanelTiming.HActive || m.VActive != Dev.PanelTiming.VActive);
+        Check(m.Scaling == (Smaller ? Scaling : 0), "scaling only of smaller modes", m.HActive, m.Scaling);
+    }
     Check(Modes.Count > 2, "modes", Modes.Count);
     for (ULONG i = 0; i < Modes.Count; ++i) for (ULONG Bits = 16; Bits <= 32; Bits += 16)
     {
@@ -355,7 +378,18 @@ static void Outputs(USHORT Chip)
         const ULONG b = What & PANEL_A ? 0 : 1;
         Check(Dev.Pipes[0].PipeB == (BOOLEAN)b, "pipe of the panel");
         Check(Near(Dev.PanelTiming.PixelClockKHz, What == PANEL_DARK ? 108000 : 93428, 0.02), "its clock", Dev.PanelTiming.PixelClockKHz);
-        AllModes(0, INTEL_PORT_PANEL, What == PANEL_DARK ? Digital : NULL);
+        for (UINT32 Scaling = 0; Scaling <= IGFX_SCALE_CENTER; ++Scaling) AllModes(0, INTEL_PORT_PANEL, What == PANEL_DARK ? Digital : NULL, Scaling);
+        // Another choice reaches the panel at once, and the picture stays.
+        INTEL_DISPLAY_TIMING m = With(Dev.PanelTiming);
+        m.HActive = 640; m.VActive = 480;
+        Check(Set(0, INTEL_PORT_PANEL, m), "small mode");
+        Show(0, Dev.VidMmApertureOffset + 0x5000, m.Pitch);
+        for (UCHAR Scaling : { IGFX_SCALE_CENTER, IGFX_SCALE_STRETCH, IGFX_SCALE_ASPECT })
+        {
+            m.Scaling = Scaling;
+            Check(NT_SUCCESS(IntelHwRetime(&Dev, 0, &m)) && Reg(Pipes[b].Cntr) >> 31, "other scaling", Scaling);
+            CheckPicture(0, INTEL_PORT_PANEL, m);
+        }
         Check(!Set(0, INTEL_PORT_VGA, With(Dev.PanelTiming)), "nothing else");
         IntelHwSetOutput(&Dev, INTEL_PORT_PANEL, FALSE);
         Check(!(Reg(PP) & 1) && !(Reg(PWM) & 0xFFFF), "panel off");
@@ -1291,9 +1325,15 @@ static void Formulas()
     Check(Gen4SleepLevels(350000, 2560, 2720, &Plane, &Pointer) && Plane == 265, "levels for a fast clock", Plane);
     Check(!Gen4SleepLevels(0, 1920, 2200, &Plane, &Pointer) && !Plane && !Pointer, "no levels without a clock");
     Check(Gen4PixelMultiplier(1) == 0 && Gen4PixelMultiplier(2) == 0x100 && Gen4PixelMultiplier(4) == 0x300, "multiplier");
-    Check(Gen4FitPanel(1280, 800, 1280, 800, FALSE) == 0, "whole panel");
-    Check(Gen4FitPanel(1024, 768, 1280, 800, FALSE) == 0x88000000 && Gen4FitPanel(1280, 720, 1280, 800, TRUE) == 0xAC000000, "bars");
-    Check(Gen4FitPanel(640, 400, 1280, 800, FALSE) == 0x80000000, "same shape");
+    auto Fit = [](ULONG Width, ULONG Height, ULONG Scaling, BOOLEAN PipeB)
+    {
+        GEN3_PIPE_TIMING t = Gen3PipeTiming({ 71000, 1280, 1328, 1360, 1440, 800, 803, 809, 823 });
+        return Gen4FitPanel(Width, Height, Scaling, PipeB, &t).Control;
+    };
+    Check(Fit(1280, 800, IGFX_SCALE_ASPECT, FALSE) == 0, "whole panel");
+    Check(Fit(1024, 768, IGFX_SCALE_ASPECT, FALSE) == 0x88000000 && Fit(1280, 720, IGFX_SCALE_ASPECT, TRUE) == 0xAC000000, "bars");
+    Check(Fit(640, 400, IGFX_SCALE_ASPECT, FALSE) == 0x80000000 && Fit(1024, 768, IGFX_SCALE_STRETCH, TRUE) == 0xA0000000, "no bars");
+    Check(Fit(1024, 768, IGFX_SCALE_CENTER, FALSE) == 0, "not scaled");
     // Both parts of the light together, for every level of some panels
     for (ULONG Max : { 1u, 100u, 0x1234u, 0x7FFFu }) for (int Combined = 0; Combined < 2; ++Combined)
     {

@@ -1030,7 +1030,7 @@ static BOOLEAN Gen4HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIP
            m->VActive == t->VActive && m->VSyncStart == t->VSyncStart && m->VSyncEnd == t->VSyncEnd && m->VTotal == t->VTotal &&
            m->HSyncPositive == t->HSyncPositive && m->VSyncPositive == t->VSyncPositive &&
            m->Left == t->Left && m->Right == t->Right && m->Top == t->Top && m->Bottom == t->Bottom &&
-           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && Gen4PipeRuns(Dev, P) &&
+           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && m->Scaling == t->Scaling && Gen4PipeRuns(Dev, P) &&
            (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_DPLL_A)) & GEN3_DPLL_VCO_ENABLE) &&
            IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC)) ==
                (((P->ScreenWidth - 1) << 16) | (P->ScreenHeight - 1));
@@ -1188,7 +1188,9 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     // A panel gets its own timing in every mode, and the fitter fills it.
     const INTEL_DISPLAY_TIMING* Link = Panel ? &Dev->PanelTiming : Timing;
     if (Timing->HActive > Link->HActive || Timing->VActive > Link->VActive) return STATUS_NOT_SUPPORTED;
-    const GEN3_PIPE_TIMING Wire = Gen3PipeTiming(*Link);
+    GEN3_PIPE_TIMING Wire = Gen3PipeTiming(*Link);
+    GEN3_PANEL_FIT Fit = {};
+    if (Panel) Fit = Gen4FitPanel(Timing->HActive, Timing->VActive, Timing->Scaling, Gen4PanelOnPipeB(Dev), &Wire);
     const BOOLEAN BiosClock = Panel && Dev->PanelDpll;
     if (Link->PixelClockKHz > Dev->CoreClockKHz * 9 / 10 && !Panel) return STATUS_NOT_SUPPORTED;
     const BOOLEAN OwnPort = Sdvo && Dev->DviPins;
@@ -1271,7 +1273,7 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     KeStallExecutionProcessor(150);
 
     // The PLL works differently for a panel, so its port has to be on first.
-    if (Panel) Gen4PanelPort(Dev);
+    if (Panel) Gen4PanelPort(Dev, Fit.Border);
     IntelWrite32(Dev, Dpll, DpllVal);
     IntelPostingRead32(Dev, Dpll);
     KeStallExecutionProcessor(150);
@@ -1298,7 +1300,7 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
         Gen3SdvoProgram(Dev, P->PipeB, &Whole, Multiplier);
         Gen4SdvoPort(Dev, P->PipeB, &Whole);
     }
-    if (Panel) Gen4PanelFit(Dev, Timing->HActive, Timing->VActive);
+    if (Panel) Gen4PanelFit(Dev, &Fit);
     Gen4SetFifo(Dev, P, Timing, Link);
 
     // 6. Enable the pipe

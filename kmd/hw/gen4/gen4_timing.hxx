@@ -41,16 +41,19 @@ inline ULONG Gen4PixelMultiplier(ULONG Multiplier)
     return (Multiplier - 1) << 8;
 }
 
-// The fitter finds the ratio by itself and adds the bars, so the pipe always keeps the timing of
-// the panel. Zero if the picture has the size of the panel.
-inline ULONG Gen4FitPanel(ULONG Width, ULONG Height, ULONG PanelWidth, ULONG PanelHeight, BOOLEAN PipeB)
+// The fitter finds the ratio by itself and adds the bars, so the pipe keeps the timing of the panel. Only
+// a picture that is not scaled needs borders of the pipe. The fitter is off for that and for a picture
+// with the size of the panel.
+inline GEN3_PANEL_FIT Gen4FitPanel(ULONG Width, ULONG Height, ULONG Scaling, BOOLEAN PipeB, GEN3_PIPE_TIMING* t)
 {
-    if (Width == PanelWidth && Height == PanelHeight) return 0;
-    const ULONG On = 1u << 31 | (PipeB ? 1u << 29 : 0);
-    const ULONG Wide = PanelWidth * Height, High = Width * PanelHeight;
-    if (Wide > High) return On | 2u << 26; // Bars at the sides
-    if (Wide < High) return On | 3u << 26; // Bars above and below
-    return On;                             // The same shape
+    GEN3_PANEL_FIT f = {};
+    if (Width == t->HActive && Height == t->VActive) return f;
+    if (Scaling == IGFX_SCALE_CENTER) return Gen3CenterOnPanel(Width, Height, t);
+    f.Control = 1u << 31 | (PipeB ? 1u << 29 : 0); // Fills the panel
+    const ULONG Wide = t->HActive * Height, High = Width * t->VActive;
+    if (Scaling == IGFX_SCALE_STRETCH || Wide == High) return f;
+    f.Control |= Wide > High ? 2u << 26 : 3u << 26; // Bars at the sides, or above and below
+    return f;
 }
 
 // The backlight has a duty cycle in BLC_PWM_CTL. In the combination mode another factor of 8 bits

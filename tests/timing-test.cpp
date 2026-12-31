@@ -1,5 +1,5 @@
 // Checks kmd/hw/gen3/gen3_timing.hxx on the build PC: the clock of every mode on every chip, panel
-// scaling and the FIFO levels.
+// scaling (also that of kmd/hw/gen4/gen4_timing.hxx), and the FIFO levels.
 // cl /nologo /W4 /O2 /EHsc timing-test.cpp
 #include <windows.h>
 #include <math.h>
@@ -9,7 +9,8 @@ struct INTEL_DISPLAY_TIMING
     ULONG PixelClockKHz, HActive, HSyncStart, HSyncEnd, HTotal, VActive, VSyncStart, VSyncEnd, VTotal;
     USHORT Left, Right, Top, Bottom;
 };
-#include "../kmd/hw/gen3/gen3_timing.hxx"
+#include "../common/igfx_shared.h"
+#include "../kmd/hw/gen4/gen4_timing.hxx"
 #include "../kmd/hw/gen3/gen3_dimming.hxx"
 
 static int checks, failures;
@@ -75,7 +76,7 @@ int main()
         {
             if (m[0] > panel.HActive || m[1] > panel.VActive) continue;
             GEN3_PIPE_TIMING t = Gen3PipeTiming(panel);
-            const GEN3_PANEL_FIT f = Gen3FitPanel(m[0], m[1], &t);
+            const GEN3_PANEL_FIT f = Gen3FitPanel(m[0], m[1], IGFX_SCALE_ASPECT, &t);
             Check(t.HTotal == panel.HTotal && t.VTotal == panel.VTotal, "totals change", m[0], m[1], panel.HActive);
             Check(t.HActive <= t.HBlankStart && t.HBlankStart <= t.HSyncStart && t.HSyncStart < t.HSyncEnd &&
                   t.HSyncEnd <= t.HBlankEnd && t.HBlankEnd <= t.HTotal, "horizontal order", m[0], m[1], panel.HActive);
@@ -88,13 +89,35 @@ int main()
             Check(t.HActive == panel.HActive || t.VActive == panel.VActive, "fills one direction", m[0], m[1], panel.HActive);
             Check((f.Ratios >> 20) < 4096 && !(f.Ratios & 0xf000f) && (f.Ratios >> 20) == (f.Ratios >> 4 & 0xfff),
                   "ratios", f.Ratios, m[0], m[1]);
+
+            GEN3_PIPE_TIMING s = Gen3PipeTiming(panel);
+            const GEN3_PANEL_FIT full = Gen3FitPanel(m[0], m[1], IGFX_SCALE_STRETCH, &s);
+            Check(s.HActive == panel.HActive && s.VActive == panel.VActive && !full.Border && !full.Ratios && (full.Control >> 31) == (native ? 0u : 1u),
+                  "fills the panel", m[0], m[1], panel.HActive);
+            for (int four = 0; four < 2; ++four)
+            {
+                GEN3_PIPE_TIMING c = Gen3PipeTiming(panel);
+                const GEN3_PANEL_FIT middle = four ? Gen4FitPanel(m[0], m[1], IGFX_SCALE_CENTER, FALSE, &c) : Gen3FitPanel(m[0], m[1], IGFX_SCALE_CENTER, &c);
+                Check(!middle.Control && !middle.Ratios && (middle.Border != 0) == !native && c.HActive == m[0] && c.VActive == m[1], "original size", m[0], m[1], panel.HActive);
+                Check(c.HTotal == panel.HTotal && c.VTotal == panel.VTotal && c.HBlankEnd <= c.HTotal && c.VBlankEnd <= c.VTotal &&
+                      c.HBlankStart <= c.HSyncStart && c.HSyncEnd <= c.HBlankEnd && c.VBlankStart <= c.VSyncStart && c.VSyncEnd <= c.VBlankEnd &&
+                      c.HSyncEnd - c.HSyncStart == panel.HSyncEnd - panel.HSyncStart && c.VSyncEnd - c.VSyncStart == panel.VSyncEnd - panel.VSyncStart,
+                      "order around a centered picture", m[0], m[1], panel.HActive);
+                // Everything outside of blanking has to have the size of the panel.
+                Check(c.HTotal - c.HBlankEnd + c.HBlankStart == panel.HActive && c.VTotal - c.VBlankEnd + c.VBlankStart == panel.VActive &&
+                      labs((long)(c.HBlankStart - c.HActive) - (long)(c.HTotal - c.HBlankEnd)) <= 3 &&
+                      labs((long)(c.VBlankStart - c.VActive) - (long)(c.VTotal - c.VBlankEnd)) <= 1, "borders on both sides", m[0], m[1], panel.HActive);
+            }
         }
 
     for (const auto& s : modes)
         for (const auto& m : modes)
         {
             if (m[0] > s[0] || m[1] > s[1]) continue;
-            const GEN3_PLACE p = Gen3PlacePicture(m[0], m[1], s[0], s[1]);
+            const GEN3_PLACE p = Gen3PlacePicture(m[0], m[1], s[0], s[1], IGFX_SCALE_ASPECT);
+            const GEN3_PLACE full = Gen3PlacePicture(m[0], m[1], s[0], s[1], IGFX_SCALE_STRETCH), c = Gen3PlacePicture(m[0], m[1], s[0], s[1], IGFX_SCALE_CENTER);
+            Check(!full.X && !full.Y && full.Width == s[0] && full.Height == s[1], "whole screen", m[0], m[1], s[0]);
+            Check(c.Width == m[0] && c.Height == m[1] && c.X == (s[0] - m[0]) / 2 && c.Y == (s[1] - m[1]) / 2, "original size on the screen", m[0], m[1], s[0]);
             Check(p.Width == s[0] || p.Height == s[1], "fills one direction of the screen", m[0], m[1], s[0]);
             Check(p.X + p.Width <= s[0] && p.Y + p.Height <= s[1] && s[0] - p.Width - 2 * p.X <= 1 && s[1] - p.Height - 2 * p.Y <= 1,
                   "in the middle of the screen", m[0], m[1], s[0]);

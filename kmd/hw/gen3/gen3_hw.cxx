@@ -884,7 +884,7 @@ static BOOLEAN Gen3HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIP
            m->VActive == t->VActive && m->VSyncStart == t->VSyncStart && m->VSyncEnd == t->VSyncEnd && m->VTotal == t->VTotal &&
            m->HSyncPositive == t->HSyncPositive && m->VSyncPositive == t->VSyncPositive &&
            m->Left == t->Left && m->Right == t->Right && m->Top == t->Top && m->Bottom == t->Bottom &&
-           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && Gen3PipeRuns(Dev, P) &&
+           m->Pitch == t->Pitch && m->BitsPerPixel == t->BitsPerPixel && m->Scaling == t->Scaling && Gen3PipeRuns(Dev, P) &&
            (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_DPLL_A)) & GEN3_DPLL_VCO_ENABLE) &&
            IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASRC)) ==
                (((P->ScreenWidth - 1) << 16) | (P->ScreenHeight - 1));
@@ -1045,7 +1045,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     if (Panel)
     {
         if (Timing->HActive > Link->HActive || Timing->VActive > Link->VActive) return STATUS_NOT_SUPPORTED;
-        Fit = Gen3FitPanel(Timing->HActive, Timing->VActive, &Wire);
+        Fit = Gen3FitPanel(Timing->HActive, Timing->VActive, Timing->Scaling, &Wire);
     }
 
     const BOOLEAN Pineview = Dev->ChipInfo->IsPineview;
@@ -1214,7 +1214,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
                        ((LONGLONG)Link->PixelClockKHz * 1000);
     P->ScanPitch = Timing->Pitch;
     P->ScanBits = Timing->BitsPerPixel;
-    const GEN3_PLACE Place = Gen3PlacePicture(Timing->HActive, Timing->VActive, ScreenWidth, ScreenHeight);
+    const GEN3_PLACE Place = Gen3PlacePicture(Timing->HActive, Timing->VActive, ScreenWidth, ScreenHeight, Timing->Scaling);
     P->PlaceX = Place.X;
     P->PlaceY = Place.Y;
     P->PlaceWidth = Place.Width;

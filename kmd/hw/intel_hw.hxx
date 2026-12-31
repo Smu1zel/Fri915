@@ -81,6 +81,7 @@ typedef struct _INTEL_DISPLAY_TIMING
     // Black, between the picture and blanking. The sync positions count from the picture as always.
     USHORT  Left, Right, Top, Bottom;
     BOOLEAN Custom; // Made by the user
+    UCHAR   Scaling; // IGFX_SCALE_*, only for a mode that is smaller than its fixed signal
 } INTEL_DISPLAY_TIMING;
 
 // Largest hardware mouse pointer, in both directions

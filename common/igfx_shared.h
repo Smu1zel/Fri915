@@ -227,7 +227,7 @@ typedef struct _IGFX_OVERLAY
 
 // Settings of a monitor, for fri915-panel.exe. Private data of D3DKMTEscape, both ways.
 #define IGFX_DISPLAY_MAGIC 0x44464658u
-#define IGFX_DISPLAY_VERSION 4u
+#define IGFX_DISPLAY_VERSION 5u
 #define IGFX_DISPLAY_GET 0u
 #define IGFX_DISPLAY_SET 1u  // Settings, Tv, Saving and Colors, until the driver starts again. Only for administrators.
 #define IGFX_DISPLAY_SAVE 2u // Keeps what is set now. Only for administrators.
@@ -247,10 +247,15 @@ typedef struct _IGFX_TIMING
 // These modes come on top of those that the driver finds by itself. One with the same size and the
 // same refresh rate in whole Hz takes the place of the other one.
 #define IGFX_CUSTOM_MODES 8u
+// Scaling says how a screen with IGFX_DISPLAY_FIXED shows resolutions below its own.
+#define IGFX_SCALE_ASPECT 0u  // As large as possible without a change of the shape
+#define IGFX_SCALE_STRETCH 1u // On the whole screen
+#define IGFX_SCALE_CENTER 2u  // Pixel by pixel in the middle
 typedef struct _IGFX_MONITOR_SETTINGS
 {
     UINT32 Count;
     IGFX_TIMING Modes[IGFX_CUSTOM_MODES];
+    UINT32 Scaling;
 } IGFX_MONITOR_SETTINGS;
 
 // All from -100 to 100, zero is how the driver or the encoder would do it, except:

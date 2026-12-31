@@ -5,6 +5,7 @@
 #define _GEN4_PANEL_HXX_
 
 #include "../intel_hw.hxx"
+#include "gen4_timing.hxx"
 
 // Uses the panel if the BIOS has lit it. The clock, the port and the pipe are then kept as they are.
 BOOLEAN Gen4PanelLit(_Inout_ INTEL_HW_DEVICE* Dev);
@@ -18,8 +19,8 @@ VOID Gen4PanelUnlock(_In_ const INTEL_HW_DEVICE* Dev);
 
 // Mode set order: Dark, (pipe off, PLL divisors), Port, (PLL, timings), Fit, (pipe on), Power.
 VOID Gen4PanelDark(_Inout_ INTEL_HW_DEVICE* Dev); // Also when this driver does not use the panel
-VOID Gen4PanelPort(_In_ const INTEL_HW_DEVICE* Dev);
-VOID Gen4PanelFit(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Width, _In_ ULONG Height);
+VOID Gen4PanelPort(_In_ const INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Border);
+VOID Gen4PanelFit(_In_ const INTEL_HW_DEVICE* Dev, _In_ const GEN3_PANEL_FIT* Fit);
 VOID Gen4PanelPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On); // With the backlight
 
 // Backlight brightness control (0..100) for DXGK_BRIGHTNESS_INTERFACE.

@@ -64,7 +64,10 @@ VOID BASIC_DISPLAY_DRIVER::LoadSettings(_In_ ULONG Child)
 
     WCHAR Name[40];
     SettingsName(L"Display", Child, Name);
-    ReadValue(Name, REG_BINARY, &m_Monitors[Child].Settings, sizeof(m_Monitors[Child].Settings));
+    // Up to 8.14.1.68 the settings ended before the scaling.
+    IGFX_MONITOR_SETTINGS* Settings = &m_Monitors[Child].Settings;
+    if (!ReadValue(Name, REG_BINARY, Settings, sizeof(*Settings))) ReadValue(Name, REG_BINARY, Settings, FIELD_OFFSET(IGFX_MONITOR_SETTINGS, Scaling));
+    if (Settings->Scaling > IGFX_SCALE_CENTER) Settings->Scaling = IGFX_SCALE_ASPECT;
     SettingsName(L"Colors", Child, Name);
     // Up to 8.14.1.66 there was one curve for all colors. The size tells the two formats apart.
     struct ONE_CURVE { IGFX_COLOR_SLIDERS Sliders; UINT8 Curve[256]; };
@@ -191,7 +194,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ChangeDisplay(_Inout_ IGFX_DISPLAY* d)
     const ULONG Child = d->Monitor;
     IGFX_MONITOR* m = &m_Monitors[Child];
     if (!m_HwDevice.Powered) return STATUS_DEVICE_NOT_READY;
-    if (d->Settings.Count > IGFX_CUSTOM_MODES) return STATUS_INVALID_PARAMETER;
+    if (d->Settings.Count > IGFX_CUSTOM_MODES || d->Settings.Scaling > IGFX_SCALE_CENTER) return STATUS_INVALID_PARAMETER;
     for (ULONG i = 0; i < d->Settings.Count; ++i)
         if (!IntelHwCheckTiming(&d->Settings.Modes[i], IntelHwMaxClock(&m_HwDevice))) return STATUS_INVALID_PARAMETER;
     if ((d->Saving.Features & ~IntelHwSavingCan(&m_HwDevice)) || d->Saving.Dimming > 2) return STATUS_INVALID_PARAMETER;
@@ -218,6 +221,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ChangeDisplay(_Inout_ IGFX_DISPLAY* d)
     {
         RtlZeroMemory(&m->Settings, sizeof(m->Settings));
         m->Settings.Count = d->Settings.Count;
+        m->Settings.Scaling = d->Settings.Scaling;
         RtlCopyMemory(m->Settings.Modes, d->Settings.Modes, d->Settings.Count * sizeof(m->Settings.Modes[0]));
         MakeModes(Child);
         Status = ShowSettings(Child, TvChanged);
@@ -272,7 +276,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SaveDisplay(_In_ ULONG Child)
     if (!NT_SUCCESS(Status)) return Status;
     UNICODE_STRING Name;
     IGFX_MONITOR_SETTINGS* Settings = &m_Monitors[Child].Settings;
-    Status = SaveFor(Key, L"Display", Child, Settings->Count ? Settings : NULL, sizeof(*Settings));
+    Status = SaveFor(Key, L"Display", Child, Settings->Count || Settings->Scaling ? Settings : NULL, sizeof(*Settings));
     const INTEL_PIPE* P = PipeOf(Child);
     for (ULONG i = 0; i < ChildCount() && NT_SUCCESS(Status); ++i)
         if (i == Child || (P != NULL && (P->Ports & m_HwDevice.MonitorPorts[i])))

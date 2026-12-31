@@ -194,16 +194,25 @@ inline void Gen3Center(ULONG Size, BOOLEAN Even, ULONG* Active, ULONG* BlankStar
     *SyncEnd = *SyncStart + Sync;
 }
 
-// A panel always gets its own timing. The fitter enlarges smaller pictures and keeps their shape.
-inline GEN3_PANEL_FIT Gen3FitPanel(ULONG Width, ULONG Height, GEN3_PIPE_TIMING* t)
+// Pixel by pixel in the middle of the panel. The pipe adds the borders, and the fitter stays off.
+inline GEN3_PANEL_FIT Gen3CenterOnPanel(ULONG Width, ULONG Height, GEN3_PIPE_TIMING* t)
+{
+    if (Width != t->HActive) Gen3Center(Width, TRUE, &t->HActive, &t->HBlankStart, &t->HBlankEnd, &t->HSyncStart, &t->HSyncEnd);
+    if (Height != t->VActive) Gen3Center(Height, FALSE, &t->VActive, &t->VBlankStart, &t->VBlankEnd, &t->VSyncStart, &t->VSyncEnd);
+    return { 0, 0, TRUE };
+}
+
+// A panel always gets its own timing. The fitter enlarges smaller pictures as IGFX_SCALE_* says.
+inline GEN3_PANEL_FIT Gen3FitPanel(ULONG Width, ULONG Height, ULONG Scaling, GEN3_PIPE_TIMING* t)
 {
     const ULONG Bilinear = 1u << 31 | 1u << 10 | 1u << 6;
     GEN3_PANEL_FIT f = {};
     if (Width == t->HActive && Height == t->VActive) return f;
+    if (Scaling == IGFX_SCALE_CENTER) return Gen3CenterOnPanel(Width, Height, t);
     const ULONG Wide = t->HActive * Height, High = Width * t->VActive;
     const ULONG FitWidth = High / Height & ~1u, FitHeight = Wide / Width;
     // Bars of a few pixels are not worth it, and rounding could push them past the end of a line.
-    if (Wide == High || (Wide > High ? t->HActive - FitWidth : t->VActive - FitHeight) <= 8)
+    if (Scaling == IGFX_SCALE_STRETCH || Wide == High || (Wide > High ? t->HActive - FitWidth : t->VActive - FitHeight) <= 8)
     {
         f.Control = Bilinear | 1u << 9 | 1u << 5; // Both directions by themselves
         return f;
@@ -228,15 +237,17 @@ inline GEN3_PANEL_FIT Gen3FitPanel(ULONG Width, ULONG Height, GEN3_PIPE_TIMING* 
     return f;
 }
 
-// Where a smaller picture lies on a screen whose timing never changes, with the same shape as before.
+// Where a smaller picture lies on a screen whose timing never changes, as IGFX_SCALE_* says
 struct GEN3_PLACE
 {
     ULONG X, Y, Width, Height;
 };
 
-inline GEN3_PLACE Gen3PlacePicture(ULONG Width, ULONG Height, ULONG ScreenWidth, ULONG ScreenHeight)
+inline GEN3_PLACE Gen3PlacePicture(ULONG Width, ULONG Height, ULONG ScreenWidth, ULONG ScreenHeight, ULONG Scaling)
 {
     GEN3_PLACE p = { 0, 0, ScreenWidth, ScreenHeight };
+    if (Scaling == IGFX_SCALE_STRETCH) return p;
+    if (Scaling == IGFX_SCALE_CENTER) return { (ScreenWidth - Width) / 2, (ScreenHeight - Height) / 2, Width, Height };
     const ULONG Wide = ScreenWidth * Height, High = Width * ScreenHeight;
     if (Wide > High) p.Width = High / Height & ~1u;
     else p.Height = Wide / Width & ~1u;

@@ -100,6 +100,13 @@ static void CheckFit(int b, const INTEL_DISPLAY_TIMING& m, const INTEL_DISPLAY_T
         Check(x == m.Left && y == m.Top && w == m.HActive && h == m.VActive, "window of a moved picture", x, y);
         return;
     }
+    if (m.Scaling)
+    {
+        const bool Whole = m.Scaling == IGFX_SCALE_STRETCH;
+        Check(w == (Whole ? t.HActive : m.HActive) && h == (Whole ? t.VActive : m.VActive), "window of the chosen size", w, h);
+        Check(abs((int)(t.HActive - w) - 2 * (int)x) <= 1 && abs((int)(t.VActive - h) - 2 * (int)y) <= 1, "in the middle", x, y);
+        return;
+    }
     Check(x + w <= t.HActive && y + h <= t.VActive && (w == t.HActive || h == t.VActive), "window as large as the panel", w, h);
     Check(fabs((double)w * m.VActive - (double)h * m.HActive) <= 2.0 * max(m.VActive, m.HActive), "same shape", w, h);
     Check(abs((int)(t.HActive - w) - 2 * (int)x) <= 1 && abs((int)(t.VActive - h) - 2 * (int)y) <= 1, "in the middle", x, y);
@@ -315,10 +322,12 @@ static void Startup(USHORT Chip)
     }
 }
 
-static void AllModes(ULONG Pipe, ULONG Ports, const UCHAR* Edid)
+static void AllModes(ULONG Pipe, ULONG Ports, const UCHAR* Edid, UINT32 Scaling = IGFX_SCALE_ASPECT)
 {
     INTEL_MODES Modes;
     IntelHwSetupModes(&Dev, Pipe, Edid, &Modes);
+    const IGFX_MONITOR_SETTINGS Own = { 0, {}, Scaling };
+    IntelHwAddCustomModes(&Dev, Pipe, &Own, &Modes);
     Check(Modes.Count > 2, "modes", Modes.Count);
     for (ULONG i = 0; i < Modes.Count; ++i) for (ULONG Bits = 16; Bits <= 32; Bits += 16)
     {
@@ -493,7 +502,7 @@ static void Outputs(USHORT Chip)
         Check(Dev.Pipes[0].PipeB == (BOOLEAN)((What & PANEL_B) != 0), "pipe of the panel");
         const double Expected = What & PANEL_DARK ? 108000 : PanelReference * 109 / 4 / 28;
         Check(Near(Dev.PanelTiming.PixelClockKHz, Expected, 0.001), "its clock", Dev.PanelTiming.PixelClockKHz, Expected);
-        AllModes(0, INTEL_PORT_PANEL, What & PANEL_DARK ? Digital : NULL);
+        for (UINT32 Scaling = 0; Scaling <= IGFX_SCALE_CENTER; ++Scaling) AllModes(0, INTEL_PORT_PANEL, What & PANEL_DARK ? Digital : NULL, Scaling);
         Check((Reg(DREF) >> 11 & 3) == (What & SPREAD ? 2u : 0u) && (Reg(DREF) >> 1 & 1) == (What & SPREAD ? 1u : 0u), "spread clock", Reg(DREF));
         Check(!Set(0, INTEL_PORT_VGA, With(Dev.PanelTiming)), "nothing else");
         IntelHwSetOutput(&Dev, INTEL_PORT_PANEL, FALSE);

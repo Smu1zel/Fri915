@@ -171,6 +171,7 @@ static void Rights(const DISPLAY& d)
     Bad("monitor", [](IGFX_DISPLAY& q) { q.Monitor = 7; });
     Bad("command", [](IGFX_DISPLAY& q) { q.Command = 3; });
     Bad("count", [](IGFX_DISPLAY& q) { q.Settings.Count = 0xFFFFFFFF; });
+    Bad("scaling", [](IGFX_DISPLAY& q) { q.Settings.Scaling = IGFX_SCALE_CENTER + 1; });
     Bad("empty timing", [](IGFX_DISPLAY& q) { q.Settings.Count = 1; q.Settings.Modes[0] = {}; });
     Bad("clock", [](IGFX_DISPLAY& q) { q.Settings.Count = 1; q.Settings.Modes[0] = CvtTiming(1024, 768, 60, false); q.Settings.Modes[0].ClockKHz = 900000; });
     Bad("version", [](IGFX_DISPLAY& q) { q.Settings.Count = 0xFFFFFFFF; q.Version = 1; });

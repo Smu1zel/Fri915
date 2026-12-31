@@ -146,10 +146,12 @@ inline GEN5_FIT Gen5Window(ULONG X, ULONG Y, ULONG Width, ULONG Height)
     return { TRUE, X << 16 | Y, Width << 16 | Height };
 }
 
-// As large as possible, with the same shape
-inline GEN5_FIT Gen5FitPanel(ULONG Width, ULONG Height, ULONG PanelWidth, ULONG PanelHeight)
+// A picture on a panel, as IGFX_SCALE_* says
+inline GEN5_FIT Gen5FitPanel(ULONG Width, ULONG Height, ULONG PanelWidth, ULONG PanelHeight, ULONG Scaling)
 {
     if (Width == PanelWidth && Height == PanelHeight) return {};
+    if (Scaling == IGFX_SCALE_STRETCH) return Gen5Window(0, 0, PanelWidth, PanelHeight);
+    if (Scaling == IGFX_SCALE_CENTER) return Gen5Window((PanelWidth - Width + 1) / 2, (PanelHeight - Height + 1) / 2, Width, Height);
     const ULONG Wide = PanelWidth * Height, High = Width * PanelHeight;
     if (Wide > High) // Bars at the sides
     {

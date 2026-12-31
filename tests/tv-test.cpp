@@ -1180,11 +1180,12 @@ static void CustomModes()
     INTEL_MODES Modes;
     IntelHwSetupModes(&Dev, 0, Now[0].Edid, &Modes);
     const ULONG Count = Modes.Count;
-    IGFX_MONITOR_SETTINGS Own = { 2, { FullHd, FullHd } };
+    IGFX_MONITOR_SETTINGS Own = { 2, { FullHd, FullHd }, IGFX_SCALE_CENTER };
     Own.Modes[1].Right = 820; Own.Modes[1].Bottom = 180; // 1100x900
     IntelHwAddCustomModes(&Dev, 0, &Own, &Modes);
     const INTEL_DISPLAY_TIMING* m = IntelHwFindMode(&Modes, 1100, 900);
     Check(Modes.Count == Count + 1 && m && m->HTotal == Dev.FixedTiming.HTotal && m->PixelClockKHz == Dev.FixedTiming.PixelClockKHz, "only the size counts", Modes.Count, Count);
+    Check(m && m->Scaling == IGFX_SCALE_CENTER && !IntelHwFindMode(&Modes, 1280, 1024)->Scaling, "scaling only of smaller modes");
     NoFaults();
 }
 
