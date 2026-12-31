@@ -483,6 +483,13 @@ static __inline bool IntelHasStateStreams(_In_ const INTEL_HW_DEVICE* Dev)
     return Dev->ChipInfo != NULL && Dev->ChipInfo->Generation >= INTEL_GEN_4 && !Dev->MemoryBeyond;
 }
 
+// Whether streams may use the media pipeline to decode MPEG-2. The 965 family has no unit for its codes. The one
+// of Gen 5 has never been tested, so it is not offered.
+static __inline bool IntelHasMedia(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return IntelIs4Series(Dev) && IntelHasStateStreams(Dev);
+}
+
 // GDI acceleration, in the same kind of streams as the programs' ones
 static __inline bool IntelHasGdi(_In_ const INTEL_HW_DEVICE* Dev)
 {

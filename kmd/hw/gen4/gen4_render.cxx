@@ -51,6 +51,7 @@ BOOLEAN Gen4FinishStream(_In_ const INTEL_HW_DEVICE* Dev, _Inout_ INTEL_STREAM* 
     if (Stream->Video != NULL) return FALSE;
     GEN4_EXEC_VALIDATOR Validator;
     Validator.Is4Series = IntelIs4Series(Dev);
+    Validator.HasMedia = IntelHasMedia(Dev);
     if (!Validator.Run(Stream->Words, Stream->Commands, Stream->StateWord, Stream->StateWords, Stream->Relocs, Stream->RelocCount,
                        Stream->Buffers, Stream->BufferCount, &Stream->BadWord))
         return FALSE;

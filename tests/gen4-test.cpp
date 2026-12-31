@@ -751,6 +751,128 @@ struct DRAWING
     }
 };
 
+// Two slices of a picture for the media pipeline, and the way back to the 3D pipeline
+struct DECODING : DRAWING
+{
+    enum { UNIT = 32, DESCRIPTORS = 64, TABLE = 320, CONSTANTS = 384 };
+
+    DECODING()
+    {
+        memset(this, 0, sizeof(*this));
+        const UINT32 Commands[] = {
+            0x79050004, 0xE0040000, 0, 0, 0, 0,     // No depth buffer
+            0x02000000,
+            0x69040001,                             // 7: media
+            0x61010004, 1, 0, 1, 0, 0,              // 8: where the tables are
+            0, 0,                                   // 14
+            0x60003001, 0, 364 << 10 | 384 << 20,   // 16: fences
+            0x70000001, 0, 0,                       // 19: units
+            0x60010000, 15 << 4 | 1,                // 22
+            0x60020100, 0,                          // 24: constants
+            0x71000004, 0, 1000, 0, 0x7F00, 1 << 24, // 26: slices
+            0x71000004, 0, 3000, 0, 0x17F00, 1 << 24, // 32
+            0x02000000,                             // 38
+            0x69040000 };
+        memcpy(Words, Commands, sizeof(Commands));
+        Stream.Commands = RTL_NUMBER_OF(Commands);
+        Stream.StateWords = 192;
+        Gen4LayoutStream(&Stream, FALSE);
+        Buffers[0].Size = 65536; Buffers[0].Writable = true;
+        Buffers[1].Size = 4096;
+        State(UNIT)[0] = 0x80;
+        State(UNIT)[1] = 1 << 3 | 28 << 9 | 12 << 16 | 27 << 25;
+        for (UINT32 i = 0; i < 16; ++i) State(DESCRIPTORS + i * 16)[3] = TABLE;
+        Reloc(10, IGFX_EXEC_STATE, 1);
+        Reloc(20, IGFX_EXEC_STATE, 1);
+        Reloc(21, IGFX_EXEC_STATE, UNIT);
+        Reloc(25, IGFX_EXEC_STATE, CONSTANTS | 15);
+        Reloc(29, 1, 0);
+        Reloc(35, 1, 1096);
+        Reloc(Stream.StateWord + UNIT / 4 + 2, IGFX_EXEC_STATE, DESCRIPTORS);
+        for (UINT32 i = 0; i < 16; ++i) Reloc(Stream.StateWord + (DESCRIPTORS + i * 16) / 4, 1, i * 64 | 15);
+    }
+    void Drop(UINT32 From, UINT32 Count) // Commands with everything that they name
+    {
+        UINT32 Kept = 0;
+        for (UINT32 i = 0; i < n; ++i) if (Relocs[i].Word < From || Relocs[i].Word >= From + Count) Relocs[Kept++] = Relocs[i];
+        n = Kept;
+        for (UINT32 i = 0; i < Count; ++i) Words[From + i] = 0;
+    }
+};
+
+static void MediaStreams(bool Can)
+{
+    Check(IntelHasMedia(&Dev) == Can, "who has the media pipeline");
+    Case += ", media";
+    static DECODING d;
+    d = DECODING();
+    Check(d.Passes() == Can, "decoding", d.Stream.BadWord);
+    if (!Can) return;
+#define NO(What, ...) do { d = DECODING(); __VA_ARGS__; Check(!d.Passes(), "refuses " What); } while (0)
+#define YES(What, ...) do { d = DECODING(); __VA_ARGS__; Check(d.Passes(), What, d.Stream.BadWord); } while (0)
+    const UINT32 S = d.Stream.StateWord, U = S + DECODING::UNIT / 4, D = S + DECODING::DESCRIPTORS / 4;
+    YES("one slice", d.Drop(32, 6));
+    YES("all of the buffer", d.Words[28] = 4096);
+    // The order of things
+    NO("media without a flush", d.Words[6] = 0);
+    NO("work between the flush and the switch", d.Drop(0, 7); d.Words[5] = 0x02000000; d.Words[6] = 0x680B0000);
+    NO("3D without a flush", d.Words[38] = 0);
+    NO("an end in the media pipeline", d.Words[39] = 0);
+    NO("an end in the media pipeline without a flush", d.Words[38] = d.Words[39] = 0);
+    NO("a slice without a base", d.Drop(8, 6));
+    NO("a slice without fences", d.Drop(16, 3));
+    NO("a slice without units", d.Drop(19, 3));
+    NO("a slice without the size of the constants", d.Drop(22, 2));
+    NO("a slice in the 3D pipeline", d.Drop(0, 8));
+    NO("a slice after the way back", d.Words[30] = d.Words[31] = 0; d.Drop(26, 6); d.Words[26] = 0x02000000; d.Words[27] = 0x69040000);
+    NO("units from before another base", d.Drop(26, 6); d.Words[26] = 0x61010004; d.Words[27] = d.Words[29] = 1; d.Reloc(28, IGFX_EXEC_STATE, 1);
+       for (UINT32 i = d.n - 1; i && d.Relocs[i].Word < d.Relocs[i - 1].Word; --i) { const IGFX_EXEC_RELOC r = d.Relocs[i]; d.Relocs[i] = d.Relocs[i - 1]; d.Relocs[i - 1] = r; });
+    NO("3D commands in between", d.Words[14] = 0x680B0000);
+    NO("a drawing in between", d.Drop(26, 6); d.Words[26] = 0x7B001004);
+    // Slices
+    NO("a slice past the end of its buffer", d.Words[28] = 4097);
+    NO("a slice past the end from the middle", d.Words[34] = 3001);
+    NO("an empty slice", d.Words[28] = 0);
+    NO("a slice in the tables", d.At(29).Buffer = IGFX_EXEC_STATE);
+    NO("a slice that is written", d.At(29).Buffer = 0; d.At(29).Flags = IGFX_EXEC_WRITE);
+    NO("a slice at a fixed address", d.Words[29] = 0x1000; d.At(29).Word = 28);
+    NO("another program for the unit", d.Words[27] = 1);
+    NO("a slice with the wrong length", d.Words[26] = 0x71000005);
+    NO("a slice that is cut off", d.Stream.Commands = 36);
+    // Fences
+    NO("no room for the unit", d.Words[18] = 384 << 20);
+    NO("no room for the constants", d.Words[18] = 384 << 10 | 384 << 20);
+    NO("more than the buffer has", d.Words[18] = 364 << 10 | 385 << 20);
+    NO("fences of the 3D pipeline", d.Words[16] = 0x60003F01);
+    // The state of the unit
+    NO("the picture without its switch", d.At(20).Offset = 0);
+    NO("the unit between two places", d.At(21).Offset = DECODING::UNIT + 1);
+    NO("the unit past the end", d.At(21).Offset = 192 * 4 - 8);
+    NO("scratch memory", d.Words[U] = 0x81);
+    NO("an address for scratch memory", d.Words[U] = 0; d.At(U + 2).Word = U);
+    NO("threads that start others", d.Words[U + 1] |= 4);
+    NO("another mode", d.Words[U + 1] ^= 3 << 3);
+    NO("a unit without entries", d.Words[U + 1] &= ~(127u << 9));
+    NO("more threads than there are", d.Words[U + 1] |= 63u << 25);
+    NO("descriptors past the end", d.At(U + 2).Offset = 192 * 4 - 240);
+    NO("descriptors in a buffer", d.At(U + 2).Buffer = 1);
+    // The descriptors
+    NO("no program", d.At(D + 60).Word = D + 61);
+    NO("a program in the tables", d.At(D).Buffer = IGFX_EXEC_STATE);
+    NO("samplers", d.Words[D + 2] = 32);
+    YES("a binding table at the end", d.Words[D + 3] = 192 * 4 - 128);
+    NO("a binding table past the end", d.Words[D + 3] = 192 * 4 - 96);
+#undef YES
+#undef NO
+    // What was set up for a drawing is gone after a visit to the media pipeline, which uses the same buffer.
+    static DRAWING g;
+    g = DRAWING();
+    const UINT32 Visit[] = { 0x02000000, 0x69040001, 0x02000000, 0x69040000, 0x7B001004, 3, 0, 1, 0, 0, 0x02000000 };
+    memcpy(g.Words + 37, Visit, sizeof(Visit));
+    g.Stream.Commands = 37 + RTL_NUMBER_OF(Visit);
+    Check(g.Stream.StateWord >= g.Stream.Commands && !g.Passes() && g.Stream.BadWord == 41, "refuses a drawing with the state from before", g.Stream.BadWord);
+}
+
 // Does the driver put the parts of a stream for GDI where its addresses say?
 static void GdiStream()
 {
@@ -865,6 +987,7 @@ static void Streams(USHORT Chip)
         Check(Batch == Blt.ExecAddress && !Rects, "address of the stream", Batch);
     }
     GdiStream();
+    MediaStreams(Is4(Chip));
 
 #define REFUSED(What, ...) do { static DRAWING d; d = DRAWING(); __VA_ARGS__; Check(!d.Passes(), "refuses " What); } while (0)
 #define ACCEPTED(What, ...) do { static DRAWING d; d = DRAWING(); __VA_ARGS__; Check(d.Passes(), What, d.Stream.BadWord); } while (0)

@@ -7,6 +7,11 @@
 // The tables are checked as far as the commands lead to them. What a shader does is not checked:
 // it can read and write everything that the page table shows, and one that never ends has to be reset.
 //
+// The 4 series can also run its media pipeline, whose fixed unit reads the variable-length codes of MPEG-2
+// and starts one thread for each macroblock. A stream that switches to it has to flush the chip first, set up
+// everything that the unit reads, and return to the 3D pipeline before it ends, because the streams of other
+// programs and the kernel driver's own ones expect that pipeline.
+//
 // Command layouts follow the 965 and G45 programmer's reference manuals and src/intel/genxml of Mesa.
 #pragma once
 #include "../intel_exec.hxx"
@@ -24,10 +29,19 @@
 #define GEN4_HAS_RECTANGLE 64u
 #define GEN4_HAS_ALL 127u
 
+// The state of the media pipeline. These are never set together with the ones above, except for
+// GEN4_HAS_BASE and GEN4_HAS_CONSTANTS, which both pipelines need.
+#define GEN4_MEDIA 128u             // The media pipeline is selected
+#define GEN4_FLUSHED 256u           // Nothing happened since the last MI_FLUSH
+#define GEN4_HAS_MEDIA_POINTERS 512u
+#define GEN4_HAS_MEDIA_FENCES 1024u
+#define GEN4_HAS_ALL_MEDIA (GEN4_MEDIA | GEN4_HAS_BASE | GEN4_HAS_CONSTANTS | GEN4_HAS_MEDIA_POINTERS | GEN4_HAS_MEDIA_FENCES)
+
 struct GEN4_EXEC_VALIDATOR
 {
     bool Is4Series;
     bool OwnKernels = false; // Host tests of GDI streams, which have their programs with the tables
+    bool HasMedia = false;   // Whether streams may use the media pipeline
 
     const UINT32* Words; // Commands, and tables from Tables on
     UINT32 Commands, Tables, StateBytes;
@@ -124,6 +138,68 @@ struct GEN4_EXEC_VALIDATOR
         return vs && vs <= gs && gs <= clip && clip <= sf && sf <= cs;
     }
 
+    // The state of the unit that reads MPEG-2, in the layout of struct i965_vfe_state in Intel's VA-API driver:
+    // the state of the picture, and that of the unit itself, which leads to one descriptor for each program.
+    bool MediaPointers(UINT32 at) const
+    {
+        const UINT32 descriptors = 16; // The state of the picture can choose any of them.
+        UINT32 picture, unit;
+        // The lowest bit of the first address turns the state of the picture on.
+        if (!Unit(at + 1, 4, 0, &picture) || (Find(at + 1)->Offset & 31) != 1) return false;
+        if (!Unit(at + 2, 3, 0, &unit) || (Find(at + 2)->Offset & 31)) return false;
+        const UINT32* u = Words + Tables + unit / 4;
+        for (UINT32 i = 0; i < 4; ++i) if (Find(Tables + picture / 4 + i)) return false;
+        if (Find(Tables + unit / 4) || Find(Tables + unit / 4 + 1)) return false;
+        const UINT32 entries = u[1] >> 9 & 0x7F, threads = (u[1] >> 25) + 1;
+        // No scratch memory, no threads that start others, and the mode for variable-length codes.
+        // The 4 series has 50 threads.
+        if (u[0] != 0x80 || (u[1] & 0x1FF) != 1u << 3 || !entries || threads > 50) return false;
+        const IGFX_EXEC_RELOC* r = Find(Tables + unit / 4 + 2);
+        if (!r || r->Buffer != IGFX_EXEC_STATE || (r->Offset & 31) || r->Offset + descriptors * 16 > StateBytes) return false;
+        for (UINT32 i = 0; i < descriptors; ++i)
+        {
+            const UINT32 state = r->Offset + i * 16, word = Tables + state / 4;
+            // Each one names a program, no samplers, and a binding table with up to 32 entries.
+            if (!Kernel(state) || Find(word + 1) || Find(word + 2) || Find(word + 3) || Words[word + 2]) return false;
+            const UINT32 table = Words[word + 3] & ~31u;
+            if (table >= StateBytes || StateBytes - table < 128) return false;
+        }
+        return true;
+    }
+
+    // Commands that only the media pipeline takes. Zero refuses the command.
+    UINT32 MediaCommand(UINT32 at, UINT32 n, UINT32* addresses, UINT32* has) const
+    {
+        const UINT32* w = Words + at;
+        if (Commands - at < n) return 0;
+        switch (w[0] & 0xFFFF0000u)
+        {
+        case 0x60000000u: // URB_FENCE. The buffer has a section for the unit and one for the constants.
+        {
+            const UINT32 unit = w[2] >> 10 & 0x3FF, constants = w[2] >> 20 & 0x7FF;
+            if (n != 3 || !(*has & GEN4_HAS_BASE) || (at & 15) > 13 || (w[0] & 0xFF00) != 0x3000) return 0;
+            if (w[1] || (w[2] & 0x3FF) || !unit || unit >= constants || constants > 384) return 0;
+            *has |= GEN4_HAS_MEDIA_FENCES;
+            return n;
+        }
+        case 0x70000000u: // MEDIA_STATE_POINTERS
+            if (n != 3 || (w[0] & 0xFF00) || !(*has & GEN4_HAS_BASE) || !MediaPointers(at)) return 0;
+            *addresses = Bit(1) | Bit(2);
+            *has |= GEN4_HAS_MEDIA_POINTERS;
+            return n;
+        case 0x71000000u: // MEDIA_OBJECT. One slice, which the unit reads from a buffer.
+        {
+            const IGFX_EXEC_RELOC* r = n == 6 ? Find(at + 3) : 0;
+            if (!r || (w[0] & 0xFF00) || w[1] || *has != GEN4_HAS_ALL_MEDIA) return 0;
+            if (r->Buffer == IGFX_EXEC_STATE || (r->Flags & IGFX_EXEC_WRITE)) return 0;
+            if (!w[2] || w[2] > Buffers[r->Buffer].Size - r->Offset) return 0;
+            *addresses = Bit(3);
+            return n;
+        }
+        }
+        return 0;
+    }
+
     // One side of a copy. The pitch of tiles counts in words.
     bool Surface(UINT32 word, UINT32 pitch, bool tiled, UINT32 bytes, UINT32 right, UINT32 bottom, bool write) const
     {
@@ -159,6 +235,7 @@ struct GEN4_EXEC_VALIDATOR
     {
         const UINT32* w = Words + at;
         const UINT32 op = w[0] & 0xFFFF0000u, left = Commands - at, n = (w[0] & 0xFF) + 2;
+        const bool flushed = (*has & GEN4_FLUSHED) != 0;
         *addresses = 0;
 #define GEN4_NEED(words) if (left < (words)) return 0
 #define GEN4_FIXED(words) if (n != (words) || left < n) return 0
@@ -166,10 +243,12 @@ struct GEN4_EXEC_VALIDATOR
         {
         case 0:
             if (w[0] == GEN4_MI_NOOP) return 1;
-            if ((w[0] & ~0x3Fu) == 0x02000000u) return 1; // MI_FLUSH
-            return 0;
+            if ((w[0] & ~0x3Fu) != 0x02000000u) return 0;
+            *has |= GEN4_FLUSHED; // MI_FLUSH
+            return 1;
 
         case 2: // Copies
+            *has &= ~GEN4_FLUSHED;
             GEN4_NEED(2);
             if ((w[0] & 0x1FC00000u) == 0x14000000u) // XY_COLOR_BLT
             {
@@ -191,11 +270,29 @@ struct GEN4_EXEC_VALIDATOR
             return 0;
         }
 
+        *has &= ~GEN4_FLUSHED;
+        if (*has & GEN4_MEDIA)
+        {
+            // Of the commands below, only these work for both pipelines.
+            const bool noDepth = op == 0x79050000u && left > 1 && w[1] >> 29 == 7;
+            if (op != 0x69040000u && op != 0x61010000u && op != 0x60010000u && op != 0x60020000u && !noDepth)
+                return MediaCommand(at, n, addresses, has);
+        }
         switch (op)
         {
-        case 0x61040000u: // PIPELINE_SELECT, and its place on the 4 series. Only 3D.
+        case 0x61040000u: // PIPELINE_SELECT, and its place on the 4 series
         case 0x69040000u:
-            return (op == 0x69040000u) == Is4Series && !(w[0] & 0xFFFF) ? 1 : 0;
+        {
+            const UINT32 pipeline = w[0] & 0xFFFF;
+            if ((op == 0x69040000u) != Is4Series || pipeline > (HasMedia ? 1u : 0u)) return 0;
+            // Both pipelines use the same buffer, so the new one starts without any of the old state.
+            if (pipeline != (*has & GEN4_MEDIA ? 1u : 0u))
+            {
+                if (!flushed) return 0;
+                *has = pipeline ? GEN4_MEDIA : 0;
+            }
+            return 1;
+        }
         case 0x780B0000u: // 3DSTATE_VF_STATISTICS
         case 0x680B0000u:
             return (op == 0x680B0000u) == Is4Series && !(w[0] & 0xFFFE) ? 1 : 0;
@@ -222,7 +319,7 @@ struct GEN4_EXEC_VALIDATOR
             const IGFX_EXEC_RELOC* r = Find(at + 2);
             if (w[1] != 1 || w[3] != 1 || !r || r->Buffer != IGFX_EXEC_STATE || r->Offset != 1) return 0;
             *addresses = Bit(2);
-            *has = (*has | GEN4_HAS_BASE) & ~(GEN4_HAS_POINTERS | GEN4_HAS_TABLES);
+            *has = (*has | GEN4_HAS_BASE) & ~(GEN4_HAS_POINTERS | GEN4_HAS_TABLES | GEN4_HAS_MEDIA_POINTERS);
             return n;
         }
         case 0x61020000u: // STATE_SIP, without a handler
@@ -343,7 +440,7 @@ struct GEN4_EXEC_VALIDATOR
             }
             at += n;
         }
-        return true;
+        return !(has & GEN4_MEDIA);
     }
 
     // Bad is the command that is wrong.

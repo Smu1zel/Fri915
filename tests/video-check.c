@@ -2,6 +2,8 @@
 // Video decoding and processing through DXVA 2.
 //   video-check list             what the installed driver offers, with every setting
 //   video-check decode [frames]  decodes random pictures and compares them with the CPU
+//   video-check stream file.m2v [frames.yuv|-] [n]  decodes MPEG-2 from its slices on and compares the pictures with
+//                                those of another decoder. mpeg2-random.py makes such files, and says how to get both.
 //   video-check play file [s]   plays a file with the decoder of Windows and counts the frames
 //   video-check process          converts, scales and deinterlaces patches of known colors
 //   video-check deinterlace      compares the adaptive processor with the real pictures, and its speed
@@ -18,6 +20,7 @@
 #include <mfidl.h>
 #include <evr.h>
 #include "mpeg2-random.h"
+#include "mpeg2-stream.h"
 
 static int failures;
 #define CHECK(ok, ...) do { if (!(ok)) { failures++; printf("FAIL "); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -414,6 +417,242 @@ static void test_decoder(int frames)
       }
       close_session(&s);
    }
+}
+
+// ---- Decoding of whole slices ----------------------------------------------
+
+static const GUID mpeg2_slices = {0xee27417f, 0x5e28, 0x4e65, {0xbe, 0xea, 0x1d, 0x26, 0xb5, 0x08, 0xad, 0xc9}};
+
+#pragma pack(push, 1)
+struct slice_params { WORD x, y; DWORD bits, location; BYTE start, reserved; WORD first, count, scale, bad; };
+struct matrix_params { BYTE new[4]; WORD values[4][64]; };
+struct bit_params { struct params p; BYTE unused; };
+#pragma pack(pop)
+
+enum { POOL = 8 };
+
+struct player {
+   struct session s; // Without its surfaces and copies
+   IDirect3DSurface9 *pool[POOL];
+   FILE *reference;
+   BYTE *want;
+   int frame, bad, off;
+   double sum;
+};
+
+// The standard leaves the rounding of the inverse DCT open, and P pictures add up the differences. Decoders that are
+// right stay below these limits by a wide margin, while a single wrong block exceeds the first one.
+#define LARGEST_DIFFERENCE 8
+#define LARGEST_MEAN_SQUARE .1
+
+// Compares a surface with the next frame of the reference, which has Y, U, and V one after another.
+static void compare_frame(struct player *p, int i)
+{
+   const int w = p->s.width, h = p->s.height, frame = p->frame++;
+   D3DLOCKED_RECT l;
+   int bad = 0, off = 0, px = 0, py = 0, plane = 0;
+   BYTE got[8], expected[8]; // Around the first difference
+   if (!p->reference || fread(p->want, w * h * 3 / 2, 1, p->reference) != 1)
+      return;
+   HRESULT hr = IDirect3DSurface9_LockRect(p->pool[i], &l, NULL, D3DLOCK_READONLY);
+   CHECK(SUCCEEDED(hr), "lock: %08lx", hr);
+   if (FAILED(hr))
+      return;
+   const BYTE *want = p->want;
+   for (int c = 0; c < 3; c++) {
+      const int cw = w >> !!c, ch = h >> !!c;
+      for (int y = 0; y < ch; y++, want += cw) {
+         const BYTE *row = plane_of(&p->s, &l, c) + y * l.Pitch;
+         if (!memcmp(row, want, cw))
+            continue;
+         for (int x = 0; x < cw; x++) {
+            const int d = abs(row[x] - want[x]);
+            if (!d)
+               continue;
+            if (!bad++) {
+               px = x; py = y; plane = c;
+               for (int j = 0; j < 8; j++) {
+                  got[j] = row[(x & ~7) + j];
+                  expected[j] = want[(x & ~7) + j];
+               }
+            }
+            p->sum += d * d;
+            if (d > off)
+               off = d;
+         }
+      }
+   }
+   IDirect3DSurface9_UnlockRect(p->pool[i]);
+   if (off > LARGEST_DIFFERENCE && p->bad++ < 12) {
+      printf("  frame %d: %d samples differ, by up to %d, the first at %c %d,%d:", frame, bad, off, "YUV"[plane], px, py);
+      for (int j = 0; j < 8; j++)
+         printf(" %d", got[j]);
+      printf(" instead of");
+      for (int j = 0; j < 8; j++)
+         printf(" %d", expected[j]);
+      printf("\n");
+   }
+   if (off > p->off)
+      p->off = off;
+}
+
+static int fill(struct session *s, UINT type, const void *data, UINT bytes, DXVA2_DecodeBufferDesc *d)
+{
+   struct piece b;
+   if (!get(s, type, &b))
+      return 0;
+   CHECK(b.size >= bytes, "buffer %u has %u of %u bytes", type, b.size, bytes);
+   if (b.size >= bytes && data)
+      memcpy(b.data, data, bytes);
+   IDirectXVideoDecoder_ReleaseBuffer(s->decoder, type);
+   d->CompressedBufferType = type;
+   d->DataSize = bytes;
+   return b.size >= bytes;
+}
+
+static int decode_picture(struct player *t, const struct stream *v, int target, int forward, int backward)
+{
+   const struct coded_picture *c = &v->p;
+   const int field = c->structure != FRAME, columns = (c->width + 15) / 16, rows = (c->height + 31) / 32 * 2 >> field;
+   struct bit_params p = {{target, 0, c->type > 1 ? forward : 0xffff, c->type > 2 ? backward : 0xffff, columns - 1, rows - 1,
+                           15, 15, 7, 7, 7, c->structure, c->second, c->type == 1, c->type == 3}};
+   BYTE *raw = (BYTE *)&p;
+   struct matrix_params m = {{1, 1, 1, 1}};
+   DXVA2_DecodeBufferDesc d[4] = {{0}};
+   DXVA2_DecodeExecuteParams e = {4, d};
+   struct piece slices, data;
+   UINT used = 0;
+   raw[21] = 1; // 4:2:0
+   raw[22] = 1;
+   raw[23] = c->elements >> 6 & 1;
+   memcpy(raw + 38, &c->codes, 2);
+   memcpy(raw + 40, &c->elements, 2);
+   for (int i = 0; i < 64; i++) {
+      m.values[0][i] = m.values[2][i] = c->intra[i];
+      m.values[1][i] = m.values[3][i] = c->inter[i];
+   }
+   HRESULT hr = IDirectXVideoDecoder_BeginFrame(t->s.decoder, t->pool[target], NULL);
+   CHECK(SUCCEEDED(hr), "begin: %08lx", hr);
+   if (!fill(&t->s, DXVA2_PictureParametersBufferType, &p, 44, &d[0]) ||
+       !fill(&t->s, DXVA2_InverseQuantizationMatrixBufferType, &m, sizeof(m), &d[1]) ||
+       !get(&t->s, DXVA2_SliceControlBufferType, &slices) || !get(&t->s, DXVA2_BitStreamDateBufferType, &data))
+      return 0;
+   for (int i = 0; i < c->nrSlices; i++) {
+      const struct slice *l = &c->slices[i];
+      const struct slice_params q = {l->column, l->row, l->bytes * 8, used, 0, 0, l->first, columns, l->scale, 0};
+      if (used + l->bytes > data.size || (i + 1) * sizeof(q) > slices.size) {
+         CHECK(0, "the buffers are too small: %u and %u", data.size, slices.size);
+         break;
+      }
+      memcpy(slices.data + i * sizeof(q), &q, sizeof(q));
+      memcpy(data.data + used, v->data + l->start, l->bytes);
+      used += l->bytes;
+   }
+   IDirectXVideoDecoder_ReleaseBuffer(t->s.decoder, DXVA2_SliceControlBufferType);
+   IDirectXVideoDecoder_ReleaseBuffer(t->s.decoder, DXVA2_BitStreamDateBufferType);
+   d[2].CompressedBufferType = DXVA2_SliceControlBufferType;
+   d[2].DataSize = c->nrSlices * sizeof(struct slice_params);
+   d[3].CompressedBufferType = DXVA2_BitStreamDateBufferType;
+   d[3].DataSize = used;
+   hr = IDirectXVideoDecoder_Execute(t->s.decoder, &e);
+   CHECK(SUCCEEDED(hr), "execute: %08lx", hr);
+   hr = IDirectXVideoDecoder_EndFrame(t->s.decoder, NULL);
+   CHECK(SUCCEEDED(hr), "end: %08lx", hr);
+   return 1;
+}
+
+// Decodes an elementary stream. The reference has its frames in the order of the screen.
+static void test_stream(const char *file, const char *reference, int frames)
+{
+   struct stream v = {0};
+   struct player t = {0};
+   FILE *f = fopen(file, "rb");
+   DXVA2_VideoDesc desc = {0};
+   DXVA2_ConfigPictureDecode *configs = NULL;
+   UINT n = 0;
+   if (!f) {
+      CHECK(0, "no file %s", file);
+      return;
+   }
+   _fseeki64(f, 0, SEEK_END);
+   v.size = (size_t)_ftelli64(f);
+   rewind(f);
+   v.data = malloc(v.size + 16);
+   v.size = fread(v.data, 1, v.size, f);
+   fclose(f);
+   if (!next_picture(&v)) {
+      CHECK(0, "no picture in %s", file);
+      return;
+   }
+   desc.SampleWidth = t.s.width = v.p.width;
+   desc.SampleHeight = t.s.height = v.p.height;
+   desc.Format = FOURCC_("IMC3");
+   t.want = malloc(v.p.width * v.p.height * 3 / 2);
+   t.reference = reference && strcmp(reference, "-") ? fopen(reference, "rb") : NULL;
+   HRESULT hr = DXVA2CreateVideoService(device, &IID_IDirectXVideoDecoderService, (void **)&t.s.service);
+   if (SUCCEEDED(hr))
+      hr = IDirectXVideoDecoderService_GetDecoderConfigurations(t.s.service, &mpeg2_slices, &desc, NULL, &n, &configs);
+   if (SUCCEEDED(hr))
+      hr = IDirectXVideoDecoderService_CreateSurface(t.s.service, desc.SampleWidth, desc.SampleHeight, POOL - 1, desc.Format,
+                                                     D3DPOOL_DEFAULT, 0, DXVA2_VideoDecoderRenderTarget, t.pool, NULL);
+   if (SUCCEEDED(hr) && n)
+      hr = IDirectXVideoDecoderService_CreateVideoDecoder(t.s.service, &mpeg2_slices, &desc, configs, t.pool, POOL, &t.s.decoder);
+   CHECK(SUCCEEDED(hr) && t.s.decoder, "decoder for %ux%u: %08lx, %u settings", desc.SampleWidth, desc.SampleHeight, hr, n);
+   if (t.s.decoder) {
+      int forward = 0, backward = 0, target = 0, next = 0, decoded = 0, held = -1;
+      const double start = milliseconds();
+      do {
+         if (!v.p.second) {
+            // The two references must survive.
+            do
+               next = (next + 1) % POOL;
+            while (next == forward || next == backward);
+            target = next;
+            if (v.p.type != 3) {
+               forward = backward;
+               backward = target;
+            }
+         }
+         // The second field of a P picture may refer to the first one.
+         if (!decode_picture(&t, &v, target, v.p.second && v.p.type == 2 ? target : forward, backward))
+            break;
+         if (v.p.structure != FRAME && !v.p.second)
+            continue;
+         decoded++;
+         if (v.p.type == 3)
+            compare_frame(&t, target);
+         else {
+            if (held >= 0)
+               compare_frame(&t, held);
+            held = target;
+         }
+      } while ((!frames || decoded < frames) && next_picture(&v));
+      // After a limited number of pictures, those that belong before the last one are missing.
+      if (held >= 0 && !frames)
+         compare_frame(&t, held);
+      D3DLOCKED_RECT l;
+      IDirect3DSurface9_LockRect(t.pool[target], &l, NULL, D3DLOCK_READONLY);
+      IDirect3DSurface9_UnlockRect(t.pool[target]);
+      const double time = milliseconds() - start;
+      printf("%s: %ux%u, %d frames in %.0f ms, %.1f per second\n", file, desc.SampleWidth, desc.SampleHeight, decoded, time, decoded * 1e3 / time);
+      if (t.reference) {
+         const double mean = t.sum / (desc.SampleWidth * desc.SampleHeight * 1.5 * t.frame);
+         printf("  mean square of the differences %.6f, largest %d\n", mean, t.off);
+         CHECK(t.frame && !t.bad && mean < LARGEST_MEAN_SQUARE, "%d of %d frames differ", t.bad, t.frame);
+      }
+      IDirectXVideoDecoder_Release(t.s.decoder);
+   }
+   for (int i = 0; i < POOL; i++)
+      if (t.pool[i])
+         IDirect3DSurface9_Release(t.pool[i]);
+   if (t.s.service)
+      IDirectXVideoDecoderService_Release(t.s.service);
+   if (t.reference)
+      fclose(t.reference);
+   CoTaskMemFree(configs);
+   free(t.want);
+   free(v.data);
+   free(v.p.slices);
 }
 
 // ---- Processing ------------------------------------------------------------
@@ -1186,6 +1425,8 @@ int main(int argc, char **argv)
    if (SUCCEEDED(hr)) {
       if (!strcmp(mode, "decode"))
          test_decoder(argc > 2 ? atoi(argv[2]) : 0);
+      else if (!strcmp(mode, "stream") && argc > 2)
+         test_stream(argv[2], argc > 3 ? argv[3] : NULL, argc > 4 ? atoi(argv[4]) : 0);
       else if (!strcmp(mode, "process")) {
          static const D3DFORMAT formats[] = {MAKEFOURCC('N','V','1','2'), MAKEFOURCC('Y','V','1','2'), MAKEFOURCC('I','M','C','3'), D3DFMT_YUY2,
                                              D3DFMT_UYVY, MAKEFOURCC('A','Y','U','V'), D3DFMT_X8R8G8B8};

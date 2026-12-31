@@ -23,6 +23,11 @@ license texts are included in LICENSE (MS-PL) and the licenses\ directory.
    Built from mesa-fri915 (Mesa 26.3 branch):
    - Core Mesa, i915g, crocus, softpipe, Gallium Nine, and WGL frontend:
      MIT license (licenses\Mesa-MIT.txt)
+   - MPEG-2 decoding on the 4 series follows Intel's VA-API driver
+     (intel-vaapi-driver, src/shaders/mpeg2/vld and src/i965_media*.c):
+     MIT license (licenses\Mesa-MIT.txt)
+     Copyright (c) 2009-2010, 2023 Intel Corporation
+       (Zou Nan hai, Yan Li, Liu Xi bin)
    - C11 threads emulation for Windows (src/c11/impl/threads_win32.c):
      Boost Software License 1.0 (licenses\Mesa-BSL-1.0.txt)
    - OpenGL / GLX headers and components:

@@ -175,6 +175,7 @@ typedef struct _IGFX_ADAPTER_STATS
 #define IGFX_FEATURE_OVERLAY 8u
 #define IGFX_FEATURE_SCALED 16u // The screen may show a scaled copy, made whenever the GPU draws
 #define IGFX_FEATURE_STATE 32u // Knows IGFX_EXEC_STATE_VERSION
+#define IGFX_FEATURE_MEDIA 64u // Streams with tables may use the media pipeline to decode MPEG-2
 // Gen 4 and 5: how the memory controller mixes address bits into bit 6 of tiled surfaces, which a processor that
 // reads them has to do as well. IGFX_SWIZZLE_* for X tiles and, four bits further, for Y tiles.
 #define IGFX_FEATURE_SWIZZLE_SHIFT 8u
