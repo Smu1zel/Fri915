@@ -47,7 +47,7 @@ The graphics in the first Core i3, i5, i7, Pentium, and Celeron processors with 
 * **DisplayPort:** Real DisplayPort monitors stay black. On laptops whose panel is connected through DisplayPort (eDP), the driver does not start, and Windows keeps its basic one.
 * **Sockets:** Of several DVI or HDMI sockets, only the one with a monitor at startup is used. HDMI has no sound.
 
-### Planned / Open Items
+### Gen 3: Planned / Open Items
 * **Laptop external displays:** Internal LVDS panels and external VGA/DVI outputs cannot be used at the same time yet.
 * **Laptop ACPI & firmware integration:** Display switch hotkeys, lid/dock events, and Intel OpRegion/ASLE firmware brightness requests are not yet handled.
 * **Duplicated (cloned) displays:** Both monitors must share a single timing rather than running independent timings per output.
@@ -57,7 +57,7 @@ The graphics in the first Core i3, i5, i7, Pentium, and Celeron processors with 
 * **Frame Buffer Compression:** Not out-of-scope, but would require extensive refactoring to work.
 * **Hybrid graphics (Optimus / switchable GPUs) & ambient light sensors:** Unable to test, and requires reverse-engineering undocumented Intel-Nvidia interfaces.
 
-### Out of Scope
+### Gen 3: Out of Scope
 * **Content protection (HDCP / OPM):** 99.9% of apps don't require it, and very few Gen 3 systems even had HDMI.
 * **DirectX 10/OpenGL 3.x**: This hardware can't even draw shaders larger than 64 ALU instructions, nor can it handle textures larger than 2048x2048. It's simply not happening.
 * **GDI acceleration on very large displays**: Due to the aformentioned 2048x2048 limitation, we unfortunately have to kick back down to software GDI on these setups. Most users should not encounter this.
