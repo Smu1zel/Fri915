@@ -611,9 +611,13 @@ BOOLEAN IntelHwOverlayValid(_In_ const INTEL_HW_DEVICE* Dev, _In_ const IGFX_OVE
 // For the picture and the pointer. Stays through mode changes and sleep.
 VOID IntelHwSetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_reads_(256) const ULONG* Entries);
 
-// The user's own curve for a monitor, on top of that. Works at once and stays as well. FALSE if it
-// makes no sense.
+// The user's own curves for a monitor, on top of that. They work at once and stay as well. FALSE if they
+// make no sense.
 BOOLEAN IntelHwSetColors(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_ const IGFX_COLOR_SETTINGS* Colors);
+
+// The curves that belong to the picture of this pipe, for IntelCurveEntry. NULL if the user has none.
+// The caller holds PaletteMutex until it no longer needs them.
+const UINT8 (*IntelHwCurvesOf(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P))[256];
 
 // Going down keeps what is needed to come back up. KeepDisplay leaves the screen on, for hibernation.
 VOID IntelHwSetPower(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN On, _In_ BOOLEAN KeepDisplay);

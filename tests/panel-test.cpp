@@ -30,17 +30,35 @@ static void Colors()
     {
         const IGFX_COLOR_SETTINGS c = MakeColors(b, k, g);
         if (!b && !k && g == 100) continue;
-        Check(c.Brightness == b && c.Contrast == k && c.Gamma == (UINT32)g, "values", b, k, g);
-        bool Rises = true;
-        for (int i = 1; i < 256; ++i) Rises = Rises && c.Curve[i] >= c.Curve[i - 1];
-        Check(Rises, "brighter stays brighter", b, k, g);
-        Check(c.Curve[255] - c.Curve[0] >= 85, "still a picture", b, k, g);
+        for (int Color = 0; Color < 3; ++Color)
+        {
+            Check(c.Sliders[Color].Brightness == b && c.Sliders[Color].Contrast == k && c.Sliders[Color].Gamma == (UINT32)g, "values", b, k, g);
+            bool Rises = true;
+            for (int i = 1; i < 256; ++i) Rises = Rises && c.Curve[Color][i] >= c.Curve[Color][i - 1];
+            Check(Rises, "brighter stays brighter", b, k, g);
+            Check(c.Curve[Color][255] - c.Curve[Color][0] >= 85, "still a picture", b, k, g);
+        }
     }
-    Check(MakeColors(0, 0, 220).Curve[64] == 136 && MakeColors(0, 0, 50).Curve[128] == 64, "gamma", MakeColors(0, 0, 220).Curve[64], MakeColors(0, 0, 50).Curve[128]);
-    Check(MakeColors(50, 0, 100).Curve[100] == 151 && MakeColors(-50, 0, 100).Curve[100] == 49, "brightness", MakeColors(50, 0, 100).Curve[100]);
-    Check(MakeColors(0, 50, 100).Curve[64] == 32 && MakeColors(0, -100, 100).Curve[0] == 64 && MakeColors(0, -100, 100).Curve[255] == 191, "contrast", MakeColors(0, 50, 100).Curve[64]);
+    // One color alone leaves the other two as they are, but they need curves as well.
+    for (int Color = 0; Color < 3; ++Color)
+    {
+        IGFX_COLOR_SLIDERS s[3] = { { 0, 0, 100 }, { 0, 0, 100 }, { 0, 0, 100 } };
+        s[Color] = { 20, -30, 150 };
+        const IGFX_COLOR_SETTINGS c = MakeColors(s), Alone = MakeColors(20, -30, 150);
+        for (int k = 0; k < 3; ++k)
+        {
+            bool Right = SameSliders(c.Sliders[k], s[k]) && SameSliders(SlidersOf(c, k), s[k]);
+            for (int i = 0; i < 256; ++i) Right = Right && c.Curve[k][i] == (k == Color ? Alone.Curve[k][i] : i);
+            Check(Right, "one color", Color, k);
+        }
+        Check(ApplyColors(c, 0x406080) == ((UINT32)c.Curve[0][0x40] << 16 | (UINT32)c.Curve[1][0x60] << 8 | c.Curve[2][0x80]), "pixel", Color);
+    }
+    Check(SlidersOf(None, 1).Gamma == 100 && !SlidersOf(None, 1).Brightness, "sliders without curves");
+    Check(MakeColors(0, 0, 220).Curve[0][64] == 136 && MakeColors(0, 0, 50).Curve[1][128] == 64, "gamma", MakeColors(0, 0, 220).Curve[0][64], MakeColors(0, 0, 50).Curve[1][128]);
+    Check(MakeColors(50, 0, 100).Curve[2][100] == 151 && MakeColors(-50, 0, 100).Curve[0][100] == 49, "brightness", MakeColors(50, 0, 100).Curve[2][100]);
+    Check(MakeColors(0, 50, 100).Curve[0][64] == 32 && MakeColors(0, -100, 100).Curve[1][0] == 64 && MakeColors(0, -100, 100).Curve[2][255] == 191, "contrast", MakeColors(0, 50, 100).Curve[0][64]);
     const IGFX_COLOR_SETTINGS Far = MakeColors(-5000, 5000, 100000);
-    Check(Far.Brightness == -100 && Far.Contrast == 100 && Far.Gamma == IGFX_GAMMA_MOST, "limits");
+    Check(Far.Sliders[0].Brightness == -100 && Far.Sliders[1].Contrast == 100 && Far.Sliders[2].Gamma == IGFX_GAMMA_MOST, "limits");
 
     for (int p = 0; p <= 200; p += 10)
     {

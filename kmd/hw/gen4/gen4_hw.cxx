@@ -878,16 +878,6 @@ static VOID Gen4SetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_read
     Gen4WritePalette(Dev, P);
 }
 
-// Two monitors with one picture share the palette too. The first one with a curve decides.
-static const UINT8* Gen4CurveOf(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
-{
-    PAGED_CODE();
-
-    for (ULONG i = 0; i < INTEL_MAX_MONITORS; ++i)
-        if ((P->Ports & Dev->MonitorPorts[i]) && Dev->Colors[i].Gamma) return Dev->Colors[i].Curve;
-    return NULL;
-}
-
 static VOID Gen4ShowColors(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
 {
     PAGED_CODE();
@@ -902,7 +892,7 @@ static VOID Gen4WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE
     // Without its clock the palette cannot be written. The next mode change does it.
     if (Dev->MmioBase == NULL || !Dev->Powered || !Gen4PipeRuns(Dev, P)) return;
     ExAcquireFastMutex(&Dev->PaletteMutex);
-    const UINT8* Curve = Gen4CurveOf(Dev, P);
+    const UINT8 (*Curve)[INTEL_GAMMA_ENTRIES] = IntelHwCurvesOf(Dev, P);
     for (ULONG i = 0; i < INTEL_GAMMA_ENTRIES; ++i)
     {
         IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PALETTE_A) + i * 4,

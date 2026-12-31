@@ -857,31 +857,56 @@ static INT_PTR CALLBACK SizeProc(HWND Page, UINT Message, WPARAM w, LPARAM l)
 
 // ---- Third page: colors ----
 
+// What the user picked for red, green, and blue. The sliders on the page show one of them, or all three.
+static IGFX_COLOR_SLIDERS ColorSliders[IGFX_COLORS] = { { 0, 0, 100 }, { 0, 0, 100 }, { 0, 0, 100 } };
+
+// The colors that the sliders change, from First to before End
+static void ChosenColors(unsigned* First, unsigned* End)
+{
+    const int Choices = Choice(Pages[PAGE_COLOR], IDC_COLORCHOICE); // The first entry is all of them.
+    *First = Choices > 0 ? Choices - 1 : 0;
+    *End = Choices > 0 ? Choices : IGFX_COLORS;
+}
+
 static IGFX_COLOR_SETTINGS PickedColors()
 {
-    const HWND Page = Pages[PAGE_COLOR];
-    const IGFX_COLOR_SETTINGS c = MakeColors(Slider(Page, IDC_COLORSLIDER), Slider(Page, IDC_COLORSLIDER + 1), Slider(Page, IDC_COLORSLIDER + 2));
     // What an older panel saved may have been calculated differently, but nobody changed it.
     const DISPLAY* d = Now();
-    return d && d->Now.Colors.Brightness == c.Brightness && d->Now.Colors.Contrast == c.Contrast && d->Now.Colors.Gamma == c.Gamma ? d->Now.Colors : c;
+    bool Same = d != NULL;
+    for (unsigned i = 0; i < IGFX_COLORS && Same; ++i) Same = SameSliders(ColorSliders[i], SlidersOf(d->Now.Colors, i));
+    return Same ? d->Now.Colors : MakeColors(ColorSliders);
 }
 static int PickedSaturation() { return Slider(Pages[PAGE_COLOR], IDC_COLORSLIDER + 3); }
 
 static void ShowColorPage()
 {
     const HWND Page = Pages[PAGE_COLOR];
-    Say(Page, IDC_COLORVALUE, Print(L"%d", Slider(Page, IDC_COLORSLIDER)));
-    Say(Page, IDC_COLORVALUE + 1, Print(L"%d", Slider(Page, IDC_COLORSLIDER + 1)));
-    Say(Page, IDC_COLORVALUE + 2, Print(L"%.2f", Slider(Page, IDC_COLORSLIDER + 2) / 100.0));
+    unsigned First, End;
+    ChosenColors(&First, &End);
+    // Red, green, and blue may differ while the sliders stand for all of them.
+    bool Same[3] = { true, true, true };
+    for (unsigned i = First + 1; i < End; ++i)
+    {
+        Same[0] = Same[0] && ColorSliders[i].Brightness == ColorSliders[First].Brightness;
+        Same[1] = Same[1] && ColorSliders[i].Contrast == ColorSliders[First].Contrast;
+        Same[2] = Same[2] && ColorSliders[i].Gamma == ColorSliders[First].Gamma;
+    }
+    Say(Page, IDC_COLORVALUE, Same[0] ? Print(L"%d", ColorSliders[First].Brightness) : L"Mixed");
+    Say(Page, IDC_COLORVALUE + 1, Same[1] ? Print(L"%d", ColorSliders[First].Contrast) : L"Mixed");
+    Say(Page, IDC_COLORVALUE + 2, Same[2] ? Print(L"%.2f", ColorSliders[First].Gamma / 100.0) : L"Mixed");
     Say(Page, IDC_COLORVALUE + 3, Print(L"%d %%", PickedSaturation()));
-    Enable(Page, IDC_RESET, PickedColors().Gamma || PickedSaturation() != 100);
+    Enable(Page, IDC_RESET, PickedColors().Sliders[0].Gamma || PickedSaturation() != 100);
     InvalidateRect(GetDlgItem(Page, IDC_SAMPLE), NULL, FALSE);
 }
 
-static void SetColorSliders(const IGFX_COLOR_SETTINGS& c, int Saturation)
+// Moves the sliders to what was picked for the chosen color.
+static void SetColorSliders(int Saturation)
 {
+    unsigned First, End;
+    ChosenColors(&First, &End);
+    const IGFX_COLOR_SLIDERS& c = ColorSliders[First];
     static const int Ranges[4][3] = { { -100, 100, 10 }, { -100, 100, 10 }, { IGFX_GAMMA_LEAST, IGFX_GAMMA_MOST, 10 }, { 0, 200, 10 } };
-    const int Values[4] = { c.Brightness, c.Contrast, c.Gamma ? (int)c.Gamma : 100, Saturation };
+    const int Values[4] = { c.Brightness, c.Contrast, (int)c.Gamma, Saturation };
     for (int i = 0; i < 4; ++i)
     {
         SendDlgItemMessageW(Pages[PAGE_COLOR], IDC_COLORSLIDER + i, TBM_SETRANGEMIN, FALSE, Ranges[i][0]);
@@ -891,12 +916,24 @@ static void SetColorSliders(const IGFX_COLOR_SETTINGS& c, int Saturation)
     }
 }
 
+static void PickColors(const IGFX_COLOR_SETTINGS& c, int Saturation)
+{
+    for (unsigned i = 0; i < IGFX_COLORS; ++i) ColorSliders[i] = SlidersOf(c, i);
+    SetColorSliders(Saturation);
+}
+
 static void ReadColorPage()
 {
-    const HWND Page = Pages[PAGE_COLOR];
+    const HWND Page = Pages[PAGE_COLOR], List = GetDlgItem(Page, IDC_COLORCHOICE);
     const DISPLAY* d = Now();
     const bool Shown = d && (d->Now.State & IGFX_DISPLAY_SHOWN), Mix = d && CanSaturate();
-    SetColorSliders(d ? d->Now.Colors : IGFX_COLOR_SETTINGS{}, SavedSaturation());
+    if (!ComboBox_GetCount(List))
+    {
+        for (const wchar_t* Name : { L"All", L"Red", L"Green", L"Blue" }) ComboBox_AddString(List, Name);
+        ComboBox_SetCurSel(List, 0);
+    }
+    Enable(Page, IDC_COLORCHOICE, Shown);
+    PickColors(d ? d->Now.Colors : IGFX_COLOR_SETTINGS{}, SavedSaturation());
     for (int i = 0; i < 4; ++i) for (int Id : { IDC_COLORSLIDER, IDC_COLORVALUE }) Enable(Page, Id + i, i < 3 ? Shown : Mix);
     Say(Page, IDC_COLORTEXT, !d ? L"" : Mix ? L"Saturation is the same on all monitors. Games that own the whole screen keep theirs." : !WindowsSaturates() ? L"Saturation is not available on Windows Vista. It needs Windows 7 or later, with Aero turned on." : L"Saturation is not available while Aero is turned off. To use it, choose an Aero theme in Windows.");
     ShowColorPage();
@@ -941,7 +978,8 @@ static void DrawSample(const DRAWITEMSTRUCT& i)
     {
         PlainWidth = w;
         Plain = LoadSample(w, h);
-    }    std::vector<UINT32> Drawn = Plain;
+    }
+    std::vector<UINT32> Drawn = Plain;
     const IGFX_COLOR_SETTINGS c = PickedColors();
 #ifdef FRI915_PANEL_DEMO
     const bool Here = false;
@@ -951,7 +989,7 @@ static void DrawSample(const DRAWITEMSTRUCT& i)
     GetMonitorInfoW(MonitorFromWindow(i.hwndItem, MONITOR_DEFAULTTONEAREST), &Info);
     const bool Here = Now() && Now()->Device == Info.szDevice;
 #endif
-    if (!Here && c.Gamma) for (UINT32& v : Drawn) v = c.Curve[v >> 16 & 255] << 16 | c.Curve[v >> 8 & 255] << 8 | c.Curve[v & 255];
+    if (!Here && c.Sliders[0].Gamma) for (UINT32& v : Drawn) v = ApplyColors(c, v);
     BITMAPINFO b = {};
     b.bmiHeader.biSize = sizeof(b.bmiHeader);
     b.bmiHeader.biWidth = w;
@@ -966,9 +1004,30 @@ static INT_PTR CALLBACK ColorProc(HWND Page, UINT Message, WPARAM w, LPARAM l)
     if (Message == WM_INITDIALOG) return TRUE;
     if (Message == WM_DRAWITEM) { DrawSample(*(const DRAWITEMSTRUCT*)l); return TRUE; }
     if (Busy || !Now()) return FALSE;
-    if (Message == WM_HSCROLL) { Changed(); return TRUE; }
-    if (Message != WM_COMMAND || LOWORD(w) != IDC_RESET) return FALSE;
-    SetColorSliders({}, IsWindowEnabled(GetDlgItem(Page, IDC_COLORSLIDER + 3)) ? 100 : PickedSaturation());
+    if (Message == WM_HSCROLL)
+    {
+        // Only the slider that moved, because the others may stand for three different values.
+        const int Id = GetDlgCtrlID((HWND)l), Value = Slider(Page, Id);
+        unsigned First, End;
+        ChosenColors(&First, &End);
+        for (unsigned i = First; i < End; ++i)
+        {
+            if (Id == IDC_COLORSLIDER) ColorSliders[i].Brightness = Value;
+            else if (Id == IDC_COLORSLIDER + 1) ColorSliders[i].Contrast = Value;
+            else if (Id == IDC_COLORSLIDER + 2) ColorSliders[i].Gamma = Value;
+        }
+        Changed();
+        return TRUE;
+    }
+    if (Message != WM_COMMAND) return FALSE;
+    if (LOWORD(w) == IDC_COLORCHOICE && HIWORD(w) == CBN_SELCHANGE)
+    {
+        SetColorSliders(PickedSaturation());
+        ShowColorPage();
+        return TRUE;
+    }
+    if (LOWORD(w) != IDC_RESET) return FALSE;
+    PickColors({}, IsWindowEnabled(GetDlgItem(Page, IDC_COLORSLIDER + 3)) ? 100 : PickedSaturation());
     Changed();
     return TRUE;
 }

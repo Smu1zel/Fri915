@@ -853,8 +853,14 @@ BOOLEAN IntelHwSetColors(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_ 
 {
     PAGED_CODE();
 
-    if (Monitor >= INTEL_MAX_MONITORS || Colors->Brightness < -100 || Colors->Brightness > 100 || Colors->Contrast < -100 || Colors->Contrast > 100 ||
-        (Colors->Gamma && (Colors->Gamma < IGFX_GAMMA_LEAST || Colors->Gamma > IGFX_GAMMA_MOST))) return FALSE;
+    if (Monitor >= INTEL_MAX_MONITORS) return FALSE;
+    const BOOLEAN Curves = Colors->Sliders[0].Gamma != 0; // All three colors have a curve, or none has.
+    for (ULONG i = 0; i < IGFX_COLORS; ++i)
+    {
+        const IGFX_COLOR_SLIDERS* s = &Colors->Sliders[i];
+        if (s->Brightness < -100 || s->Brightness > 100 || s->Contrast < -100 || s->Contrast > 100) return FALSE;
+        if (Curves ? s->Gamma < IGFX_GAMMA_LEAST || s->Gamma > IGFX_GAMMA_MOST : s->Gamma != 0) return FALSE;
+    }
     ExAcquireFastMutex(&Dev->PaletteMutex);
     Dev->Colors[Monitor] = *Colors;
     ExReleaseFastMutex(&Dev->PaletteMutex);
@@ -862,6 +868,16 @@ BOOLEAN IntelHwSetColors(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_ 
         for (ULONG i = 0; i < Dev->PipeCount; ++i)
             if (Dev->Pipes[i].Ports & Dev->MonitorPorts[Monitor]) Dev->Ops->ShowColors(Dev, i);
     return TRUE;
+}
+
+// Two monitors with one picture share the palette too. The first one with curves decides.
+const UINT8 (*IntelHwCurvesOf(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P))[256]
+{
+    PAGED_CODE();
+
+    for (ULONG i = 0; i < INTEL_MAX_MONITORS; ++i)
+        if ((P->Ports & Dev->MonitorPorts[i]) && Dev->Colors[i].Sliders[0].Gamma) return Dev->Colors[i].Curve;
+    return NULL;
 }
 
 VOID IntelHwKillPointer(_In_ INTEL_HW_DEVICE* Dev)

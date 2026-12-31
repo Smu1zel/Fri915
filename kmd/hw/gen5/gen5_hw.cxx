@@ -273,23 +273,13 @@ static VOID Gen5ReadState(_In_ const INTEL_HW_DEVICE* Dev, _Out_ INTEL_GPU_STATE
 
 // ---- Colors ----
 
-// Two monitors with one picture share the palette too. The first one with a curve decides.
-static const UINT8* Gen5CurveOf(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
-{
-    PAGED_CODE();
-
-    for (ULONG i = 0; i < INTEL_MAX_MONITORS; ++i)
-        if ((P->Ports & Dev->MonitorPorts[i]) && Dev->Colors[i].Gamma) return Dev->Colors[i].Curve;
-    return NULL;
-}
-
 // The pipe needs its clock for this.
 static VOID Gen5WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
 {
     PAGED_CODE();
 
     ExAcquireFastMutex(&Dev->PaletteMutex);
-    const UINT8* Curve = Gen5CurveOf(Dev, P);
+    const UINT8 (*Curve)[INTEL_GAMMA_ENTRIES] = IntelHwCurvesOf(Dev, P);
     const ULONG Palette = GEN5_REG_PALETTE_A + (P->PipeB ? 0x800 : 0);
     for (ULONG i = 0; i < INTEL_GAMMA_ENTRIES; ++i)
         IntelWrite32(Dev, Palette + i * 4, Curve ? IntelCurveEntry(P->Gamma[i], Curve) : P->Gamma[i]);

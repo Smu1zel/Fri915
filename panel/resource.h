@@ -78,6 +78,7 @@
 #define IDC_COLORSLIDER  341 // Four of each
 #define IDC_COLORVALUE   345
 #define IDC_COLORTEXT    349
+#define IDC_COLORCHOICE  350
 
 #define IDC_REPORT       360
 #define IDC_SAVEREPORT   361

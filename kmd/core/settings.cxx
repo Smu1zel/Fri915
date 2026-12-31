@@ -66,11 +66,25 @@ VOID BASIC_DISPLAY_DRIVER::LoadSettings(_In_ ULONG Child)
     SettingsName(L"Display", Child, Name);
     ReadValue(Name, REG_BINARY, &m_Monitors[Child].Settings, sizeof(m_Monitors[Child].Settings));
     SettingsName(L"Colors", Child, Name);
-    IGFX_COLOR_SETTINGS Colors;
-    ReadValue(Name, REG_BINARY, &Colors, sizeof(Colors));
-    if (IntelHwSetColors(&m_HwDevice, Child, &Colors)) return;
-    RtlZeroMemory(&Colors, sizeof(Colors));
-    IntelHwSetColors(&m_HwDevice, Child, &Colors);
+    // Up to 8.14.1.66 there was one curve for all colors. The size tells the two formats apart.
+    struct ONE_CURVE { IGFX_COLOR_SLIDERS Sliders; UINT8 Curve[256]; };
+    struct WORK { IGFX_COLOR_SETTINGS Colors; ONE_CURVE Old; }; // Too large for the stack of the kernel
+    WORK* Work = (WORK*)ExAllocatePoolWithTag(PagedPool, sizeof(WORK), SETTINGS_TAG);
+    if (Work == NULL) return;
+    if (!ReadValue(Name, REG_BINARY, &Work->Colors, sizeof(Work->Colors)) && ReadValue(Name, REG_BINARY, &Work->Old, sizeof(Work->Old)))
+    {
+        for (ULONG i = 0; i < IGFX_COLORS; ++i)
+        {
+            Work->Colors.Sliders[i] = Work->Old.Sliders;
+            RtlCopyMemory(Work->Colors.Curve[i], Work->Old.Curve, sizeof(Work->Colors.Curve[i]));
+        }
+    }
+    if (!IntelHwSetColors(&m_HwDevice, Child, &Work->Colors))
+    {
+        RtlZeroMemory(&Work->Colors, sizeof(Work->Colors));
+        IntelHwSetColors(&m_HwDevice, Child, &Work->Colors);
+    }
+    ExFreePoolWithTag(Work, SETTINGS_TAG);
 }
 
 VOID BASIC_DISPLAY_DRIVER::LoadTvSettings(VOID)
@@ -262,7 +276,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SaveDisplay(_In_ ULONG Child)
     const INTEL_PIPE* P = PipeOf(Child);
     for (ULONG i = 0; i < ChildCount() && NT_SUCCESS(Status); ++i)
         if (i == Child || (P != NULL && (P->Ports & m_HwDevice.MonitorPorts[i])))
-            Status = SaveFor(Key, L"Colors", i, m_HwDevice.Colors[i].Gamma ? &m_HwDevice.Colors[i] : NULL, sizeof(m_HwDevice.Colors[i]));
+            Status = SaveFor(Key, L"Colors", i, m_HwDevice.Colors[i].Sliders[0].Gamma ? &m_HwDevice.Colors[i] : NULL, sizeof(m_HwDevice.Colors[i]));
     if (NT_SUCCESS(Status) && m_HwDevice.MonitorPorts[Child] == INTEL_PORT_TV)
     {
         IGFX_TV_SETTINGS* Tv = &m_HwDevice.TvPicture;

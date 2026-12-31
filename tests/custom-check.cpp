@@ -176,9 +176,10 @@ static void Rights(const DISPLAY& d)
     Bad("version", [](IGFX_DISPLAY& q) { q.Settings.Count = 0xFFFFFFFF; q.Version = 1; });
     Bad("power saving that the chip lacks", [](IGFX_DISPLAY& q) { q.Saving.Features = ~q.SavingCan; });
     Bad("strength", [](IGFX_DISPLAY& q) { q.Saving.Dimming = 3; });
-    Bad("brightness", [](IGFX_DISPLAY& q) { q.Colors = MakeColors(50, 0, 100); q.Colors.Brightness = 101; });
-    Bad("contrast", [](IGFX_DISPLAY& q) { q.Colors = MakeColors(0, 50, 100); q.Colors.Contrast = -101; });
-    Bad("gamma", [](IGFX_DISPLAY& q) { q.Colors = MakeColors(0, 0, 200); q.Colors.Gamma = IGFX_GAMMA_MOST + 1; });
+    Bad("brightness", [](IGFX_DISPLAY& q) { q.Colors = MakeColors(50, 0, 100); q.Colors.Sliders[2].Brightness = 101; });
+    Bad("contrast", [](IGFX_DISPLAY& q) { q.Colors = MakeColors(0, 50, 100); q.Colors.Sliders[1].Contrast = -101; });
+    Bad("gamma", [](IGFX_DISPLAY& q) { q.Colors = MakeColors(0, 0, 200); q.Colors.Sliders[0].Gamma = IGFX_GAMMA_MOST + 1; });
+    Bad("one color without a curve", [](IGFX_DISPLAY& q) { q.Colors = MakeColors(0, 0, 200); q.Colors.Sliders[1].Gamma = 0; });
     r = d.Now;
     r.Command = IGFX_DISPLAY_GET;
     Check(AskMonitor(d, &r) >= 0 && !memcmp(&r.Settings, &d.Now.Settings, sizeof(r.Settings)) && !memcmp(&r.Colors, &d.Now.Colors, sizeof(r.Colors)), "nothing changed");
@@ -228,7 +229,8 @@ static void Follow(const DISPLAY& d)
     for (int i = 0; i <= 80; ++i)
     {
         r = d.Now;
-        r.Colors = i == 80 ? d.Now.Colors : MakeColors(i % 9 * 20 - 80, i % 7 * 20 - 60, 60 + i % 5 * 40);
+        const IGFX_COLOR_SLIDERS Sliders[IGFX_COLORS] = { { i % 9 * 20 - 80, 0, 100 }, { 0, i % 7 * 20 - 60, 100 }, { 0, 0, 60u + i % 5 * 40 } };
+        r.Colors = i == 80 ? d.Now.Colors : MakeColors(Sliders);
         const IGFX_COLOR_SETTINGS Wanted = r.Colors;
         Set(&r);
         Check(!memcmp(&r.Colors, &Wanted, sizeof(Wanted)) && SameTiming(r.Timing, t), "colors", i);

@@ -227,7 +227,7 @@ typedef struct _IGFX_OVERLAY
 
 // Settings of a monitor, for fri915-panel.exe. Private data of D3DKMTEscape, both ways.
 #define IGFX_DISPLAY_MAGIC 0x44464658u
-#define IGFX_DISPLAY_VERSION 3u
+#define IGFX_DISPLAY_VERSION 4u
 #define IGFX_DISPLAY_GET 0u
 #define IGFX_DISPLAY_SET 1u  // Settings, Tv, Saving and Colors, until the driver starts again. Only for administrators.
 #define IGFX_DISPLAY_SAVE 2u // Keeps what is set now. Only for administrators.
@@ -272,13 +272,18 @@ typedef struct _IGFX_SAVING_SETTINGS
     UINT32 Dimming;       // 0 to 2, how much the picture may change for it
 } IGFX_SAVING_SETTINGS;
 
-// Colors of a monitor, behind what Windows and programs do with its gamma ramp. The driver only knows
-// the curve. The rest is for the sliders of the panel. All zero is a plain picture.
-typedef struct _IGFX_COLOR_SETTINGS
+// Colors of a monitor, behind what Windows and programs do with its gamma ramp. The driver only applies
+// the curves. It keeps the sliders so that the panel can show them again. All zero is a plain picture.
+#define IGFX_COLORS 3u // Red, green, and blue, in this order
+typedef struct _IGFX_COLOR_SLIDERS
 {
     INT32  Brightness, Contrast; // -100 to 100
-    UINT32 Gamma;                // In hundredths. Zero: there is no curve.
-    UINT8  Curve[256];           // For red, green and blue
+    UINT32 Gamma;                // In hundredths. Zero for all colors: there are no curves.
+} IGFX_COLOR_SLIDERS;
+typedef struct _IGFX_COLOR_SETTINGS
+{
+    IGFX_COLOR_SLIDERS Sliders[IGFX_COLORS];
+    UINT8  Curve[IGFX_COLORS][256];
 } IGFX_COLOR_SETTINGS;
 #define IGFX_GAMMA_LEAST 30u
 #define IGFX_GAMMA_MOST 300u

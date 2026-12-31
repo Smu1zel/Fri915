@@ -2,6 +2,7 @@
 // The text of the information page and of its file: the chip, the driver, the monitors and the PC.
 // People send it with a question, so it has no names of users or computers and no serial numbers.
 #pragma once
+#include "colors.h"
 #include "display.h"
 #include "../common/igfx_version.h"
 #include <d3d9.h>
@@ -168,7 +169,14 @@ inline void ReportMonitor(REPORT* r, const DISPLAY& d, int Number)
         const IGFX_TIMING& o = n.Settings.Modes[i];
         r->Line(i ? L"" : L"Own resolutions", L"%u x %u, %.2f Hz, %.2f MHz, signal of %u x %u", WidthOf(o), HeightOf(o), RefreshOf(o), o.ClockKHz / 1000.0, o.HActive, o.VActive);
     }
-    if (n.Colors.Gamma) r->Line(L"Colors", L"brightness %d, contrast %d, gamma %.2f", n.Colors.Brightness, n.Colors.Contrast, n.Colors.Gamma / 100.0);
+    for (unsigned i = 0; i < IGFX_COLORS && n.Colors.Sliders[0].Gamma; ++i)
+    {
+        static const wchar_t* const Names[IGFX_COLORS] = { L"Red", L"Green", L"Blue" };
+        const IGFX_COLOR_SLIDERS& s = n.Colors.Sliders[i];
+        const bool Same = SameSliders(s, n.Colors.Sliders[1]) && SameSliders(s, n.Colors.Sliders[2]);
+        r->Line(!i && Same ? L"Colors" : Names[i], L"brightness %d, contrast %d, gamma %.2f", s.Brightness, s.Contrast, s.Gamma / 100.0);
+        if (!i && Same) break;
+    }
     if (n.Port == IGFX_PORT_TV)
     {
         static const wchar_t* const Formats[] = { L"NTSC", L"NTSC (Japan)", L"PAL", L"SECAM" };

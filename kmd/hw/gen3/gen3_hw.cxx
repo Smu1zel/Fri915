@@ -737,16 +737,6 @@ static VOID Gen3SetGamma(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_read
     Gen3WritePalette(Dev, P);
 }
 
-// Two monitors with one picture share the palette too. The first one with a curve decides.
-static const UINT8* Gen3CurveOf(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
-{
-    PAGED_CODE();
-
-    for (ULONG i = 0; i < INTEL_MAX_MONITORS; ++i)
-        if ((P->Ports & Dev->MonitorPorts[i]) && Dev->Colors[i].Gamma) return Dev->Colors[i].Curve;
-    return NULL;
-}
-
 static VOID Gen3ShowColors(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe)
 {
     PAGED_CODE();
@@ -762,7 +752,7 @@ VOID Gen3WritePalette(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
     if (Dev->MmioBase == NULL || !Dev->Powered || !Gen3PipeRuns(Dev, P)) return;
     ExAcquireFastMutex(&Dev->PaletteMutex);
     const ULONG Step = Dev->Panel && P->PipeB ? Dev->DimStep : 0;
-    const UINT8* Curve = Gen3CurveOf(Dev, P);
+    const UINT8 (*Curve)[INTEL_GAMMA_ENTRIES] = IntelHwCurvesOf(Dev, P);
     for (ULONG i = 0; i < INTEL_GAMMA_ENTRIES; ++i)
     {
         const ULONG Entry = Curve ? IntelCurveEntry(P->Gamma[i], Curve) : P->Gamma[i];

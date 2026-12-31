@@ -65,10 +65,10 @@ static inline void IntelGammaFromDxgi(const D3DDDI_GAMMA_RAMP_DXGI_1& Ramp, ULON
     }
 }
 
-// The user's curve comes last, after the ramp from Windows.
-static inline ULONG IntelCurveEntry(ULONG Entry, const UINT8* Curve)
+// The user's curves for red, green, and blue come last, after the ramp from Windows.
+static inline ULONG IntelCurveEntry(ULONG Entry, const UINT8 (*Curve)[INTEL_GAMMA_ENTRIES])
 {
-    return (ULONG)Curve[Entry >> 16 & 0xFF] << 16 | (ULONG)Curve[Entry >> 8 & 0xFF] << 8 | Curve[Entry & 0xFF];
+    return (ULONG)Curve[0][Entry >> 16 & 0xFF] << 16 | (ULONG)Curve[1][Entry >> 8 & 0xFF] << 8 | Curve[2][Entry & 0xFF];
 }
 
 #endif // _INTEL_GAMMA_HXX_

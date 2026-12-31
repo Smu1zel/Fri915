@@ -1116,15 +1116,20 @@ static void CustomModes()
         Check(Modes.Count == Usual.Count + 8 && Modes.Count <= INTEL_MAX_MODES, "full list", Modes.Count);
 
         Case += ", colors";
-        auto Shows = [&](ULONG Pipe, const UINT8* Curve, const char* What)
+        auto Shows = [&](ULONG Pipe, const UINT8 (*Curve)[256], const char* What)
         {
             const ULONG Base = INTEL_REG_PALETTE_A + (Dev.Pipes[Pipe].PipeB ? 0x800 : 0);
             bool Right = true;
             for (ULONG i = 0; i < 256; ++i) Right = Right && Reg(Base + i * 4) == (Curve ? IntelCurveEntry(Dev.Pipes[Pipe].Gamma[i], Curve) : Dev.Pipes[Pipe].Gamma[i]);
             Check(Right, What, Reg(Base + 4), Reg(Base + 255 * 4));
         };
-        IGFX_COLOR_SETTINGS Colors = { 10, -20, 150 }, None = {};
-        for (int i = 0; i < 256; ++i) Colors.Curve[i] = (UINT8)(20 + i * 3 / 4);
+        IGFX_COLOR_SETTINGS Colors = { { { 10, -20, 150 }, { 0, 0, 100 }, { -5, 0, 80 } } }, None = {};
+        for (int i = 0; i < 256; ++i)
+        {
+            Colors.Curve[0][i] = (UINT8)(20 + i * 3 / 4);
+            Colors.Curve[1][i] = (UINT8)(30 + i / 2);
+            Colors.Curve[2][i] = (UINT8)(40 + i / 4);
+        }
         Shows(Child, NULL, "plain");
         Check(IntelHwSetColors(&Dev, Child, &Colors), "colors");
         Shows(Child, Colors.Curve, "curve");
@@ -1132,7 +1137,7 @@ static void CustomModes()
         for (ULONG i = 0; i < 256; ++i) Ramp[i] = (255 - i) << 16 | i / 2 << 8 | i;
         IntelHwSetGamma(&Dev, Child, Ramp);
         Shows(Child, Colors.Curve, "after the ramp of Windows");
-        Check(Reg(INTEL_REG_PALETTE_A + (b ? 0x800 : 0)) == (211u << 16 | 20 << 8 | 20), "first entry", Reg(INTEL_REG_PALETTE_A + (b ? 0x800 : 0)));
+        Check(Reg(INTEL_REG_PALETTE_A + (b ? 0x800 : 0)) == (211u << 16 | 30 << 8 | 40), "first entry", Reg(INTEL_REG_PALETTE_A + (b ? 0x800 : 0)));
         Check(Set(Child, Port, *m), "mode with colors");
         Shows(Child, Colors.Curve, "after another mode");
         const INTEL_DISPLAY_TIMING* Small = IntelHwFindMode(&Usual, 1024, 768);
@@ -1140,12 +1145,14 @@ static void CustomModes()
         Check(Set(1 - Child, OtherPort, *Small), "second monitor");
         Shows(1 - Child, NULL, "the other monitor stays plain");
         Shows(Child, Colors.Curve, "and this one keeps its own");
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 16; ++i)
         {
             IGFX_COLOR_SETTINGS Bad = Colors;
-            if (i == 0) Bad.Brightness = 101; else if (i == 1) Bad.Contrast = -101; else if (i == 2) Bad.Gamma = 29; else if (i == 3) Bad.Gamma = 301;
-            Bad.Curve[7] = 99;
-            Check(!IntelHwSetColors(&Dev, i == 4 ? INTEL_MAX_MONITORS : Child, &Bad), "wrong colors", i);
+            IGFX_COLOR_SLIDERS& s = Bad.Sliders[i % 3];
+            // A curve for only some of the colors is wrong as well.
+            if (i < 3) s.Brightness = 101; else if (i < 6) s.Contrast = -101; else if (i < 9) s.Gamma = 29; else if (i < 12) s.Gamma = 301; else if (i < 15) s.Gamma = 0;
+            Bad.Curve[i % 3][7] = 99;
+            Check(!IntelHwSetColors(&Dev, i == 15 ? INTEL_MAX_MONITORS : Child, &Bad), "wrong colors", i);
         }
         Shows(Child, Colors.Curve, "wrong colors change nothing");
         // Two monitors with one picture, and then on their own again
