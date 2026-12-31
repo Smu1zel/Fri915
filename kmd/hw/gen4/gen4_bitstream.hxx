@@ -1,15 +1,16 @@
 // MS-PL. Checks the command streams for the bitstream engine of the 4 series (IGFX_EXEC_BITSTREAM_VERSION).
 // Independent of WDK types so the tests can use it on the host.
 //
-// The engine has its own ring. It reads the slices of one H.264 picture, undoes their CAVLC or CABAC coding, and
-// writes three things for the 3D engine: one command for each macroblock, which starts the thread that predicts
-// it, the coefficients and motion vectors for those threads, and the data that the deblocking filter needs.
+// The engine has its own ring. It reads the slices of one H.264 or VC-1 picture, undoes their variable-length or
+// arithmetic coding, and writes three things for the 3D engine: one command for each macroblock, which starts the thread
+// that predicts it, the coefficients and motion vectors for those threads, and the data that the deblocking filter needs.
 //
 // All sizes follow from the state of the picture, which therefore comes first. Every buffer has to be large
 // enough for a picture of that size, because the engine itself does not know where a buffer ends.
 //
 // Every stream holds the picture twice. The first part has no slices, and replaces the picture after damaged data has
-// stopped the engine (see IGFX_EXEC_BITSTREAM_START and gen4_decoder.hxx).
+// stopped the engine (see IGFX_EXEC_BITSTREAM_START and gen4_decoder.hxx). For VC-1, the first part is empty,
+// because the program can write commands for the missing macroblocks by itself.
 //
 // Command layouts follow volume 2, part 2 of Intel's manual of February 2010 (IHD-OS-022810-R1V2PT2), which also describes
 // the 4 series, and i965_avc_bsd.c of Intel's VA-API driver.
@@ -24,6 +25,11 @@
 #define GEN4_BITSTREAM_OBJECT  0x74080000u // AVC_BSD_OBJECT
 #define GEN4_MEDIA_OBJECT_EX   0x7101000Au // What the engine writes for a macroblock, with 12 words
 
+#define GEN4_VC1_SOURCE        0x75000000u // VC1_IND_OBJ_BASE_ADDR
+#define GEN4_VC1_PICTURE       0x75010000u // VC1_BSD_PIC_STATE
+#define GEN4_VC1_BUFFERS       0x75030000u // VC1_BSD_BUF_BASE_STATE
+#define GEN4_VC1_OBJECT        0x75080000u // VC1_BSD_OBJECT
+
 // Bytes for each macroblock of a row, or of the whole picture. Fields leave a gap after the data of each macroblock,
 // so theirs takes as much as that of a frame.
 #define GEN4_BITSTREAM_ROW_STORE 96u
@@ -37,6 +43,13 @@
 #define GEN4_BITSTREAM_VECTORS (128u * 64u)
 #define GEN4_BITSTREAM_VECTOR_ROWS 4u
 
+// The same for VC-1. Everything is for the picture here, which may be a field.
+#define GEN4_VC1_ROW_STORE 64u
+#define GEN4_VC1_DATA 1536u
+#define GEN4_VC1_EDGES 8u
+#define GEN4_VC1_VECTORS 8u
+#define GEN4_VC1_OUTPUT 0x71010000u // The start of the commands that the engine writes, which is MEDIA_OBJECT_EX
+
 struct GEN4_BITSTREAM_VALIDATOR : GEN4_EXEC_VALIDATOR
 {
     UINT32 Width, Macroblocks; // Of the picture. Macroblocks is zero until its state was there.
@@ -44,7 +57,10 @@ struct GEN4_BITSTREAM_VALIDATOR : GEN4_EXEC_VALIDATOR
     UINT32 FrameRows;          // Of macroblocks
     UINT32 Edges;              // Whether the engine writes data for the deblocking filter
     UINT32 SourceBytes;        // That the slices may lie in. Zero without a buffer for them.
+    UINT32 PlaneBytes;         // Of a row of the bitplanes for VC-1. Zero if there are none.
+    UINT32 NextRow;            // Where the next slice of VC-1 can start
     bool HasBuffers, Ended;
+    bool Vc1;                  // The commands are those for VC-1.
     bool Repair;               // In the part without slices
 
     // An address of a buffer that has this much room behind it
@@ -106,6 +122,63 @@ struct GEN4_BITSTREAM_VALIDATOR : GEN4_EXEC_VALIDATOR
         return (w[3] & 0xF) <= 2 && (w[4] >> 24 & 0x3F) <= 32 && (w[4] >> 16 & 0x3F) <= 32;
     }
 
+    // The commands for VC-1. Zero refuses the command.
+    UINT32 Vc1Command(UINT32 at, UINT32 n)
+    {
+        const UINT32* w = Words + at;
+        const UINT32 op = w[0] & 0xFFFF0000u;
+        switch (op)
+        {
+        case GEN4_VC1_PICTURE:
+        {
+            const UINT32 width = w[1] & 0xFFFF, rows = w[1] >> 16, pitch = w[5] & 0x7F;
+            if (n != 8 || Repair || Macroblocks || !width || !rows || width > 128 || rows > 128) return 0;
+            for (UINT32 i = 0; i < n; ++i) if (Find(at + i)) return 0;
+            if (w[6] != GEN4_VC1_OUTPUT || w[7]) return 0;
+            const bool planes = (w[3] >> 23 & 1) != 0;
+            if (planes && pitch * 2 < width) return 0;
+            Vc1 = true;
+            Width = width;
+            PlaneBytes = planes ? pitch : 0;
+            Macroblocks = width * rows;
+            FrameRows = rows;
+            return n;
+        }
+        case GEN4_VC1_SOURCE:
+        {
+            const IGFX_EXEC_RELOC* r = Find(at + 1);
+            if (n != 3 || !Vc1 || !r || r->Buffer == IGFX_EXEC_STATE || (r->Offset & 4095) || Find(at + 2) || w[2]) return 0;
+            SourceBytes = Buffers[r->Buffer].Size - r->Offset;
+            return n;
+        }
+        case GEN4_VC1_BUFFERS:
+        {
+            if (n != 8 || !Vc1) return 0;
+            const unsigned long long count = Macroblocks;
+            // The planes and the motion vectors of the picture that a B picture refers to may be missing.
+            const bool planes = Find(at + 1) || w[1] || PlaneBytes, vectors = Find(at + 3) || w[3];
+            if ((planes && !Room(at + 1, PlaneBytes * FrameRows, false)) || !Room(at + 2, Width * GEN4_VC1_ROW_STORE, true) ||
+                (vectors && !Room(at + 3, count * GEN4_VC1_VECTORS, false)) ||
+                !Room(at + 4, count * GEN4_BITSTREAM_COMMANDS + 8, true) || !Room(at + 5, count * GEN4_VC1_DATA, true) ||
+                !Room(at + 6, count * GEN4_VC1_EDGES, true) || !Room(at + 7, count * GEN4_VC1_VECTORS, true)) return 0;
+            HasBuffers = true;
+            return n;
+        }
+        case GEN4_VC1_OBJECT:
+        {
+            const UINT32 bytes = w[1], start = w[2], row = w[3] >> 24, next = w[4] >> 24;
+            if (n != 6 || !Vc1 || !HasBuffers || !SourceBytes) return 0;
+            for (UINT32 i = 0; i < n; ++i) if (Find(at + i)) return 0;
+            if (!bytes || bytes >> 22 || start >= SourceBytes || bytes > SourceBytes - start) return 0;
+            if ((w[3] & 0x00FFFFF8u) || (w[4] & 0x00FFFFFFu) || w[5] || row < NextRow || next <= row || next > FrameRows) return 0;
+            NextRow = next;
+            Ended = true;
+            return n;
+        }
+        }
+        return 0;
+    }
+
     // Tells how long the command is. Zero refuses it.
     UINT32 Command(UINT32 at)
     {
@@ -114,8 +187,10 @@ struct GEN4_BITSTREAM_VALIDATOR : GEN4_EXEC_VALIDATOR
         if (Find(at)) return 0; // An address would replace the command itself.
         if (w[0] == GEN4_MI_NOOP || w[0] == 0x02000000u) return 1; // MI_FLUSH
         if (left < n) return 0;
-        // Only two of the commands contain addresses.
         const UINT32 op = w[0] & 0xFFFF0000u;
+        if ((op & 0xFF000000u) == GEN4_VC1_SOURCE) return Vc1Command(at, n);
+        if (Vc1) return 0;
+        // Only two of the commands contain addresses.
         for (UINT32 i = 0; i < n && op != GEN4_BITSTREAM_SOURCE && op != GEN4_BITSTREAM_BUFFERS; ++i)
             if (Find(at + i)) return 0;
         switch (op)
@@ -149,8 +224,8 @@ struct GEN4_BITSTREAM_VALIDATOR : GEN4_EXEC_VALIDATOR
     // Checks one of the two parts. Commands is where it ends, and nothing may reach past that.
     bool Part(UINT32 at, UINT32* bad)
     {
-        Width = Macroblocks = FrameMacroblocks = FrameRows = Edges = SourceBytes = 0;
-        HasBuffers = Ended = false;
+        Width = Macroblocks = FrameMacroblocks = FrameRows = Edges = SourceBytes = PlaneBytes = NextRow = 0;
+        HasBuffers = Ended = Vc1 = false;
         while (at < Commands)
         {
             *bad = at;
@@ -158,7 +233,7 @@ struct GEN4_BITSTREAM_VALIDATOR : GEN4_EXEC_VALIDATOR
             if (!n) return false;
             at += n;
         }
-        return Ended;
+        return true;
     }
 
     // One picture with all of its slices, after the one without them. Bad is the command that is wrong.
@@ -175,8 +250,10 @@ struct GEN4_BITSTREAM_VALIDATOR : GEN4_EXEC_VALIDATOR
         Commands = end;
         Repair = true;
         if (!Part(0, bad)) return false;
+        const bool repairs = Ended;
+        if (!repairs && (Macroblocks || SourceBytes)) return false;
         Commands = commands;
         Repair = false;
-        return Part(IGFX_EXEC_BITSTREAM_START, bad);
+        return Part(IGFX_EXEC_BITSTREAM_START, bad) && Ended && (repairs || Vc1);
     }
 };

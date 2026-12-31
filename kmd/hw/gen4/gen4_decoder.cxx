@@ -85,7 +85,7 @@ VOID Gen4DecoderInit(_Inout_ INTEL_HW_DEVICE* Dev)
     volatile ULONG* Memory = (volatile ULONG*)MmAllocateContiguousMemorySpecifyCache(DECODER_BYTES, Low, High, Boundary, MmNonCached);
     if (Memory == NULL)
     {
-        IGFX_LOG_WARN("No memory for the ring of the bitstream engine. No H.264");
+        IGFX_LOG_WARN("No memory for the ring of the bitstream engine. No H.264 and VC-1");
         return;
     }
     RtlZeroMemory((PVOID)Memory, DECODER_BYTES);

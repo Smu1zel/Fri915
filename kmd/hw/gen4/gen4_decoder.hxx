@@ -8,7 +8,8 @@ Module Name:
 
 Abstract:
 
-    The bitstream engine of the 4 series, which reads the slices of H.264 pictures and has a ring of its own.
+    The bitstream engine of the 4 series, which reads the slices of H.264 and VC-1 pictures and has a ring of
+    its own.
 
     Windows knows only one queue. A stream for this engine starts as soon as Windows submits it, while the 3D
     engine may still be busy with earlier work. In the main ring it is only a fence, and the tail of that ring
@@ -17,9 +18,10 @@ Abstract:
     A program that reuses a buffer has to wait for the fence of the work that needed its old contents.
 
     Damaged slices can stop this engine for good, and the manual leaves it to the driver to notice that. A timer looks
-    whether the engine still moves. If it does not, the driver resets only this engine, and lets it make up the picture
-    without its slices. The 3D engine then finds a command for every macroblock, which it needs in order not to stop as
-    well, and Windows only sees a stream that took a little longer.
+    whether the engine still moves. If it does not, the driver resets only this engine, and lets it make up an H.264
+    picture without its slices. The 3D engine then finds a command for every macroblock, which it needs in order not to
+    stop as well, and Windows only sees a stream that took a little longer. For VC-1, the program writes such commands
+    before the engine starts, and the engine replaces them with its own.
 
 Environment:
 

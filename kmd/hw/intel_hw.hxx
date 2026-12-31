@@ -519,7 +519,7 @@ static __inline bool IntelHasMedia(_In_ const INTEL_HW_DEVICE* Dev)
     return IntelIs4Series(Dev) && IntelHasStateStreams(Dev);
 }
 
-// Whether there is a ring for the bitstream engine, which reads H.264
+// Whether there is a ring for the bitstream engine, which reads H.264 and VC-1
 static __inline bool IntelHasBitstream(_In_ const INTEL_HW_DEVICE* Dev)
 {
     return IntelHasMedia(Dev) && Dev->Decoder.Memory != NULL;

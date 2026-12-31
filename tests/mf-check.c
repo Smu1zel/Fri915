@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MS-PL
 // Decodes a video file with the decoders of Windows 7 and later, through Media Foundation, as Windows Media Player does.
 //   mf-check video.mp4 [frames.yuv|-]   compares the pictures with those of another decoder
-// It says whether the pictures are Direct3D surfaces, which means that the graphics chip has decoded them. FFmpeg makes the
+// It says whether the pictures are Direct3D surfaces, which means that the graphics chip has decoded them. That is not so for
+// WMV files, because their decoder also fills such surfaces with the processor, and only knows older modes than VLD. FFmpeg makes the
 // reference, and the pictures of H.264 have to be equal to it in every sample. With Direct3D, the decoder of Windows 7 leaves
 // out the first pictures of some files, so the comparison begins at the picture of the reference that fits:
 //   ffmpeg -i video.mp4 -fps_mode passthrough -pix_fmt yuv420p -f rawvideo frames.yuv

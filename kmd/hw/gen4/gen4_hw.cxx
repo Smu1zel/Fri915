@@ -1807,7 +1807,7 @@ static BOOLEAN Gen4MustHold(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P,
     return FALSE;
 }
 
-// Starts a stream of a program, and waits until all that it drew is in memory. Streams that decode H.264 end
+// Starts a stream of a program, and waits until all that it drew is in memory. Streams that decode H.264 or VC-1 end
 // in the media pipeline, and what follows expects the other one. What the chip remembers
 // of other streams goes first. That takes a while, and the only way to wait for it are writes and
 // many more flushes, as in Linux.

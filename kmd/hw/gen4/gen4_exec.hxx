@@ -20,6 +20,9 @@
 // A macroblock with intra prediction needs its neighbors, which other threads draw at the same time. The first stream
 // can therefore start one thread before the jump that keeps track of all the others and tells them when to go on.
 //
+// VC-1 works in the same way, but without that thread. The passes over the whole picture that follow, such as the loop
+// filter, are streams that end with a jump, too. The commands behind it start one simple thread for each macroblock.
+//
 // Command layouts follow the 965 and G45 programmer's reference manuals and src/intel/genxml of Mesa.
 #pragma once
 #include "../intel_exec.hxx"
@@ -54,7 +57,7 @@ struct GEN4_EXEC_VALIDATOR
     bool Is4Series;
     bool OwnKernels = false; // Host tests of GDI streams, which have their programs with the tables
     bool HasMedia = false;   // Whether streams may use the media pipeline
-    bool HasBitstream = false; // Whether they may do it for H.264 as well
+    bool HasBitstream = false; // Whether they may do it for H.264 and VC-1 as well
 
     const UINT32* Words; // Commands, and tables from Tables on
     UINT32 Commands, Tables, StateBytes;
@@ -161,12 +164,13 @@ struct GEN4_EXEC_VALIDATOR
         const UINT32* u = Words + Tables + unit / 4;
         if (Find(Tables + unit / 4) || Find(Tables + unit / 4 + 1)) return false;
         const UINT32 entries = u[1] >> 9 & 0x7F, threads = (u[1] >> 25) + 1;
-        // The mode for the codes of MPEG-2, the one for the macroblocks of H.264, or no mode and threads that start others
+        // The mode for the codes of MPEG-2, the one for the macroblocks of H.264 or VC-1, or none. Without one, there are
+        // just threads, and they may start others if the bit for that is set.
         // The threads for macroblocks may want to know their number, which the unit counts from the first one.
         const UINT32 kind = u[1] & 0x1FF, counted = 2;
         if (kind == 1u << 3) *mode = 0;
-        else if ((kind & ~counted) == 7u << 3 && HasBitstream) *mode = GEN4_MEDIA_BLOCKS;
-        else if (kind == 1u << 2 && HasBitstream) *mode = GEN4_MEDIA_THREADS;
+        else if (((kind & ~counted) == 7u << 3 || (kind & ~counted) == 11u << 3) && HasBitstream) *mode = GEN4_MEDIA_BLOCKS;
+        else if ((kind == 1u << 2 || kind == 0) && HasBitstream) *mode = GEN4_MEDIA_THREADS;
         else return false;
         // The state of the picture or a thread can choose any of these. For H.264 the state maps the first 16 numbers to
         // others below 16, so the thread that directs the macroblocks has the one behind them.
@@ -283,10 +287,12 @@ struct GEN4_EXEC_VALIDATOR
             if (w[0] == GEN4_MI_NOOP) return 1;
             if (w[0] == GEN4_MI_BATCH_JUMP)
             {
-                // To the commands of the macroblocks. They end the stream, and the kernel driver then selects the 3D pipeline.
+                // To the commands of the macroblocks, or to those of a pass over the picture. They end the stream, and the
+                // kernel driver then selects the 3D pipeline.
                 const IGFX_EXEC_RELOC* r = left == 2 ? Find(at + 1) : 0;
                 if (!r || r->Buffer == IGFX_EXEC_STATE || (r->Offset & 63)) return 0;
-                if ((*has & ~GEN4_FLUSHED) != (GEN4_HAS_ALL_MEDIA | GEN4_HAS_BLOCK_BASE | GEN4_MEDIA_BLOCKS)) return 0;
+                if ((*has & ~GEN4_FLUSHED) != (GEN4_HAS_ALL_MEDIA | GEN4_HAS_BLOCK_BASE | GEN4_MEDIA_BLOCKS) &&
+                    (*has & ~(GEN4_FLUSHED | GEN4_HAS_BLOCK_BASE)) != (GEN4_HAS_ALL_MEDIA | GEN4_MEDIA_THREADS)) return 0;
                 *addresses = Bit(1);
                 *has = 0;
                 return 2;

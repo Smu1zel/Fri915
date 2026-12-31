@@ -1138,6 +1138,149 @@ static void BitstreamStreams()
     }
 }
 
+// A field of VC-1 with 4 by 2 macroblocks and two slices. The first part of the stream is empty.
+struct VC1
+{
+    enum { PICTURE = 192, SOURCE = PICTURE + 8, BUFFERS = SOURCE + 3, SLICE = BUFFERS + 8, SECOND = SLICE + 7, WORDS = SECOND + 7,
+           ROWS = 0, COMMANDS = 1, DATA = 2, INPUT = 3 };
+    UINT32 Words[2048];
+    IGFX_EXEC_RELOC Relocs[24];
+    INTEL_EXEC_BUFFER Buffers[4]; // Rows and vectors, the commands, the data and edges, and the planes with the slices
+    INTEL_STREAM Stream;
+    UINT32 n;
+
+    void Reloc(UINT32 Word, UINT32 Buffer, UINT32 Offset, UINT32 Flags)
+    {
+        const IGFX_EXEC_RELOC r = { Word, Buffer, Offset, Flags };
+        Relocs[n++] = r;
+    }
+    IGFX_EXEC_RELOC& At(UINT32 Word)
+    {
+        for (UINT32 i = 0; i < n; ++i) if (Relocs[i].Word == Word) return Relocs[i];
+        return Relocs[23];
+    }
+    void Drop(UINT32 Word)
+    {
+        const UINT32 i = (UINT32)(&At(Word) - Relocs);
+        memmove(Relocs + i, Relocs + i + 1, (--n - i) * sizeof(Relocs[0]));
+        Words[Word] = 0;
+    }
+    VC1()
+    {
+        memset(this, 0, sizeof(*this));
+        Words[0] = 0x02000000;
+        Words[1] = 0x05000000;
+        const UINT32 Picture[] = { 0x75010006, 2 << 16 | 4, 1u << 29 | 3 << 16, 1 << 23, 0, 1 << 13 | 64, 0x71010000, 0, 0x75000001, 0, 0, 0x75030006 };
+        memcpy(Words + PICTURE, Picture, sizeof(Picture));
+        const UINT32 Slices[] = { 0x75080004, 400, 128, 5, 1 << 24, 0, 0x02000000, 0x75080004, 300, 700, 1 << 24 | 7, 2 << 24, 0, 0x02000000 };
+        memcpy(Words + SLICE, Slices, sizeof(Slices));
+        Stream.Commands = WORDS;
+        Stream.Bitstream = 1;
+        Gen4LayoutStream(&Stream, FALSE);
+        Buffers[ROWS].Size = 256 + 2 * 64; Buffers[COMMANDS].Size = 8 * 64 + 8; Buffers[DATA].Size = 8 * (1536 + 8); Buffers[INPUT].Size = 1000;
+        Buffers[ROWS].Writable = Buffers[COMMANDS].Writable = Buffers[DATA].Writable = true;
+        Reloc(SOURCE + 1, INPUT, 0, 0);
+        Reloc(BUFFERS + 1, INPUT, 0, 0);
+        Reloc(BUFFERS + 2, ROWS, 0, IGFX_EXEC_WRITE);
+        Reloc(BUFFERS + 3, ROWS, 256, 0);
+        Reloc(BUFFERS + 4, COMMANDS, 0, IGFX_EXEC_WRITE);
+        Reloc(BUFFERS + 5, DATA, 0, IGFX_EXEC_WRITE);
+        Reloc(BUFFERS + 6, DATA, 8 * 1536, IGFX_EXEC_WRITE);
+        Reloc(BUFFERS + 7, ROWS, 256 + 64, IGFX_EXEC_WRITE);
+    }
+    bool Passes()
+    {
+        Stream.Words = Words;
+        Stream.Relocs = Relocs;
+        Stream.RelocCount = n;
+        Stream.Buffers = Buffers;
+        Stream.BufferCount = 4;
+        return Gen4FinishStream(&Dev, &Stream) != FALSE;
+    }
+};
+
+static void Vc1Streams()
+{
+    Case += ", VC-1";
+    static VC1 b;
+#define NO(What, ...) do { b = VC1(); __VA_ARGS__; Check(!b.Passes(), "refuses " What); } while (0)
+#define YES(What, ...) do { b = VC1(); __VA_ARGS__; Check(b.Passes(), What, b.Stream.BadWord); } while (0)
+    enum { P = VC1::PICTURE, B = VC1::BUFFERS, S = VC1::SLICE, S2 = VC1::SECOND };
+    YES("a VC-1 picture", (void)0);
+    Check(b.Words[VC1::WORDS] == 0x05000000, "end of the commands");
+    YES("one slice", b.Words[S + 4] = 2 << 24; memset(b.Words + S2, 0, 28));
+    YES("a picture without vectors to read", b.Drop(B + 3));
+    YES("a picture without planes", b.Words[P + 3] = 0; b.Drop(B + 1));
+    // The state of the picture
+    NO("a picture without its state", memset(b.Words + P, 0, 32));
+    NO("the state of two pictures", b.Words[S] = 0x75010006; memcpy(b.Words + S, b.Words + P, 32); memset(b.Words + S + 8, 0, 24));
+    NO("a picture without height", b.Words[P + 1] = 4);
+    NO("a picture without width", b.Words[P + 1] = 2 << 16);
+    NO("a picture that is too wide", b.Words[P + 1] = 1 << 16 | 129);
+    NO("a picture that is too high", b.Words[P + 1] = 129 << 16 | 1);
+    NO("a picture larger than its buffers", b.Words[P + 1] = 3 << 16 | 4);
+    NO("another command for the macroblocks", b.Words[P + 6] = 0x18800000);
+    NO("bits below the command for the macroblocks", b.Words[P + 6] |= 1);
+    NO("another second word for the macroblocks", b.Words[P + 7] = 1);
+    NO("a short state", b.Words[P] = 0x75010005);
+    NO("planes that are too narrow", b.Words[P + 5] = 1);
+    NO("an address in the state", b.Reloc(P + 2, VC1::INPUT, 0, 0); std::rotate(b.Relocs, b.Relocs + b.n - 1, b.Relocs + b.n));
+    // The buffers
+    NO("missing planes", b.Drop(B + 1));
+    NO("planes past the end", b.At(B + 1).Offset = 896);
+    NO("vectors to read past the end", b.At(B + 3).Offset = 384 - 64 + 64);
+    NO("a row past the end", b.At(B + 2).Offset = 192);
+    NO("commands past the end", b.Buffers[VC1::COMMANDS].Size -= 8);
+    NO("data past the end", b.At(B + 5).Offset = 128);
+    NO("edges past the end", b.At(B + 6).Offset += 64);
+    NO("vectors past the end", b.Buffers[VC1::ROWS].Size -= 8);
+    NO("an address between two lines", b.At(B + 7).Offset -= 8);
+    for (UINT32 Word : { 2u, 4u, 5u, 6u, 7u })
+    {
+        NO("a missing buffer", b.Drop(B + Word));
+        NO("output without the flag for it", b.At(B + Word).Flags = 0);
+        NO("output into what is only read", b.At(B + Word).Buffer = VC1::INPUT; b.At(B + Word).Offset = 0; b.Buffers[VC1::INPUT].Size = 65536);
+    }
+    NO("a source in the middle of a page", b.At(VC1::SOURCE + 1).Offset = 64);
+    NO("a missing source", b.Drop(VC1::SOURCE + 1));
+    NO("a limit for the source", b.Words[VC1::SOURCE + 2] = 4096);
+    // The slices
+    NO("no slices", memset(b.Words + S, 0, 56));
+    NO("a slice past the end", b.Words[S2 + 1] = 301);
+    NO("a slice behind the end", b.Words[S2 + 2] = 1000);
+    NO("a slice whose size overflows", b.Words[S2 + 1] = 0xFFFFFFF0);
+    NO("an empty slice", b.Words[S + 1] = 0);
+    NO("a slice that starts below the picture", b.Words[S2 + 3] = 2 << 24; b.Words[S2 + 4] = 3 << 24);
+    NO("a slice that ends below the picture", b.Words[S2 + 4] = 3 << 24);
+    NO("a slice that ends before it starts", b.Words[S + 4] = 0);
+    NO("slices that overlap", b.Words[S2 + 3] = 7);
+    NO("other bits of a slice", b.Words[S + 3] |= 8);
+    NO("other bits at the end of a slice", b.Words[S + 4] |= 1);
+    NO("a last word of a slice", b.Words[S + 5] = 1);
+    NO("a slice that is cut off", b.Stream.Commands = S2 + 5);
+    // Everything else
+    NO("commands for H.264", b.Words[S2 + 6] = 0x74080006);
+    for (UINT32 Command : { 0x18800180u, 0x05000000u, 0x10400002u, 0x75020000u, 0x75090004u, 0x69040001u, 0xFFFFFFFFu })
+        NO("other commands", b.Words[S2 + 6] = Command);
+    NO("a first part that does not end", b.Words[1] = 0);
+    NO("a first part with a state", memcpy(b.Words + 1, b.Words + P, 32); b.Words[9] = 0x05000000);
+#undef YES
+#undef NO
+    // Damage to a single word must not crash, and must leave all slices inside of their buffer.
+    for (int i = 0; i < 20000; ++i)
+    {
+        b = VC1();
+        const UINT32 Value = rand() & 1 ? (UINT32)rand() << 17 ^ (UINT32)rand() << 8 ^ rand() : 1u << rand() % 32;
+        if (rand() & 1) b.Words[rand() % VC1::WORDS] ^= Value;
+        else ((UINT32*)b.Relocs)[rand() % (b.n * 4)] ^= Value;
+        if (!b.Passes()) continue;
+        bool Good = true;
+        for (UINT32 r = 0; r < b.n; ++r) Good &= b.Relocs[r].Word < VC1::WORDS && b.Relocs[r].Buffer < 4 && b.Relocs[r].Offset < b.Buffers[b.Relocs[r].Buffer].Size;
+        for (UINT32 s : { (UINT32)S, (UINT32)S2 })
+            Good &= b.Words[s] != 0x75080004 || (b.Words[s + 2] < 1000 && b.Words[s + 1] <= 1000 - b.Words[s + 2]);
+        Check(Good, "a damaged VC-1 stream");
+    }
+}
 // The two streams that draw what the bitstream engine has read
 static void MacroblockStreams()
 {
@@ -1195,6 +1338,20 @@ static void MacroblockStreams()
     d.Words[Unit + 1] |= 2;
     Check(d.Passes(), "threads with a number", d.Stream.BadWord);
     NO(Blocks, "threads with a number that never changes", d.Words[Unit + 1] |= 1);
+    Blocks();
+    d.Words[Unit + 1] = (d.Words[Unit + 1] & ~0x1FFu) | 11 << 3;
+    Check(d.Passes(), "macroblocks of VC-1", d.Stream.BadWord);
+    const auto Passes = [&] // Threads that change a whole picture, which are in the commands behind the jump
+    {
+        Blocks();
+        d.Drop(20, 1);
+        d.Words[Unit] = 0;
+        d.Words[Unit + 1] &= ~0x1FFu;
+    };
+    Passes();
+    Check(d.Passes(), "a pass over a picture", d.Stream.BadWord);
+    NO(Passes, "a pass that does not end the stream", d.Stream.Commands = Jump + 3);
+    NO(Passes, "a pass without units", d.Drop(19, 3));
     const auto Directed = [&] // With a thread that directs the others
     {
         Blocks();
@@ -1239,6 +1396,7 @@ static void Decoder(USHORT Chip)
         return;
     }
     BitstreamStreams();
+    Vc1Streams();
     MacroblockStreams();
     Start(Chip, VGA);
     volatile ULONG* Page = Dev.Decoder.Memory;
