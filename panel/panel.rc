@@ -171,13 +171,16 @@ IDD_VIDEO DIALOGEX 0, 0, 332, 146
 PAGE_STYLE
 TEXT_FONT
 BEGIN
-    CONTROL "", IDC_SAMPLE, "STATIC", SS_OWNERDRAW, 8, 8, 182, 97
-    LTEXT "Changes the colors of videos, but not those of the desktop. It works in programs that let the graphics chip process their videos, and is the same on all monitors.", -1, 200, 8, 122, 78, SS_NOPREFIX
-    PUSHBUTTON "&Reset", IDC_RESET, 264, 91, 58, 14
-    VIDEO_ROW(0, "&Brightness:", 8, 112)
-    VIDEO_ROW(1, "&Contrast:", 172, 112)
-    VIDEO_ROW(2, "&Hue:", 8, 128)
-    VIDEO_ROW(3, "&Saturation:", 172, 128)
+    CONTROL "", IDC_SAMPLE, "STATIC", SS_OWNERDRAW, 8, 8, 154, 81
+    LTEXT "Changes videos, but not the desktop. It works in programs that let the graphics chip process their videos, and is the same on all monitors.", -1, 172, 8, 150, 45, SS_NOPREFIX
+    AUTOCHECKBOX "Restore &film in interlaced videos", IDC_FILM, 172, 58, 150, 10
+    PUSHBUTTON "&Reset", IDC_RESET, 264, 75, 58, 14
+    VIDEO_ROW(0, "&Brightness:", 8, 96)
+    VIDEO_ROW(1, "&Contrast:", 172, 96)
+    VIDEO_ROW(2, "&Hue:", 8, 112)
+    VIDEO_ROW(3, "&Saturation:", 172, 112)
+    VIDEO_ROW(4, "&Noise filter:", 8, 128)
+    VIDEO_ROW(5, "Sharpn&ess:", 172, 128)
 END
 
 IDD_GAMES DIALOGEX 0, 0, 332, 146

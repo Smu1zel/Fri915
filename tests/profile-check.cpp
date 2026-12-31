@@ -107,7 +107,7 @@ static void All(DISPLAY d)
     PROGRAMS More = Programs;
     More.push_back({ L"profile-check.exe", { VSYNC_ON, AS_FOR_ALL } });
     More[0].Settings.Anisotropy = More[0].Settings.Anisotropy == 4 ? 2 : 4;
-    Check(SaveVideo({ 12, 90, -30, 150 }) && SavePrograms(More), "settings of the programs");
+    Check(SaveVideo({ 12, 90, -30, 150, 40, 60, false }) && SavePrograms(More), "settings of the programs");
     Case = Monitor + " second profile";
     const PROFILE b = Keep(d, Second);
     Check(b.Own == !Tv && !(b.Video == a.Video) && !(b.Programs == a.Programs), "another one", b.Own);

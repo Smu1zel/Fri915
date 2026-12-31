@@ -11,11 +11,17 @@
 #pragma comment(lib, "advapi32.lib")
 
 // The drivers look for changes twice per second, so the picture follows the sliders.
-struct VIDEO_SETTINGS { int Brightness, Contrast, Hue, Saturation; }; // Hue in degrees, the last two in percent
-static const VIDEO_SETTINGS PlainVideo = { 0, 100, 0, 100 };
+struct VIDEO_SETTINGS
+{
+    int Brightness, Contrast, Hue, Saturation; // Hue in degrees, contrast and saturation in percent
+    int Noise, Sharpness;                      // In percent. 0 turns these filters off.
+    bool Film;                                 // Look for film in interlaced videos
+};
+static const VIDEO_SETTINGS PlainVideo = { 0, 100, 0, 100, 0, 0, true };
 inline bool operator==(const VIDEO_SETTINGS& a, const VIDEO_SETTINGS& b)
 {
-    return a.Brightness == b.Brightness && a.Contrast == b.Contrast && a.Hue == b.Hue && a.Saturation == b.Saturation;
+    return a.Brightness == b.Brightness && a.Contrast == b.Contrast && a.Hue == b.Hue && a.Saturation == b.Saturation &&
+           a.Noise == b.Noise && a.Sharpness == b.Sharpness && a.Film == b.Film;
 }
 
 // Matches fri915_vsync in the drivers.
@@ -74,14 +80,17 @@ inline VIDEO_SETTINGS LoadVideo(const std::wstring& Root = SettingsKey)
 {
     const std::wstring Key = Root + VideoKey;
     return { ReadNumber(Key, L"Brightness", -100, 100, PlainVideo.Brightness), ReadNumber(Key, L"Contrast", 0, 200, PlainVideo.Contrast),
-             ReadNumber(Key, L"Hue", -90, 90, PlainVideo.Hue), ReadNumber(Key, L"Saturation", 0, 200, PlainVideo.Saturation) };
+             ReadNumber(Key, L"Hue", -90, 90, PlainVideo.Hue), ReadNumber(Key, L"Saturation", 0, 200, PlainVideo.Saturation),
+             ReadNumber(Key, L"Noise", 0, 100, PlainVideo.Noise), ReadNumber(Key, L"Sharpness", 0, 100, PlainVideo.Sharpness),
+             ReadNumber(Key, L"Film", 0, 1, PlainVideo.Film) != 0 };
 }
 
 inline bool SaveVideo(const VIDEO_SETTINGS& v, const std::wstring& Root = SettingsKey)
 {
     const std::wstring Key = Root + VideoKey;
     return WriteNumber(Key, L"Brightness", v.Brightness) && WriteNumber(Key, L"Contrast", v.Contrast) &&
-           WriteNumber(Key, L"Hue", v.Hue) && WriteNumber(Key, L"Saturation", v.Saturation);
+           WriteNumber(Key, L"Hue", v.Hue) && WriteNumber(Key, L"Saturation", v.Saturation) &&
+           WriteNumber(Key, L"Noise", v.Noise) && WriteNumber(Key, L"Sharpness", v.Sharpness) && WriteNumber(Key, L"Film", v.Film);
 }
 
 inline PROGRAMS LoadPrograms(const std::wstring& Root = SettingsKey)

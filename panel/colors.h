@@ -2,6 +2,7 @@
 // What the sliders of the color page mean. No Windows calls, see tests/panel-test.cpp.
 #pragma once
 #include <math.h>
+#include <vector>
 #include "timings.h"
 
 // The palette of the chip makes one value from another, for each color on its own. That is enough
@@ -62,6 +63,35 @@ inline UINT32 ApplyVideoColors(int Brightness, int Contrast, int Hue, int Satura
     const double U = (u * c + v * s) * Strength, V = (v * c - u * s) * Strength;
     auto Byte = [](double d) { return (UINT32)(d <= 0 ? 0 : d >= 255 ? 255 : d + 0.5); };
     return Byte(y + 1.402 * V) << 16 | Byte(y - 0.344136 * U - 0.714136 * V) << 8 | Byte(y + 1.772 * U);
+}
+
+// A picture with the filters for videos, both in percent. The driver compares brightness with the four neighbors in the same way,
+// see "filter" in that file.
+inline std::vector<UINT32> FilterVideo(const std::vector<UINT32>& Picture, int Width, int Height, int Noise, int Sharpness)
+{
+    auto Luma = [&](int x, int y)
+    {
+        const UINT32 p = Picture[Clamp(y, 0, Height - 1) * Width + Clamp(x, 0, Width - 1)];
+        return (0.299 * (p >> 16 & 255) + 0.587 * (p >> 8 & 255) + 0.114 * (p & 255)) * 219 / 255;
+    };
+    std::vector<UINT32> Filtered = Picture;
+    for (int y = 0; y < Height; ++y) for (int x = 0; x < Width; ++x)
+    {
+        const double Own = Luma(x, y), Next[] = { Luma(x - 1, y), Luma(x + 1, y), Luma(x, y - 1), Luma(x, y + 1) };
+        double Smooth = 0, Mean = 0;
+        for (double n : Next)
+        {
+            const double d = n - Own;
+            Mean += d / 4;
+            if (fabs(d) < 16) Smooth += d * (1 - fabs(d) / 16);
+        }
+        const double Over = fabs(Mean) - 2, Edge = (Over < 0 ? 0 : Over > 16 ? 16 : Over) * (Mean < 0 ? 1 : -1);
+        const double Change = (Smooth * Noise / 500 + Edge * Sharpness * 1.5 / 100) * 255 / 219;
+        UINT32& p = Filtered[y * Width + x];
+        auto Byte = [Change](UINT32 v) { const double d = v + Change; return (UINT32)(d <= 0 ? 0 : d >= 255 ? 255 : d + 0.5); };
+        p = Byte(p >> 16 & 255) << 16 | Byte(p >> 8 & 255) << 8 | Byte(p & 255);
+    }
+    return Filtered;
 }
 
 // Saturation mixes the colors, and the display engine of these chips cannot do that. Windows can

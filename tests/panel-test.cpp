@@ -69,6 +69,16 @@ static void Colors()
     Check((Turned >> 16) < (Back >> 16) && (Turned >> 8 & 255) > (Back >> 8 & 255), "hue", Turned, Back);
     Check(ApplyVideoColors(-100, 200, 90, 200, 0xFF00FF) <= 0xFFFFFF, "no color runs over");
 
+    // Filters of videos: an even area stays, a small dot is noise and goes, and an edge only reacts to the sharpness.
+    enum { W = 8, H = 4 };
+    std::vector<UINT32> Dot(W * H, 0x808080), Edge(W * H, 0x404040);
+    Dot[W + 4] = 0x8A8A8A;
+    for (int i = 0; i < W * H; ++i) if (i % W >= W / 2) Edge[i] = 0xC0C0C0;
+    Check(FilterVideo(Dot, W, H, 0, 0) == Dot && FilterVideo(Edge, W, H, 100, 0) == Edge, "video without a change");
+    const std::vector<UINT32> Calm = FilterVideo(Dot, W, H, 100, 0), Sharp = FilterVideo(Edge, W, H, 0, 100);
+    Check((Calm[W + 4] & 255) < 0x88 && Calm[0] == 0x808080, "noise", Calm[W + 4] & 255);
+    Check((Sharp[W + 3] & 255) < 0x30 && (Sharp[W + 4] & 255) > 0xD0 && Sharp[W] == 0x404040, "sharpness", Sharp[W + 3] & 255, Sharp[W + 4] & 255);
+
     for (int p = 0; p <= 200; p += 10)
     {
         const COLOR_MATRIX m = SaturationMatrix(p);

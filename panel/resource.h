@@ -88,8 +88,9 @@
 #define IDC_COLORTEXT    349
 #define IDC_COLORCHOICE  350
 
-#define IDC_VIDEOSLIDER  351 // Four of each
-#define IDC_VIDEOVALUE   355
+#define IDC_VIDEOSLIDER  380 // Six of each
+#define IDC_VIDEOVALUE   386
+#define IDC_FILM         392
 
 #define IDC_PROGRAM      370
 #define IDC_ADDPROGRAM   371

@@ -256,7 +256,8 @@ inline std::wstring MakeReport(const std::vector<DISPLAY>& Displays, int Saturat
         r.Line(L"Power saving", n.SavingCan ? L"can do %s, turned on: %s, working now: %s" : L"none on this chip", Saves(n.SavingCan), Saves(n.Saving.Features), Saves(n.SavingNow));
         if (Saturation != 100) r.Line(L"Saturation", L"%d %%", Saturation);
         const VIDEO_SETTINGS v = LoadVideo();
-        if (!(v == PlainVideo)) r.Line(L"Video colors", L"brightness %d, contrast %d %%, hue %d, saturation %d %%", v.Brightness, v.Contrast, v.Hue, v.Saturation);
+        if (!(v == PlainVideo)) r.Line(L"Videos", L"brightness %d, contrast %d %%, hue %d, saturation %d %%, noise reduction %d %%, sharpness %d %%, film %s",
+                                      v.Brightness, v.Contrast, v.Hue, v.Saturation, v.Noise, v.Sharpness, v.Film ? L"on" : L"off");
         for (const PROGRAM& p : LoadPrograms())
         {
             auto Text = [](int Value, const wchar_t* First, const wchar_t* Second) { return Value == AS_FOR_ALL ? std::wstring(L"as for all programs") : !Value ? L"program decides" : Value == 1 ? First : Second ? Second : std::to_wstring(Value) + L"x"; };

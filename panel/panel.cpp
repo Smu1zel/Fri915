@@ -1005,7 +1005,7 @@ static void DrawSample(const DRAWITEMSTRUCT& i, const VIDEO_SETTINGS* Video = NU
         PlainWidth = w;
         Plain = LoadSample(w, h);
     }
-    std::vector<UINT32> Drawn = Plain;
+    std::vector<UINT32> Drawn = Video && (Video->Noise || Video->Sharpness) ? FilterVideo(Plain, w, h, Video->Noise, Video->Sharpness) : Plain;
     const IGFX_COLOR_SETTINGS c = PickedColors();
 #ifdef FRI915_PANEL_DEMO
     const bool Here = false;
@@ -1059,12 +1059,15 @@ static INT_PTR CALLBACK ColorProc(HWND Page, UINT Message, WPARAM w, LPARAM l)
     return TRUE;
 }
 
-// ---- Fourth page: colors of videos ----
+// ---- Fourth page: videos ----
+
+enum { VIDEO_SLIDERS = 6, VIDEO_FILTERS = 4 }; // The last two are filters.
 
 static VIDEO_SETTINGS PickedVideo()
 {
     const HWND Page = Pages[PAGE_VIDEO];
-    return { Slider(Page, IDC_VIDEOSLIDER), Slider(Page, IDC_VIDEOSLIDER + 1), Slider(Page, IDC_VIDEOSLIDER + 2), Slider(Page, IDC_VIDEOSLIDER + 3) };
+    return { Slider(Page, IDC_VIDEOSLIDER), Slider(Page, IDC_VIDEOSLIDER + 1), Slider(Page, IDC_VIDEOSLIDER + 2), Slider(Page, IDC_VIDEOSLIDER + 3),
+             Slider(Page, IDC_VIDEOSLIDER + 4), Slider(Page, IDC_VIDEOSLIDER + 5), IsDlgButtonChecked(Page, IDC_FILM) != 0 };
 }
 
 static void ShowVideoPage()
@@ -1075,15 +1078,18 @@ static void ShowVideoPage()
     Say(Page, IDC_VIDEOVALUE + 1, Print(L"%d %%", v.Contrast));
     Say(Page, IDC_VIDEOVALUE + 2, Print(L"%d\x00B0", v.Hue));
     Say(Page, IDC_VIDEOVALUE + 3, Print(L"%d %%", v.Saturation));
+    Say(Page, IDC_VIDEOVALUE + 4, Print(L"%d %%", v.Noise));
+    Say(Page, IDC_VIDEOVALUE + 5, Print(L"%d %%", v.Sharpness));
     Enable(Page, IDC_RESET, !(v == PlainVideo));
     InvalidateRect(GetDlgItem(Page, IDC_SAMPLE), NULL, FALSE);
 }
 
 static void PickVideo(const VIDEO_SETTINGS& v)
 {
-    static const int Ranges[4][2] = { { -100, 100 }, { 0, 200 }, { -90, 90 }, { 0, 200 } };
-    const int Values[4] = { v.Brightness, v.Contrast, v.Hue, v.Saturation };
-    for (int i = 0; i < 4; ++i)
+    static const int Ranges[VIDEO_SLIDERS][2] = { { -100, 100 }, { 0, 200 }, { -90, 90 }, { 0, 200 }, { 0, 100 }, { 0, 100 } };
+    const int Values[VIDEO_SLIDERS] = { v.Brightness, v.Contrast, v.Hue, v.Saturation, v.Noise, v.Sharpness };
+    CheckDlgButton(Pages[PAGE_VIDEO], IDC_FILM, v.Film ? BST_CHECKED : BST_UNCHECKED);
+    for (int i = 0; i < VIDEO_SLIDERS; ++i)
     {
         SendDlgItemMessageW(Pages[PAGE_VIDEO], IDC_VIDEOSLIDER + i, TBM_SETRANGEMIN, FALSE, Ranges[i][0]);
         SendDlgItemMessageW(Pages[PAGE_VIDEO], IDC_VIDEOSLIDER + i, TBM_SETRANGEMAX, TRUE, Ranges[i][1]);
@@ -1104,7 +1110,7 @@ static INT_PTR CALLBACK VideoProc(HWND, UINT Message, WPARAM w, LPARAM l)
     }
     if (Busy || !Now()) return FALSE;
     if (Message == WM_COMMAND && LOWORD(w) == IDC_RESET) PickVideo(PlainVideo);
-    else if (Message != WM_HSCROLL) return FALSE;
+    else if (Message != WM_HSCROLL && !(Message == WM_COMMAND && LOWORD(w) == IDC_FILM)) return FALSE;
     ShowVideoPage();
     SaveVideo(PickedVideo()); // For a video that plays meanwhile. Cancel brings back what was there.
     Changed();
@@ -1114,7 +1120,7 @@ static INT_PTR CALLBACK VideoProc(HWND, UINT Message, WPARAM w, LPARAM l)
 // ---- Fifth page: 3D programs ----
 
 static PROGRAMS Programs(1); // With the changes that nobody has applied yet
-static bool FourAtMost;      // The filter of Gen 3 takes only four samples.
+static bool Gen3;            // Its texture filter takes only four samples, and its videos have no filters.
 
 static PROGRAM* ChosenProgram()
 {
@@ -1140,7 +1146,7 @@ static void ShowGamesPage()
         for (int i = 0; i < ComboBox_GetCount(List); ++i) if ((int)ComboBox_GetItemData(List, i) <= Value) ComboBox_SetCurSel(List, i);
     };
     Fill(IDC_WAITSYNC, { { L"Let the program decide", VSYNC_PROGRAM }, { L"Off", VSYNC_OFF }, { L"On", VSYNC_ON } }, p.Settings.VSync);
-    if (FourAtMost) Fill(IDC_FILTER, { { L"Let the program decide", 0 }, { L"Off", 1 }, { L"2x", 2 }, { L"4x", 4 } }, p.Settings.Anisotropy);
+    if (Gen3) Fill(IDC_FILTER, { { L"Let the program decide", 0 }, { L"Off", 1 }, { L"2x", 2 }, { L"4x", 4 } }, p.Settings.Anisotropy);
     else Fill(IDC_FILTER, { { L"Let the program decide", 0 }, { L"Off", 1 }, { L"2x", 2 }, { L"4x", 4 }, { L"8x", 8 }, { L"16x", 16 } }, p.Settings.Anisotropy);
     Say(Page, IDC_WAITSYNC_TEXT, p.Settings.VSync == VSYNC_OFF ? L"Off only works for OpenGL programs. Windows does not allow the driver to turn vertical sync off for Direct3D programs."
                                                               : L"Limits the frame rate to the refresh rate of the monitor, which prevents tearing.");
@@ -1218,11 +1224,13 @@ static void ReadOwnPages()
 {
     KeptVideo = LoadVideo();
     PickVideo(KeptVideo);
-    for (int i = 0; i < 4; ++i) for (int Id : { IDC_VIDEOSLIDER, IDC_VIDEOVALUE }) Enable(Pages[PAGE_VIDEO], Id + i, Now() != NULL);
+    ADAPTER a = {};
+    Gen3 = Now() && AskAdapter(*Now(), &a) && a.Info.Generation < 4;
+    for (int i = 0; i < VIDEO_SLIDERS; ++i)
+        for (int Id : { IDC_VIDEOSLIDER, IDC_VIDEOVALUE }) Enable(Pages[PAGE_VIDEO], Id + i, Now() && !(Gen3 && i >= VIDEO_FILTERS));
+    Enable(Pages[PAGE_VIDEO], IDC_FILM, Now() && !Gen3);
     if (!Now()) Enable(Pages[PAGE_VIDEO], IDC_RESET, false);
     const std::wstring Name = ChosenProgram()->Name;
-    ADAPTER a = {};
-    FourAtMost = Now() && AskAdapter(*Now(), &a) && a.Info.Generation < 4;
     Programs = LoadPrograms();
     FillPrograms(Name);
     for (int Id : { IDC_PROGRAM, IDC_ADDPROGRAM, IDC_WAITSYNC, IDC_FILTER }) Enable(Pages[PAGE_GAMES], Id, Now() != NULL);

@@ -7,12 +7,15 @@
 //   video-check play file [s]   plays a file with the decoder of Windows and counts the frames
 //   video-check process          converts, scales and deinterlaces patches of known colors
 //   video-check deinterlace      compares the adaptive processor with the real pictures, and its speed
+//   video-check film             film in interlaced video has to become whole pictures again
+//   video-check filters          noise reduction and sharpening
 // Build: gcc -O2 -static -o video-check.exe video-check.c -ld3d9 -ldxva2 -lole32 -lstrmiids -luuid -lgdi32
 #define COBJMACROS
 #define INITGUID
 #include <windows.h>
 #include <d3d9.h>
 #include <dxva2api.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <dshow.h>
@@ -1063,22 +1066,27 @@ static int paint_scene(IDirect3DSurface9 *surface, D3DFORMAT f, int w, int h, in
    return 1;
 }
 
-static void run_processor(IDirectXVideoProcessor *processor, IDirect3DSurface9 *rt, IDirect3DSurface9 **pictures, int count,
-                          int w, int h, const RECT *to, int format, int second)
+enum { FRAME_TIME = 333333 };
+
+// Shows the last picture. The levels are those of the filters, from 0 to 100.
+static void run_filters(IDirectXVideoProcessor *processor, IDirect3DSurface9 *rt, IDirect3DSurface9 **pictures, int count,
+                        int w, int h, const RECT *to, int format, int second, LONGLONG start, int noise, int sharpness)
 {
    DXVA2_VideoProcessBltParams p = {0};
    DXVA2_VideoSample samples[2] = {{0}};
    const RECT all = {0, 0, w, h};
-   p.TargetFrame = 3000000 + (second ? 166667 : 0);
+   p.TargetFrame = start + (second ? 166667 : 0);
    p.TargetRect = *to;
    p.BackgroundColor.Y = 16 << 8;
    p.BackgroundColor.Cb = p.BackgroundColor.Cr = 128 << 8;
    p.BackgroundColor.Alpha = 0xffff;
    p.ProcAmpValues.Contrast.Value = p.ProcAmpValues.Saturation.Value = 1;
    p.Alpha.Value = 1;
+   p.NoiseFilterLuma.Level.Value = noise;
+   p.DetailFilterLuma.Level.Value = sharpness;
    for (int i = 0; i < count; i++) {
-      samples[i].Start = 3000000 - (count - 1 - i) * 333333;
-      samples[i].End = samples[i].Start + 333333;
+      samples[i].Start = start - (count - 1 - i) * FRAME_TIME;
+      samples[i].End = samples[i].Start + FRAME_TIME;
       samples[i].SampleFormat.SampleFormat = format;
       samples[i].SrcSurface = pictures[i];
       samples[i].SrcRect = all;
@@ -1087,6 +1095,12 @@ static void run_processor(IDirectXVideoProcessor *processor, IDirect3DSurface9 *
    }
    const HRESULT hr = IDirectXVideoProcessor_VideoProcessBlt(processor, rt, &p, samples, count, NULL);
    CHECK(SUCCEEDED(hr), "VideoProcessBlt of %d pictures: %08lx", count, hr);
+}
+
+static void run_processor(IDirectXVideoProcessor *processor, IDirect3DSurface9 *rt, IDirect3DSurface9 **pictures, int count,
+                          int w, int h, const RECT *to, int format, int second)
+{
+   run_filters(processor, rt, pictures, count, w, h, to, format, second, 3000000, 0, 0);
 }
 
 // Pixels of the two halves that differ from the real picture, without the rows where they meet
@@ -1190,7 +1204,8 @@ static void test_deinterlacer(D3DFORMAT f, int w, int h, int speed)
                IDirect3DSurface9_UnlockRect(rt);
                start = milliseconds();
             }
-            run_processor(processors[way], rt, way ? pictures + 1 : pictures, way ? 1 : 2, w, h, &to, DXVA2_SampleFieldInterleavedEvenFirst, i & 1);
+            run_filters(processors[way], rt, way ? pictures + 1 : pictures, way ? 1 : 2, w, h, &to, DXVA2_SampleFieldInterleavedEvenFirst, i & 1,
+                        3000000 + (i + 10) / 2 * (LONGLONG)FRAME_TIME, 0, 0);
          }
          IDirect3DSurface9_LockRect(rt, &l, NULL, D3DLOCK_READONLY);
          IDirect3DSurface9_UnlockRect(rt);
@@ -1206,6 +1221,256 @@ static void test_deinterlacer(D3DFORMAT f, int w, int h, int speed)
    IDirect3DSurface9_Release(rt);
    IDirect3DSurface9_Release(want);
    IDirectXVideoProcessorService_Release(service);
+}
+
+// ---- Film in interlaced video ----
+
+enum pulldown { NO_FILM, PULLDOWN_32, PULLDOWN_22, PULLDOWN_22_CROSSED, FILM_THEN_VIDEO };
+static const char *const pulldown_names[] = {"no film", "3:2", "2:2", "2:2 across frames", "3:2, then no film"};
+enum { FILM_FRAMES = 45, FILM_LEARNT = 20, FILM_END = 30 };
+
+// The picture of the film that a field shows. Fields count from the beginning in the order of the screen.
+static int film_picture(enum pulldown p, int field)
+{
+   if (p == FILM_THEN_VIDEO)
+      p = field < FILM_END * 2 ? PULLDOWN_32 : NO_FILM;
+   return p == PULLDOWN_32 ? field * 2 / 5 : p == PULLDOWN_22 ? field / 2 : p == PULLDOWN_22_CROSSED ? (field + 1) / 2 : field;
+}
+
+// The even rows are the first field.
+static void paint_fields(IDirect3DSurface9 *surface, D3DFORMAT f, int w, int h, int first, int second, int noise)
+{
+   D3DLOCKED_RECT l;
+   if (FAILED(IDirect3DSurface9_LockRect(surface, &l, NULL, 0)))
+      return;
+   const int planar = f == FOURCC_("NV12") || f == FOURCC_("YV12") || f == FOURCC_("IMC3");
+   for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++) {
+         struct color c = scene(x, y, h, y & 1 ? second : first);
+         if (planar) {
+            const struct color row = scene(x, y, h, y >> 1 & 1 ? second : first);
+            c.u = row.u;
+            c.v = row.v;
+         }
+         if (noise)
+            c.y += rand() % 3 - 1;
+         put(f, &l, h, x, y, c);
+      }
+   IDirect3DSurface9_UnlockRect(surface);
+}
+
+static void test_film(D3DFORMAT f, enum pulldown kind, int noise)
+{
+   static const GUID progressive = {0x5a54a0c9, 0xc7ec, 0x4bd9, {0x8e, 0xde, 0xf3, 0xc7, 0x5d, 0xc4, 0x39, 0x3b}};
+   enum { W = 720, H = 480 };
+   const RECT to = {0, 0, W, H};
+   IDirectXVideoProcessorService *service = NULL;
+   IDirectXVideoProcessor *adaptive = NULL, *plain = NULL;
+   IDirect3DSurface9 *pictures[3] = {NULL}, *rt = render_target(W, H), *want = render_target(W, H);
+   GUID *guids = NULL;
+   UINT count = 0;
+   DXVA2_VideoDesc desc = {W, H};
+   DXVA2_VideoProcessorCaps caps = {0};
+   HRESULT hr = DXVA2CreateVideoService(device, &IID_IDirectXVideoProcessorService, (void **)&service);
+   if (SUCCEEDED(hr))
+      hr = IDirectXVideoProcessorService_CreateSurface(service, W, H, 2, f, D3DPOOL_DEFAULT, 0, DXVA2_VideoSoftwareRenderTarget, pictures, NULL);
+   CHECK(SUCCEEDED(hr) && rt && want, "%s surfaces: %08lx", format_name(f), hr);
+   if (FAILED(hr) || !rt || !want)
+      return;
+   desc.Format = f;
+   desc.SampleFormat.SampleFormat = DXVA2_SampleFieldInterleavedEvenFirst;
+   desc.InputSampleFreq.Numerator = 30;
+   desc.OutputFrameFreq.Numerator = 60;
+   desc.InputSampleFreq.Denominator = desc.OutputFrameFreq.Denominator = 1;
+   IDirectXVideoProcessorService_GetVideoProcessorDeviceGuids(service, &desc, &count, &guids);
+   for (UINT i = 0; i < count && !adaptive; i++) {
+      IDirectXVideoProcessorService_GetVideoProcessorCaps(service, &guids[i], &desc, D3DFMT_X8R8G8B8, &caps);
+      if (caps.DeinterlaceTechnology & DXVA2_DeinterlaceTech_InverseTelecine)
+         IDirectXVideoProcessorService_CreateVideoProcessor(service, &guids[i], &desc, D3DFMT_X8R8G8B8, 0, &adaptive);
+   }
+   CoTaskMemFree(guids);
+   IDirectXVideoProcessorService_CreateVideoProcessor(service, &progressive, &desc, D3DFMT_X8R8G8B8, 0, &plain);
+   if (!adaptive)
+      printf("%s: this driver does not look for film\n", format_name(f));
+   if (adaptive && plain) {
+      int bad = 0, late = 0, checked = 0, last = -1, length = 0, runs = 0, uneven = 0, before = 0;
+      for (int n = 0; n < FILM_FRAMES; n++) {
+         IDirect3DSurface9 *const pair[2] = {pictures[(n + 1) & 1], pictures[n & 1]};
+         paint_fields(pair[1], f, W, H, film_picture(kind, 2 * n) * 2, film_picture(kind, 2 * n + 1) * 2, noise);
+         for (int second = 0; second < 2 && n; second++) {
+            const int shown = film_picture(kind, 2 * n + second);
+            int found = -1, wrong[2], worst;
+            run_filters(adaptive, rt, (IDirect3DSurface9 **)pair, 2, W, H, &to, DXVA2_SampleFieldInterleavedEvenFirst, second, 3000000 + n * (LONGLONG)FRAME_TIME, 0, 0);
+            if (n < FILM_LEARNT)
+               continue;
+            // A film may be one picture late, because the rest of a new one may only come with the next field.
+            const int film = kind != NO_FILM && !(kind == FILM_THEN_VIDEO && n >= FILM_END);
+            for (int k = shown; k >= shown - film && found < 0; k--) {
+               paint_scene(pictures[2], f, W, H, k * 2, 0, 0);
+               run_processor(plain, want, &pictures[2], 1, W, H, &to, DXVA2_SampleProgressiveFrame, 0);
+               count_wrong(rt, want, &to, wrong, &worst);
+               if (!wrong[0] && !wrong[1])
+                  found = k;
+            }
+            checked++;
+            if (found < 0) {
+               if (kind == FILM_THEN_VIDEO && n >= FILM_END)
+                  late = max(late, n - FILM_END + 1);
+               else
+                  bad++;
+            }
+            if (!film)
+               continue;
+            if (found == last)
+               length++;
+            else {
+               // The first and the last one may be cut off.
+               if (runs > 1 && (kind == PULLDOWN_32 || kind == FILM_THEN_VIDEO ? length + before != 5 && runs > 2 : length != 2))
+                  uneven++;
+               uneven += last >= 0 && found != last + 1;
+               before = length;
+               length = 1;
+               runs++;
+               last = found;
+            }
+         }
+      }
+      CHECK(!bad, "%s, %s%s: %d of %d fields are wrong", format_name(f), pulldown_names[kind], noise ? " with noise" : "", bad, checked);
+      CHECK(!uneven, "%s, %s%s: pictures stay on the screen for the wrong time, %d", format_name(f), pulldown_names[kind], noise ? " with noise" : "", uneven);
+      if (kind == FILM_THEN_VIDEO)
+         CHECK(late <= 5, "%s: it takes %d frames to notice the end of the film", format_name(f), late);
+      printf("%s, %s%s: %d fields, %d wrong, %d frames late\n", format_name(f), pulldown_names[kind], noise ? " with noise" : "", checked, bad, late);
+   }
+   if (adaptive)
+      IDirectXVideoProcessor_Release(adaptive);
+   if (plain)
+      IDirectXVideoProcessor_Release(plain);
+   for (int i = 0; i < 3; i++)
+      IDirect3DSurface9_Release(pictures[i]);
+   IDirect3DSurface9_Release(rt);
+   IDirect3DSurface9_Release(want);
+   IDirectXVideoProcessorService_Release(service);
+}
+
+// ---- Filters ----
+
+// Even areas with noise, and an edge between a dark and a bright one. Green shows brightness without color.
+static void test_filters(D3DFORMAT f)
+{
+   static const GUID progressive = {0x5a54a0c9, 0xc7ec, 0x4bd9, {0x8e, 0xde, 0xf3, 0xc7, 0x5d, 0xc4, 0x39, 0x3b}};
+   enum { W = 128, H = 64, EDGE = 64, DARK = 60, BRIGHT = 180, NOISE = 5 };
+   const RECT to = {0, 0, W, H};
+   IDirectXVideoProcessorService *service = NULL;
+   IDirectXVideoProcessor *processor = NULL;
+   IDirect3DSurface9 *picture = NULL, *rt = render_target(W, H);
+   DXVA2_VideoDesc desc = {W, H};
+   DXVA2_VideoProcessorCaps caps = {0};
+   D3DLOCKED_RECT l;
+   HRESULT hr = DXVA2CreateVideoService(device, &IID_IDirectXVideoProcessorService, (void **)&service);
+   if (SUCCEEDED(hr))
+      hr = IDirectXVideoProcessorService_CreateSurface(service, W, H, 0, f, D3DPOOL_DEFAULT, 0, DXVA2_VideoSoftwareRenderTarget, &picture, NULL);
+   CHECK(SUCCEEDED(hr) && rt, "%s surface: %08lx", format_name(f), hr);
+   if (FAILED(hr) || !rt)
+      return;
+   desc.Format = f;
+   desc.SampleFormat.SampleFormat = DXVA2_SampleProgressiveFrame;
+   IDirectXVideoProcessorService_GetVideoProcessorCaps(service, &progressive, &desc, D3DFMT_X8R8G8B8, &caps);
+   hr = IDirectXVideoProcessorService_CreateVideoProcessor(service, &progressive, &desc, D3DFMT_X8R8G8B8, 0, &processor);
+   CHECK(SUCCEEDED(hr), "%s processor: %08lx", format_name(f), hr);
+   if (!caps.NoiseFilterTechnology && !caps.DetailFilterTechnology)
+      printf("%s: this driver has no filters\n", format_name(f));
+   else if (processor) {
+      static const int levels[][2] = {{0, 0}, {50, 0}, {100, 0}, {0, 50}, {0, 100}, {100, 100}};
+      double spread[ARRAYSIZE(levels)], step[ARRAYSIZE(levels)], mean[ARRAYSIZE(levels)];
+      for (int i = DXVA2_NoiseFilterLumaLevel; i <= DXVA2_DetailFilterChromaRadius; i++) {
+         DXVA2_ValueRange r = {{{{0}}}};
+         hr = IDirectXVideoProcessorService_GetFilterPropertyRange(service, &progressive, &desc, D3DFMT_X8R8G8B8, i, &r);
+         const int level = i == DXVA2_NoiseFilterLumaLevel || i == DXVA2_DetailFilterLumaLevel;
+         CHECK(SUCCEEDED(hr) && r.MinValue.Value == 0 && r.MaxValue.Value == (level ? 100 : 0) && r.DefaultValue.Value == 0,
+               "%s: range of filter setting %d: %08lx, %d to %d", format_name(f), i, hr, r.MinValue.Value, r.MaxValue.Value);
+      }
+      srand(1);
+      if (SUCCEEDED(IDirect3DSurface9_LockRect(picture, &l, NULL, 0))) {
+         for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+               put(f, &l, H, x, y, (struct color){(x < EDGE ? DARK : BRIGHT) + rand() % (2 * NOISE + 1) - NOISE, 128, 128});
+         IDirect3DSurface9_UnlockRect(picture);
+      }
+      for (unsigned i = 0; i < ARRAYSIZE(levels); i++) {
+         double sum = 0, squares = 0, sides[2] = {0};
+         int n = 0;
+         run_filters(processor, rt, &picture, 1, W, H, &to, DXVA2_SampleProgressiveFrame, 0, 3000000, levels[i][0], levels[i][1]);
+         if (FAILED(IDirect3DSurface9_LockRect(rt, &l, NULL, D3DLOCK_READONLY)))
+            break;
+         for (int y = 4; y < H - 4; y++) {
+            const DWORD *row = (const DWORD *)((const BYTE *)l.pBits + y * l.Pitch);
+            for (int x = 4; x < EDGE - 4; x++, n++) {
+               const double v = row[x] >> 8 & 255;
+               sum += v;
+               squares += v * v;
+            }
+            for (int side = 0; side < 2; side++)
+               sides[side] += row[EDGE - 1 + side] >> 8 & 255;
+         }
+         IDirect3DSurface9_UnlockRect(rt);
+         mean[i] = sum / n;
+         spread[i] = sqrt(squares / n - mean[i] * mean[i]);
+         step[i] = (sides[1] - sides[0]) / (H - 8);
+         printf("%s, noise reduction %3d, sharpness %3d: mean %.2f, noise %.2f, edge %.1f\n", format_name(f), levels[i][0], levels[i][1], mean[i], spread[i], step[i]);
+         CHECK(fabs(mean[i] - mean[0]) < 1, "%s: a filter changes the brightness", format_name(f));
+      }
+      CHECK(spread[1] < spread[0] * .85 && spread[2] < spread[1] && spread[2] < spread[0] * .6, "%s: the noise stays", format_name(f));
+      CHECK(fabs(step[2] - step[0]) < 3, "%s: the noise reduction blurs edges", format_name(f));
+      CHECK(step[3] > step[0] + 5 && step[4] > step[3] + 5, "%s: the edge does not get sharper", format_name(f));
+      CHECK(step[4] < step[0] + 80, "%s: too sharp", format_name(f));
+   }
+   if (processor)
+      IDirectXVideoProcessor_Release(processor);
+   IDirect3DSurface9_Release(picture);
+   IDirect3DSurface9_Release(rt);
+   IDirectXVideoProcessorService_Release(service);
+}
+
+// What the filters cost for a large video
+static void time_filters(int w, int h)
+{
+   static const GUID progressive = {0x5a54a0c9, 0xc7ec, 0x4bd9, {0x8e, 0xde, 0xf3, 0xc7, 0x5d, 0xc4, 0x39, 0x3b}};
+   enum { TIMES = 200 };
+   const RECT to = {0, 0, w, h};
+   IDirectXVideoProcessorService *service = NULL;
+   IDirectXVideoProcessor *processor = NULL;
+   IDirect3DSurface9 *picture = NULL, *rt = render_target(w, h);
+   DXVA2_VideoDesc desc = {w, h};
+   double ms[2] = {0};
+   desc.Format = FOURCC_("NV12");
+   desc.SampleFormat.SampleFormat = DXVA2_SampleProgressiveFrame;
+   if (rt && SUCCEEDED(DXVA2CreateVideoService(device, &IID_IDirectXVideoProcessorService, (void **)&service)) &&
+       SUCCEEDED(IDirectXVideoProcessorService_CreateSurface(service, w, h, 0, desc.Format, D3DPOOL_DEFAULT, 0, DXVA2_VideoSoftwareRenderTarget, &picture, NULL)) &&
+       SUCCEEDED(IDirectXVideoProcessorService_CreateVideoProcessor(service, &progressive, &desc, D3DFMT_X8R8G8B8, 0, &processor))) {
+      paint_scene(picture, desc.Format, w, h, 10, 0, 0);
+      for (int way = 0; way < 2; way++) {
+         D3DLOCKED_RECT l;
+         double start = 0;
+         for (int i = -10; i <= TIMES; i++) {
+            if (!i || i == TIMES) {
+               IDirect3DSurface9_LockRect(rt, &l, NULL, D3DLOCK_READONLY);
+               IDirect3DSurface9_UnlockRect(rt);
+               ms[way] = (milliseconds() - start) / TIMES;
+               start = milliseconds();
+            }
+            run_filters(processor, rt, &picture, 1, w, h, &to, DXVA2_SampleProgressiveFrame, 0, 3000000, way * 50, way * 50);
+         }
+      }
+      printf("%dx%d: %.2f ms for a picture, with both filters %.2f ms\n", w, h, ms[0], ms[1]);
+   }
+   if (processor)
+      IDirectXVideoProcessor_Release(processor);
+   if (picture)
+      IDirect3DSurface9_Release(picture);
+   if (rt)
+      IDirect3DSurface9_Release(rt);
+   if (service)
+      IDirectXVideoProcessorService_Release(service);
 }
 
 // Subtitles over a picture, as the video renderers do it
@@ -1446,6 +1711,19 @@ int main(int argc, char **argv)
          for (unsigned i = 0; i < ARRAYSIZE(sizes); i++)
             for (unsigned k = 0; k < 5; k++)
                test_deinterlacer(formats[k], sizes[i].w, sizes[i].h, 1);
+      } else if (!strcmp(mode, "film")) {
+         static const D3DFORMAT formats[] = {MAKEFOURCC('N','V','1','2'), D3DFMT_YUY2, MAKEFOURCC('Y','V','1','2'), D3DFMT_UYVY};
+         for (unsigned i = 0; i < ARRAYSIZE(formats); i++)
+            for (int kind = NO_FILM; kind <= FILM_THEN_VIDEO; kind++)
+               for (int noise = 0; noise < (i ? 1 : 2); noise++)
+                  test_film(formats[i], kind, noise);
+      } else if (!strcmp(mode, "filters")) {
+         static const D3DFORMAT formats[] = {MAKEFOURCC('N','V','1','2'), MAKEFOURCC('Y','V','1','2'), MAKEFOURCC('I','M','C','3'), D3DFMT_YUY2,
+                                             D3DFMT_UYVY, MAKEFOURCC('A','Y','U','V')};
+         for (unsigned i = 0; i < ARRAYSIZE(formats); i++)
+            test_filters(formats[i]);
+         time_filters(720, 576);
+         time_filters(1920, 1080);
       } else {
          list_decoders();
          list_processors();
