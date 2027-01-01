@@ -14,11 +14,6 @@
  *    off      turns Aero off until the program ends
  *    speed    how many pictures per second Direct3D and OpenGL show in a window, in three sizes
  * It prints what fails, one line about each part, and a summary. It covers the screen while it runs.
- *
- * Without Aero, no window that gets its transparency from UpdateLayeredWindow may lie below the test window, such as a
- * notification from the taskbar. The Direct3D and OpenGL pictures then keep old pixels there. 8.14.1.86 did the same, and
- * it is not known yet whether the driver or Windows causes it.
- *
  * gcc -O2 -Wall -static window-check.c -o window-check.exe -ld3d9 -lopengl32 -ldwmapi -lmsimg32 -lgdi32 -luser32 */
 #define _WIN32_WINNT 0x0601
 #define COBJMACROS
@@ -103,9 +98,13 @@ static void pump(void)
    while (PeekMessage(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&m);
 }
 
+/* Without Aero, GDI normally leaves out windows with transparency when it reads the screen, and returns what it has
+ * stored of the area below them. Direct3D and OpenGL do not update that copy, so it has old pixels wherever such a
+ * window lies below this one, for example the Start button or a notification. CAPTUREBLT reads the screen itself. */
 static BOOL matches(HDC from, int left, int top, RECT area, int tolerance, char more[160])
 {
-   BitBlt(seen.dc, area.left, area.top, area.right - area.left, area.bottom - area.top, from, left + area.left, top + area.top, SRCCOPY);
+   BitBlt(seen.dc, area.left, area.top, area.right - area.left, area.bottom - area.top, from, left + area.left, top + area.top,
+          aero ? SRCCOPY : SRCCOPY | CAPTUREBLT);
    GdiFlush();
    return !wrong_pixels(seen.bits, seen.stride * 4, 32, area, tolerance, more);
 }
