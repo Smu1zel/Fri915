@@ -358,6 +358,14 @@ static bool PipeRuns(int b) { return PipeOn(b) || ((Sim.Gen4 || Sim.Gen5) && Sim
 static LONGLONG TvStart;
 static ULONG TvLoads;
 
+// A Q45 never finishes looking for a VGA monitor while it sends an interlaced picture to it. The status keeps what
+// it found before.
+static bool VgaInterlaced()
+{
+    const ULONG Adpa = Reg(INTEL_REG_ADPA);
+    return Sim.Is4 && (Adpa & GEN3_ADPA_DAC_ENABLE) && (Reg(Adpa & GEN3_ADPA_PIPE_SELECT_B ? 0x71008 : 0x70008) >> 23 & 1);
+}
+
 static ULONG ReadDac()
 {
     ULONG v = Reg(0x68004);
@@ -742,11 +750,10 @@ ULONG SimRead(volatile ULONG* Address)
     }
     switch (r)
     {
-        case INTEL_REG_HOTPLUG_EN: return v & ~GEN3_HOTPLUG_VGA_SENSE;
+        case INTEL_REG_HOTPLUG_EN: return VgaInterlaced() ? v : v & ~GEN3_HOTPLUG_VGA_SENSE;
         case INTEL_REG_HOTPLUG_STAT:
-            v = Sim.Vga || Sim.VgaLoad ? GEN3_HOTPLUG_VGA_SEEN : 0;
-            if (!Sim.Is4) return v;
-            if (Sim.Device != 0x2A42 && Sim.Senses < 2) v = 0; // Needs two of them
+            if (!Sim.Is4) return Sim.Vga || Sim.VgaLoad ? GEN3_HOTPLUG_VGA_SEEN : 0;
+            v = Sim.VgaFound ? GEN3_HOTPLUG_VGA_SEEN : 0;
             for (int i = 0; i < 2; ++i) if ((Sim.Dvi[i].There && Sim.Dvi[i].Edid) || Sim.Dp[i].There) v |= 1u << (29 - i);
             return v;
         case 0x61140: if (Sim.Is4) return (v & ~4u) | (Sim.Sdvo[0].There || Sim.Sdvo[1].There || Sim.Dvi[0].There ? 4 : 0); break;
@@ -781,7 +788,16 @@ static bool Write4(ULONG r, ULONG Value, ULONG Before)
             if (!(Value & 1)) Sim.HeadStuck = true;
             else if (Reg(INTEL_REG_PRB0_HEAD) & 0x1FFFFC) Fault("ring starts in the middle");
             break;
-        case INTEL_REG_HOTPLUG_EN: if (Value >> 3 & 1) ++Sim.Senses; break;
+        case INTEL_REG_HOTPLUG_EN:
+            if (!(Value >> 3 & 1)) break;
+            if (VgaInterlaced())
+            {
+                if (Sim.VgaFound) Fault("looks for a VGA monitor that it knows, in a mode where that never ends");
+                break;
+            }
+            ++Sim.Senses;
+            Sim.VgaFound = (Sim.Vga || Sim.VgaLoad) && (Sim.Device == 0x2A42 || Sim.Senses >= 2); // Desktop chips need two
+            break;
         case INTEL_REG_HOTPLUG_STAT: Sim.Senses = 0; break;
         case 0x64110: case 0x64210:
             if (Value >> 31) { DpMessage(r == 0x64210, Value); return false; }

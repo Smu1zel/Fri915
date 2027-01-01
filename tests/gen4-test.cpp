@@ -375,6 +375,20 @@ static void Outputs(USHORT Chip)
         Check(!IntelHwFindMonitors(&Dev, Now), "no monitor");
         Sim.VgaLoad = true;
         Check(IntelHwFindMonitors(&Dev, Now) && Now[0].Connected && !Now[0].HasEdid, "monitor without an EDID");
+        // It must not seem to be gone in an interlaced mode, where the chip cannot look for it.
+        INTEL_MODES Modes;
+        IntelHwSetupModes(&Dev, 0, NULL, &Modes);
+        const IGFX_MONITOR_SETTINGS Own = { 1, { { 74250, 7, 1920, 2008, 2052, 2200, 1080, 1084, 1094, 1125 } } };
+        IntelHwAddCustomModes(&Dev, 0, &Own, &Modes);
+        bool Tried = false;
+        for (ULONG i = 0; i < Modes.Count; ++i)
+        {
+            if (!Modes.List[i].Interlaced) continue;
+            Tried = true;
+            Check(Set(0, INTEL_PORT_VGA, With(Modes.List[i])), "interlaced mode");
+            Check(IntelHwFindMonitors(&Dev, Now) && Now[0].Connected && !Now[0].HasEdid, "still there in an interlaced mode");
+        }
+        Check(Tried, "an interlaced mode");
         IntelHwCleanup(&Dev);
         NoFaults();
     }

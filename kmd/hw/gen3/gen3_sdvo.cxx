@@ -507,6 +507,13 @@ static BOOLEAN SenseVga(_In_ INTEL_HW_DEVICE* Dev)
     PAGED_CODE();
 
     if (!Dev->ChipInfo->HasDpllMultiplier) return FALSE;
+    // A Q45 never finishes this while it sends an interlaced picture to VGA. The status still holds the last result
+    // then. Waiting for another one would lock the display for two seconds, and a monitor without an EDID would seem
+    // to be gone. That it is unplugged shows with the next mode that is not interlaced.
+    const ULONG Adpa = IntelRead32(Dev, INTEL_REG_ADPA);
+    const ULONG Conf = IntelRead32(Dev, Adpa & GEN3_ADPA_PIPE_SELECT_B ? INTEL_REG_PIPEBCONF : INTEL_REG_PIPEACONF);
+    if (IntelIs4Series(Dev) && (Adpa & GEN3_ADPA_DAC_ENABLE) && (Conf & GEN3_PIPECONF_INTERLACE_MASK) &&
+        (IntelRead32(Dev, INTEL_REG_HOTPLUG_STAT) & GEN3_HOTPLUG_VGA_SEEN)) return TRUE;
     // It also reports a change, which is none.
     const ULONG Mask = IntelRead32(Dev, INTEL_REG_IMR);
     IntelWrite32(Dev, INTEL_REG_IMR, Mask | GEN3_IRQ_HOTPLUG);
@@ -531,7 +538,9 @@ static BOOLEAN SenseVga(_In_ INTEL_HW_DEVICE* Dev)
     IntelWrite32(Dev, INTEL_REG_IMR, Mask);
     IntelPostingRead32(Dev, INTEL_REG_IMR);
     IGFX_LOG_INFO("Sensing VGA: %08X%s", Found, Done ? "" : ", no answer");
-    return Done && (Found & GEN3_HOTPLUG_VGA_SEEN);
+    // Without an answer the last result is better than none. Linux (intel_crt_detect_hotplug in intel_crt.c) goes by
+    // the status as well.
+    return (Found & GEN3_HOTPLUG_VGA_SEEN) != 0;
 }
 
 static BOOLEAN SdvoAttached(_In_ INTEL_HW_DEVICE* Dev)

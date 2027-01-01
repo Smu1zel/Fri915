@@ -69,6 +69,7 @@ struct SIM
     const UCHAR* Vga;       // EDID of the monitor there
     SIM_DDC  VgaDdc;
     bool     VgaLoad;       // One without an EDID
+    bool     VgaFound;      // 4 series: what the chip saw when it looked for one last
     const UCHAR* PanelEdid;
     bool     HasTv, TvFused; // The encoder in the chip
     ULONG    TvPins;        // With a load: bit 0 is A, bit 1 is B, bit 2 is C
