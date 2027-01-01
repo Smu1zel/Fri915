@@ -259,8 +259,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
         pInfo->PitchAlignedSize = 0;
         pInfo->HintedBank.Value = 0;
         pInfo->PreferredSegment.Value = 0;
-        pInfo->PreferredSegment.SegmentId0 = 1;
-        pInfo->PreferredSegment.Direction0 = 0;
+        pInfo->PreferredSegment.SegmentId0 = INTEL_SEGMENT_SURFACES;
+        // Small ones go to the other end, so that they do not break up the space for large ones.
+        pInfo->PreferredSegment.Direction0 = !Alloc->IsPrimary && Alloc->Size < 1024 * 1024 && IntelHasStateStreams(&m_HwDevice);
         pInfo->SupportedReadSegmentSet = 1;  // Segment 1 (GTT Aperture)
         pInfo->SupportedWriteSegmentSet = 1; // Segment 1 (GTT Aperture)
         pInfo->EvictionSegmentSet = 0;
@@ -521,7 +522,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateContext(_In_ HANDLE hDevice, _Inout_ DXGKAR
 
     pCreateContext->hContext = Ctx;
     pCreateContext->ContextInfo.DmaBufferSize = IntelDmaBufferSize(&m_HwDevice);
-    pCreateContext->ContextInfo.DmaBufferSegmentSet = 1;
+    pCreateContext->ContextInfo.DmaBufferSegmentSet = 1u << (IntelCommandSegment(&m_HwDevice) - 1);
     pCreateContext->ContextInfo.DmaBufferPrivateDataSize = sizeof(INTEL_BLT);
     pCreateContext->ContextInfo.AllocationListSize = IntelMaxBuffers(&m_HwDevice);
     pCreateContext->ContextInfo.PatchLocationListSize = IntelMaxRelocs(&m_HwDevice);
@@ -786,7 +787,8 @@ static bool PrepareRenderTarget(INTEL_BLT* b, const DXGK_ALLOCATIONLIST& entry, 
 
 // Checks what a stream says about the picture that it copies, see IGFX_EXEC_PICTURE. The
 // validator does not look at that, because the kernel may do the copy without the stream.
-static bool DescribePicture(const IGFX_EXEC_PICTURE& from, const DXGKARG_RENDER* p, INTEL_BLT_PICTURE& out)
+// Gen 3 needs a power of two for the pitch of tiles. With anyPitch, whole tiles are enough.
+static bool DescribePicture(const IGFX_EXEC_PICTURE& from, const DXGKARG_RENDER* p, bool anyPitch, INTEL_BLT_PICTURE& out)
 {
     if (from.Original >= p->AllocationListSize || from.Primary >= p->AllocationListSize ||
         from.Original == from.Primary || from.Tiled > 1) return false;
@@ -797,7 +799,7 @@ static bool DescribePicture(const IGFX_EXEC_PICTURE& from, const DXGKARG_RENDER*
     if (!a->Width || !a->Height || a->Width > INTEL_BLT_STRETCH_SIDE || a->Height > INTEL_BLT_STRETCH_SIDE) return false;
     const ULONG rows = from.Tiled ? (a->Height + 7) & ~7u : a->Height;
     if (from.Pitch < a->Width * (a->BitsPerPixel / 8) || from.Pitch > 8192 || (from.Pitch & 3) ||
-        (from.Tiled && (from.Pitch < 512 || (from.Pitch & (from.Pitch - 1)))) || from.Pitch * rows > o->Size) return false;
+        (from.Tiled && (from.Pitch < 512 || (from.Pitch & (anyPitch ? 511 : from.Pitch - 1)))) || from.Pitch * rows > o->Size) return false;
     out.Original = from.Original;
     out.Primary = from.Primary;
     out.Layout = from.Pitch | (from.Tiled ? INTEL_PICTURE_TILED : 0);
@@ -837,7 +839,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
     {
         return STATUS_INVALID_PARAMETER;
     }
-    const bool isPicture = head.Version == IGFX_EXEC_PICTURE_VERSION && IntelHasUnfencedTiles(&m_HwDevice);
+    const bool isPicture = head.Version == IGFX_EXEC_PICTURE_VERSION && IntelHasPictures(&m_HwDevice);
     const bool isVideo = head.Version == IGFX_EXEC_VIDEO_VERSION && IntelHasVideo(&m_HwDevice);
     const bool hasTables = head.Version == IGFX_EXEC_STATE_VERSION && IntelHasStateStreams(&m_HwDevice);
     const bool isBitstream = head.Version == IGFX_EXEC_BITSTREAM_VERSION && IntelHasBitstream(&m_HwDevice);
@@ -943,7 +945,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::RenderExec(_Inout_ DXGKARG_RENDER* p)
                              bad + 2 < stream.Commands ? commands[bad + 2] : 0);
             status = STATUS_INVALID_PARAMETER;
         }
-        else if (isPicture && !DescribePicture(pictureCopy, p, picture)) status = STATUS_INVALID_PARAMETER;
+        else if (isPicture && !DescribePicture(pictureCopy, p, IntelHasStateStreams(&m_HwDevice), picture)) status = STATUS_INVALID_PARAMETER;
     }
     if (NT_SUCCESS(status))
     {
@@ -1160,6 +1162,17 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Escape(_In_ CONST DXGKARG_ESCAPE* pEscape)
 #endif
 }
 
+// Converts a range of pages in a segment to an offset in the aperture. Windows counts from the start of the segment.
+// Returns zero, which is never in the window, if the range does not fit into the segment.
+static ULONG SegmentPagesOffset(_In_ const INTEL_HW_DEVICE* Dev, _In_ UINT SegmentId, _In_ SIZE_T First, _In_ SIZE_T Count)
+{
+    const bool commands = Dev->CommandAreaSize && SegmentId == INTEL_SEGMENT_COMMANDS;
+    if (!commands && SegmentId != INTEL_SEGMENT_SURFACES) return 0;
+    const SIZE_T pages = (commands ? Dev->CommandAreaSize : IntelSurfaceAreaSize(Dev)) >> PAGE_SHIFT;
+    if (First >= pages || Count > pages - First) return 0;
+    return Dev->VidMmApertureOffset + (commands ? IntelSurfaceAreaSize(Dev) : 0) + (ULONG)(First << PAGE_SHIFT);
+}
+
 NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer)
 {
     PAGED_CODE();
@@ -1184,11 +1197,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFF
                               pBuildPagingBuffer->MapApertureSegment.Flags.CacheCoherent);
             }
             const auto& range = pBuildPagingBuffer->MapApertureSegment;
-            const ULONG pages = m_HwDevice.VidMmApertureSize >> PAGE_SHIFT;
-            if (range.OffsetInPages >= pages || range.NumberOfPages > pages - range.OffsetInPages)
-                return STATUS_INVALID_PARAMETER;
-            ULONG ByteOffset = m_HwDevice.VidMmApertureOffset +
-                               (ULONG)(range.OffsetInPages << PAGE_SHIFT);
+            const ULONG ByteOffset = SegmentPagesOffset(&m_HwDevice, range.SegmentId, range.OffsetInPages, range.NumberOfPages);
+            if (!ByteOffset) return STATUS_INVALID_PARAMETER;
             return IntelHwGttMapPages(&m_HwDevice,
                                       ByteOffset,
                                       pBuildPagingBuffer->MapApertureSegment.pMdl,
@@ -1200,11 +1210,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::BuildPagingBuffer(_Inout_ DXGKARG_BUILDPAGINGBUFF
         case DXGK_OPERATION_UNMAP_APERTURE_SEGMENT:
         {
             const auto& range = pBuildPagingBuffer->UnmapApertureSegment;
-            const ULONG pages = m_HwDevice.VidMmApertureSize >> PAGE_SHIFT;
-            if (range.OffsetInPages >= pages || range.NumberOfPages > pages - range.OffsetInPages)
-                return STATUS_INVALID_PARAMETER;
-            ULONG ByteOffset = m_HwDevice.VidMmApertureOffset +
-                               (ULONG)(range.OffsetInPages << PAGE_SHIFT);
+            const ULONG ByteOffset = SegmentPagesOffset(&m_HwDevice, range.SegmentId, range.OffsetInPages, range.NumberOfPages);
+            if (!ByteOffset) return STATUS_INVALID_PARAMETER;
             return IntelHwGttUnmapPages(&m_HwDevice,
                                         ByteOffset,
                                         (ULONG)pBuildPagingBuffer->UnmapApertureSegment.NumberOfPages);
@@ -1358,7 +1365,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::SubmitCommand(_In_ CONST DXGKARG_SUBMITCOMMAND* p
             const ULONG start = p->DmaBufferSubmissionStartOffset, end = p->DmaBufferSubmissionEndOffset;
             const ULONG low = p->DmaBufferPhysicalAddress.LowPart;
             valid = b->ExecReady && start < end && end <= p->DmaBufferSize && end - start == b->ExecBytes &&
-                    p->DmaBufferSegmentId == 1 && !p->DmaBufferPhysicalAddress.HighPart &&
+                    p->DmaBufferSegmentId == IntelCommandSegment(&m_HwDevice) && !p->DmaBufferPhysicalAddress.HighPart &&
                     low <= m_HwDevice.VidMmApertureSize && end <= m_HwDevice.VidMmApertureSize - low &&
                     !((low + start) & 7);
             record->ExecAddress = m_HwDevice.VidMmApertureOffset + low + start;

@@ -12,10 +12,11 @@
 // One picture per refresh is enough. The others are never copied, except the last one.
 // A copy takes milliseconds, so programs that would not have to wait do not get any.
 //
-// With one back buffer igfxumd32.dll draws each picture elsewhere and then copies it into the
-// surface of Windows (hide_buffer). While the private surfaces are shown nobody looks at that
-// one, so the copy is left out, and the private surface is filled from the original. See
-// GEN3_TWIN. An original stays whole until the frame after the next one is drawn.
+// igfxumd32.dll can draw each picture elsewhere and then copy it into the surface of Windows
+// (hide_buffer). On Gen 3 it does so with one back buffer, and on Gen 4 always. While the
+// private surfaces are shown, nobody looks at that one, so the copy is left out, and the private
+// surface is filled from the original. See GEN3_TWIN. An original stays whole until the frame
+// after the next one is drawn.
 //
 // With a fixed mode only the private surfaces are ever shown. They have the size of the screen,
 // and every new front picture is scaled into one of them. Drawing into the front counts as new.
@@ -28,6 +29,7 @@
 #define GEN3_FLIP_WAITS 16u  // Copying starts when the waits add up to this
 #define GEN3_FLIP_SCALED 8u  // Refreshes to follow the screen after a new picture to scale
 #define GEN3_FLIP_IDLE 8u    // Refreshes without a flip until the program's surface is shown itself
+#define GEN3_FLIP_TWINS 4u   // Direct3D 9 allows three back buffers.
 
 struct GEN3_PICTURE
 {
@@ -70,7 +72,7 @@ struct GEN3_FLIP
     GEN3_PICTURE Copy;    // Being copied. Offset is zero if nothing is.
     GEN3_TWIN CopyFrom;   // Where the last copy comes from
     ULONG CopyTo;
-    GEN3_TWIN Twins[2];
+    GEN3_TWIN Twins[GEN3_FLIP_TWINS];
     // Work that waits, and the surface that must leave the screen first
     BOOLEAN Held;
     ULONG HeldFor;
@@ -97,7 +99,7 @@ inline ULONG Gen3FreeShadow(const GEN3_FLIP& f)
 
 inline GEN3_TWIN* Gen3FlipTwin(GEN3_FLIP& f, ULONG surface)
 {
-    for (ULONG i = 0; i < 2; ++i)
+    for (ULONG i = 0; i < GEN3_FLIP_TWINS; ++i)
         if (f.Twins[i].Surface == surface) return &f.Twins[i];
     return 0;
 }
@@ -131,7 +133,7 @@ inline bool Gen3FlipSkip(GEN3_FLIP& f, ULONG surface, ULONG source, ULONG layout
 // Something draws into this original, or its memory goes away.
 inline void Gen3FlipSpoil(GEN3_FLIP& f, ULONG source)
 {
-    for (ULONG i = 0; i < 2; ++i)
+    for (ULONG i = 0; i < GEN3_FLIP_TWINS; ++i)
         if (f.Twins[i].Surface && f.Twins[i].Source == source) f.Twins[i].Source = 0;
 }
 
@@ -149,7 +151,7 @@ inline void Gen3FlipReset(GEN3_FLIP& f, ULONG offset, ULONG pitch)
     f.Direct = offset;
     f.Fast = f.Waits = f.Flips = f.Idle = 0;
     f.Copy.Offset = 0;
-    f.Twins[0].Surface = f.Twins[1].Surface = 0;
+    for (ULONG i = 0; i < GEN3_FLIP_TWINS; ++i) f.Twins[i].Surface = 0;
 }
 
 // Returns true if the register must get the new front now. Else the front is copied when

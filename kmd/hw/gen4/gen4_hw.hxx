@@ -62,6 +62,8 @@ BOOLEAN Gen4ResetDecoder(_In_ const INTEL_HW_DEVICE* Dev);
 // ---- Also for Gen 5, whose ring, planes and page table are those of the 4 series ----
 
 VOID Gen4SleepMs(_In_ ULONG Milliseconds);
+// Write-combined pages below 4 GB, all of them or none
+PMDL Gen4AllocatePages(_In_ SIZE_T Size, _In_ ULONG Flags);
 // Finds and maps the registers and the aperture
 NTSTATUS Gen4MapRegisters(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const DXGK_DEVICE_INFO* DeviceInfo, _In_ ULONG MinSize);
 NTSTATUS Gen4InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev);
@@ -94,11 +96,31 @@ static __inline BOOLEAN Gen4VBlankWanted(_In_ const INTEL_HW_DEVICE* Dev, _In_ c
     return Dev->VSyncEnabled || P->Flip.Watch;
 }
 
-// Flips. The interrupt handler takes this lock as well. Unhold and WriteSurface need it held.
+// Entries of the page table that the driver uses: those of the aperture, and of the private surfaces that may lie
+// behind it. See Gen4InitVidMmGtt.
+static __inline ULONG Gen4GttPages(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    const SIZE_T End = max(Dev->ApertureSize, Dev->ShadowArea ? (SIZE_T)Dev->ShadowArea + 2 * GEN3_SHADOW_MAX : 0);
+    return (ULONG)min(Dev->GttSize / sizeof(ULONG), End >> PAGE_SHIFT);
+}
+
+// Any pipe can hold the ring. It goes on when none of them does.
+static __inline BOOLEAN Gen4RingHeld(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    for (ULONG i = 0; i < Dev->PipeCount; ++i)
+        if (Dev->Pipes[i].Flip.Held) return TRUE;
+    return FALSE;
+}
+
+// Flips. The interrupt handler takes this lock as well. Unhold, WatchFlips, WriteSurface, and ShowPicture need it held.
 KIRQL Gen4LockFlip(_Inout_ INTEL_HW_DEVICE* Dev);
 VOID Gen4UnlockFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ KIRQL OldIrql);
 VOID Gen4Unhold(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P);
 VOID Gen4WriteSurface(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P, _In_ const GEN3_PICTURE& Picture);
+// Keeps the interrupt on that tells what is on the screen
+VOID Gen4WatchFlips(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P);
+// WriteSurface, and remembers when that takes effect
+VOID Gen4ShowPicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ const GEN3_PICTURE& Picture);
 VOID Gen4LetGo(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P);
 VOID Gen4ResetFlip(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ ULONG Offset);
 VOID Gen4StopFlips(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P);

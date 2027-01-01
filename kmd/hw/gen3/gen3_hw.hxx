@@ -69,4 +69,18 @@ VOID Gen3ReleaseRing(_Inout_ INTEL_HW_DEVICE* Dev);
 VOID Gen3GetChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev, _Out_writes_(2) ULONG* Value);
 VOID Gen3RestoreChipsetFlush(_In_ const INTEL_HW_DEVICE* Dev);
 
+// ---- Copies of pictures for the screen, also for Gen 4 ----
+
+// The last copy of this pipe, or a later one, is done.
+static __inline BOOLEAN Gen3CopyDone(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
+{
+    return (LONG)(Dev->HwsCpuBase[GEN3_HWS_COPY_INDEX] - P->CopySequence) >= 0;
+}
+
+// With FlipLock held, for Gen3FlipVBlank
+BOOLEAN Gen3GpuWaits(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P);
+// Can this copy of a finished picture be left out? Everything else that draws into an original
+// makes it useless. Takes FlipLock.
+BOOLEAN Gen3SkipPicture(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_BLT* Blt);
+
 #endif // _GEN3_HW_HXX_

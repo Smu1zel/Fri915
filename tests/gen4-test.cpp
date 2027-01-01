@@ -288,6 +288,11 @@ static void Startup(USHORT Chip)
     const bool Four = Is4(Chip);
     if (Four) Check(Reg(0x2020) == 0x7F800007 && !(Reg(0x20C4) & 1) && IntelIs4Series(&Dev), "page table settings", Reg(0x2020));
     Check(Dev.GttSize == (Four ? 0x100000u : 0x80000u) && Dev.VidMmApertureSize == (256u << 20) - Dev.VidMmApertureOffset, "page table", (double)Dev.GttSize, Dev.VidMmApertureSize);
+    PHYSICAL_ADDRESS Inside;
+    Inside.QuadPart = IntelSurfaceAreaSize(&Dev);
+    Check(Dev.CommandAreaSize == 8u << 20 && IntelCommandSegment(&Dev) == INTEL_SEGMENT_COMMANDS, "area for command buffers", Dev.CommandAreaSize);
+    Check(IntelStreamAddress(&Dev, INTEL_SEGMENT_COMMANDS, Inside, 0, 4096) == Dev.VidMmApertureOffset + Dev.VidMmApertureSize - (8u << 20), "first command buffer");
+    Check(!IntelStreamAddress(&Dev, INTEL_SEGMENT_SURFACES, Inside, 0, 4096) && !IntelStreamAddress(&Dev, INTEL_SEGMENT_COMMANDS, Inside, 0, (8u << 20) + 4), "command buffers elsewhere");
     const ULONG* Gtt = Table();
     Check(Gtt[Dev.VidMmApertureOffset >> 12] == Dev.ScratchPagePte && Gtt[0xFFFF] == Dev.ScratchPagePte, "empty pages");
     Check((Gtt[Dev.RingGttOffset >> 12] & 1) && (Gtt[Dev.Pipes[0].CursorHwAddress >> 12] & 0xFFFFF001) == 0x01000001, "pages of the ring and the pointer");
@@ -307,7 +312,9 @@ static void Startup(USHORT Chip)
     const ULONG At = Dev.VidMmApertureOffset + 5 * PAGE_SIZE;
     Check(NT_SUCCESS(IntelHwGttMapPages(&Dev, At, Mdl, 0, 3, FALSE)), "map");
     Check(Gtt[At / 4096] == 0x12345001 && Gtt[At / 4096 + 1] == 0xFFFFF001 && Gtt[At / 4096 + 2] == (Four ? 0x11 : Dev.ScratchPagePte), "entries, and above 4 GB only on the 4 series");
-    Check(!NT_SUCCESS(IntelHwGttMapPages(&Dev, (256u << 20) - PAGE_SIZE, Mdl, 0, 2, FALSE)), "nothing past the end");
+    // The private surfaces come right behind the aperture, and nothing behind them.
+    Check(Dev.ShadowArea == 256u << 20, "addresses of the private surfaces", Dev.ShadowArea);
+    Check(!NT_SUCCESS(IntelHwGttMapPages(&Dev, Dev.ShadowArea + 2 * GEN3_SHADOW_MAX - PAGE_SIZE, Mdl, 0, 2, FALSE)), "nothing past the end");
     IntelHwGttUnmapPages(&Dev, At, 3);
     Check(Gtt[At / 4096] == Dev.ScratchPagePte, "unmap");
     free(Mdl);
@@ -954,6 +961,7 @@ static void Flips(USHORT Chip)
 }
 
 static ULONG Batch, Forgets, Writes; // What RunRing saw of a stream
+static ULONG Picture[8];             // And the last copy in it
 
 // Runs the ring as the chip would. Returns the last fence, and counts the rectangles.
 static ULONG RunRing(ULONG From, ULONG* Rects, ULONG* Interrupts, bool* Flushed)
@@ -974,6 +982,7 @@ static ULONG RunRing(ULONG From, ULONG* Rects, ULONG* Interrupts, bool* Flushed)
             Check((v >> 22) == (Copy ? 0x153u : 0x150u) && Length == (Copy ? 8u : 6u), "command", v);
             Check((d[1] >> 16 & 0xFF) == (Copy ? 0xCCu : 0xF0u), "raster operation", d[1]);
             Check(d[4] >= Dev.VidMmApertureOffset, "target");
+            if (Copy) memcpy(Picture, d, sizeof(Picture));
             ++*Rects;
             *Flushed = false;
         }
@@ -1011,6 +1020,139 @@ static ULONG RunRing(ULONG From, ULONG* Rects, ULONG* Interrupts, bool* Flushed)
         At &= Dev.RingSize - 1;
     }
     return Fence;
+}
+
+// The screen and the ring go on while the driver waits.
+static ULONG PictureTail, PictureRects;
+static void PicturesWait()
+{
+    ULONG Rects, Interrupts, Events, Done;
+    bool Flushed;
+    const ULONG Tail = Reg(0x2030), Stat = Pipes[Dev.Pipes[0].PipeB ? 1 : 0].Stat / 4;
+    RunRing(PictureTail, &Rects, &Interrupts, &Flushed);
+    PictureTail = Tail;
+    PictureRects += Rects;
+    Sim.Regs[Stat] |= 1u << 2;
+    Sim.Regs[0x20A4 / 4] = Dev.Pipes[0].PipeB ? 0x10 : 0x40;
+    IntelHwHandleInterrupt(&Dev, &Events, &Done);
+    Sim.Regs[Stat] &= ~4u;
+    Sim.Regs[0x20A4 / 4] = 0;
+}
+
+// A program without VSync that draws into hidden surfaces with tiles and copies each picture into the one of Windows.
+// The driver has to show the newest picture of every refresh from a private surface and leave the other copies out.
+static void Pictures(USHORT Chip)
+{
+    if (!Start(Chip, VGA)) return;
+    const INTEL_DISPLAY_TIMING m = With(*IntelHwFindStandardTiming(1280, 1024));
+    Check(Set(0, INTEL_PORT_VGA, m), "mode");
+    const ULONG Size = m.Pitch * 1024, Base = Dev.VidMmApertureOffset, Mine = Base + 0x400000, Hidden = Mine + 4 * Size;
+    INTEL_PIPE& P = Dev.Pipes[0];
+    const PIPE& p = Pipes[P.PipeB ? 1 : 0];
+    Show(0, Mine, m.Pitch);
+    IntelHwEnableVSync(&Dev, TRUE);
+    Interrupt(0, INTEL_HW_EVENT_VSYNC);
+    Check(IntelHasPictures(&Dev), "offered to programs");
+
+    // The line counter still names the last line for a moment when the blank is over. An address written then shows at
+    // the next refresh, and that one's interrupt has to report it. An address written in the blank, before its
+    // interrupt has come, is one refresh later.
+    volatile ULONG& Line = Sim.Regs[(0x70000 + (P.PipeB ? 0x1000 : 0)) / 4];
+    const ULONG Refreshed = m.VTotal * m.HTotal / (m.PixelClockKHz / 1000), Blank = (m.VTotal - m.VActive) * Refreshed / m.VTotal;
+    Line = m.VTotal - 1;
+    Sim.Time += Blank + 10;
+    IntelHwSetPrimarySurface(&Dev, 0, Mine + Size, m.Pitch, FALSE);
+    Check(!P.Flip.Late, "a flip right after the blank is in time");
+    Sim.Time += Refreshed - Blank;
+    IntelHwSetPrimarySurface(&Dev, 0, Mine, m.Pitch, FALSE);
+    Check(P.Flip.Late, "a flip before the interrupt of its blank is late");
+    Interrupt(0, INTEL_HW_EVENT_VSYNC);
+    Check(P.Flip.Shown.Offset == Mine + Size, "the late one is not reported", P.Flip.Shown.Offset);
+    Interrupt(0, INTEL_HW_EVENT_VSYNC);
+    Check(P.Flip.Shown.Offset == Mine, "but at the next refresh", P.Flip.Shown.Offset);
+    Line = 0;
+
+    static INTEL_BLT Blt;
+    memset(&Blt, 0, sizeof(Blt));
+    Blt.Magic = INTEL_BLT_MAGIC;
+    Blt.Copy = INTEL_BLT_COPY;
+    Blt.Count = 1;
+    Blt.Dst.Pitch = Blt.Src.Pitch = m.Pitch;
+    Blt.Dst.Width = Blt.Src.Width = Blt.Rects[0].Right = 1280;
+    Blt.Dst.Height = Blt.Src.Height = Blt.Rects[0].Bottom = 1024;
+    Blt.Dst.Size = Blt.Src.Size = Size;
+    Blt.Picture.Set = 1;
+    Blt.Picture.Layout = 5120 | INTEL_PICTURE_TILED;
+    Blt.Picture.Width = 1280;
+    Blt.Picture.Height = 1024;
+    Blt.Picture.Pitch = m.Pitch;
+    Blt.Picture.Bits = 32;
+
+    ULONG Rects, Interrupts, Events, Done, Fence = 0, Skipped = 0, Shown = 0;
+    bool Flushed;
+    // Refreshes with up to Each pictures. Surface n of Windows belongs to hidden surface n. Windows only flips to a
+    // picture that is finished, so the program stops when its work is held.
+    auto Flip = [&] { IntelHwSetPrimarySurface(&Dev, 0, Mine + Fence % 3 * Size, m.Pitch, TRUE); };
+    auto Refresh = [&](int Each) {
+        for (int i = 0; i < Each && !P.Flip.Held; ++i)
+        {
+            const ULONG n = ++Fence % 3;
+            Blt.Src.Offset = Blt.Picture.OriginalOffset = Hidden + n * Size - Base;
+            Blt.Dst.Offset = Blt.Picture.PrimaryOffset = Mine + n * Size - Base;
+            const ULONG Before = Reg(0x2030), Copies = Dev.Copies;
+            Check(NT_SUCCESS(IntelHwSubmitBlt(&Dev, Fence, &Blt)), "submit");
+            if (P.Flip.Held) break;
+            Check(RunRing(Before, &Rects, &Interrupts, &Flushed) == Fence, "fence", Fence);
+            if (Rects == Dev.Copies - Copies) ++Skipped;
+            Flip();
+        }
+        const bool Waited = P.Flip.Held;
+        const ULONG Before = Reg(0x2030), Copies = Dev.Copies;
+        Sim.Time += 16667;
+        Sim.Regs[p.Stat / 4] |= 1u << 2;
+        Sim.Regs[0x20A4 / 4] = P.PipeB ? 0x10 : 0x40;
+        Check(IntelHwHandleInterrupt(&Dev, &Events, &Done) && (Events & INTEL_HW_EVENT_VSYNC), "interrupt");
+        Sim.Regs[p.Stat / 4] &= ~4u;
+        if (Events & INTEL_HW_EVENT_COPY) IntelHwCopyPicture(&Dev);
+        RunRing(Before, &Rects, &Interrupts, &Flushed);
+        if (Dev.Copies != Copies)
+        {
+            // The newest one, right from the hidden surface
+            Check(Dev.Copies == Copies + 1 && Picture[7] == Hidden + Fence % 3 * Size, "copy of the newest picture", Picture[7]);
+            Check(Picture[0] == 0x54F08006 && Picture[1] == (0x03CC0000 | m.Pitch) && Picture[6] == 1280 && Picture[3] == (1024u << 16 | 1280), "its form", Picture[0], Picture[6]);
+            Check(Picture[4] == Dev.ShadowArea || Picture[4] == Dev.ShadowArea + Dev.ShadowSize, "into a private surface", Picture[4]);
+            Check(Picture[4] != P.Flip.Shown.Offset, "but not the visible one");
+        }
+        Sim.Regs[0x20A4 / 4] = 2; // Done
+        IntelHwHandleInterrupt(&Dev, &Events, &Done);
+        Sim.Regs[0x20A4 / 4] = 0;
+        if (Waited && !P.Flip.Held) Flip();
+        const ULONG Seen = Reg(p.Surf) + Reg(p.Lin);
+        if (Seen >= Dev.ShadowArea) ++Shown;
+    };
+    for (int i = 0; i < 40 && !P.Flip.ShadowWanted; ++i) Refresh(3);
+    Check(P.Flip.ShadowWanted && !Skipped && !Shown, "waiting is noticed", Skipped, Shown);
+    ULONG& First = Table()[Dev.ShadowArea >> 12], & Last = Table()[(Dev.ShadowArea + 2 * Size - 1) >> 12];
+    First = Last = 0;
+    IntelHwReserveShadow(&Dev, 0);
+    Check(Dev.ShadowSize == Size && P.Flip.Shadow[0] == 256u << 20, "private surfaces", Dev.ShadowSize);
+    Check((First & 1) && (Last & 1), "their pages", First, Last);
+    const ULONG Before = Fence, Holds = Dev.RingHolds;
+    for (int i = 0; i < 100; ++i) Refresh(5);
+    Check(Dev.RingHolds - Holds < 6 && Skipped > (Fence - Before) * 9 / 10 && Shown > 90, "fast program", Dev.RingHolds - Holds, Skipped);
+
+    // The program ends. Its last picture has to come back to the surface of Windows.
+    PictureTail = Reg(0x2030);
+    PictureRects = 0;
+    First = Last = 0;
+    Sim.Waiting = PicturesWait;
+    IntelHwReleaseShadow(&Dev);
+    Sim.Waiting = NULL;
+    Check(PictureRects == 1 && Picture[7] == Hidden + Fence % 3 * Size && Picture[4] == Mine + Fence % 3 * Size, "last picture", PictureRects, Picture[4]);
+    Check(!Dev.ShadowSize && Reg(p.Surf) + Reg(p.Lin) == Mine + Fence % 3 * Size, "surface of Windows again", Reg(p.Surf));
+    Check(First == Dev.ScratchPagePte && Last == Dev.ScratchPagePte, "their pages are gone");
+    NoFaults();
+    IntelHwCleanup(&Dev);
 }
 
 static void Ring(USHORT Chip)
@@ -1275,7 +1417,7 @@ static void GdiStream()
     Args.CommandLength = sizeof(Commands[0]);
     Args.pDmaBuffer = Dma;
     Args.DmaSize = sizeof(Dma);
-    Args.DmaBufferSegmentId = 1;
+    Args.DmaBufferSegmentId = IntelCommandSegment(&Dev);
     Args.DmaBufferPhysicalAddress.LowPart = 0x300000;
     Args.pAllocationList = List;
     Args.AllocationListSize = 2;
@@ -2486,6 +2628,7 @@ int main(int Count, char**)
         OwnPorts(Chip);
         DisplayPort(Chip);
         Flips(Chip);
+        Pictures(Chip);
         Ring(Chip);
         Streams(Chip);
         Decoder(Chip);

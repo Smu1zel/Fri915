@@ -53,6 +53,7 @@ Notes:
 #include "gen4_regs.hxx"
 #include "gen4_timing.hxx"
 #include "gen4_panel.hxx"
+#include "gen4_picture.hxx"
 #include "gen4_cursor.hxx"
 #include "gen4_decoder.hxx"
 #include "gen4_dp.hxx"
@@ -79,9 +80,8 @@ VOID Gen4SleepMs(_In_ ULONG Milliseconds)
     KeDelayExecutionThread(KernelMode, FALSE, &Interval);
 }
 
-// Write-combined pages below 4 GB, all of them or none. Vista turns down MM_ALLOCATE_FULLY_REQUIRED
-// and may return fewer pages than asked for.
-static PMDL Gen4AllocatePages(_In_ SIZE_T Size, _In_ ULONG Flags)
+// Vista turns down MM_ALLOCATE_FULLY_REQUIRED and may return fewer pages than asked for.
+PMDL Gen4AllocatePages(_In_ SIZE_T Size, _In_ ULONG Flags)
 {
     PAGED_CODE();
 
@@ -108,6 +108,7 @@ NTSTATUS Gen4InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->ScratchPagePte = 0;
     Dev->VidMmApertureOffset = 0;
     Dev->VidMmApertureSize = 0;
+    Dev->CommandAreaSize = 0;
 
     if ((Dev->GttBase == NULL) || (Dev->AperturePhys.QuadPart == 0) || (Dev->ApertureSize <= GEN3_GTT_VIDMM_BASE))
     {
@@ -138,20 +139,37 @@ NTSTATUS Gen4InitVidMmGtt(_Inout_ INTEL_HW_DEVICE* Dev)
     Dev->VidMmApertureOffset = GEN3_GTT_VIDMM_BASE;
     Dev->VidMmApertureSize   = UsableAperture - GEN3_GTT_VIDMM_BASE;
 
-    // Initialize the VidMm GTT window to point to the zeroed scratch page
-    ULONG StartPage = Dev->VidMmApertureOffset >> PAGE_SHIFT;
-    ULONG NumPages  = Dev->VidMmApertureSize >> PAGE_SHIFT;
-
-    for (ULONG i = 0; i < NumPages; ++i)
+    // The private surfaces need addresses, see Gen4ReserveShadow. Only the chip reads and writes them, so they can lie
+    // behind the aperture if the page table goes on there. Otherwise they take the end of a large aperture.
+    // Without them, fast programs wait for the screen.
+    Dev->ShadowArea = 0;
+    if (Dev->Ops->ReserveShadow != NULL)
     {
-        WRITE_REGISTER_ULONG(&Dev->GttBase[StartPage + i], Dev->ScratchPagePte);
+        if (MaxGttBytes >= UsableAperture + 2 * GEN3_SHADOW_MAX) Dev->ShadowArea = UsableAperture;
+        else if (UsableAperture >= 256 * 1024 * 1024)
+        {
+            Dev->VidMmApertureSize -= 2 * GEN3_SHADOW_MAX;
+            Dev->ShadowArea = Dev->VidMmApertureOffset + Dev->VidMmApertureSize;
+        }
     }
-    (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + NumPages - 1]);
+
+    // Keep the end for command buffers, see IntelCommandSegment. There is room for 39 of them. More than that can wait for
+    // their turn, because Windows maps a command buffer only shortly before it goes to the GPU. A small aperture has no
+    // room to spare.
+    if (Dev->VidMmApertureSize >= 128 * 1024 * 1024) Dev->CommandAreaSize = 8 * 1024 * 1024;
+
+    // Point every page to the zeroed scratch page.
+    for (ULONG i = Dev->VidMmApertureOffset >> PAGE_SHIFT; i < Gen4GttPages(Dev); ++i)
+    {
+        WRITE_REGISTER_ULONG(&Dev->GttBase[i], Dev->ScratchPagePte);
+    }
+    (VOID)READ_REGISTER_ULONG(&Dev->GttBase[Gen4GttPages(Dev) - 1]);
 
     IGFX_LOG_INFO("Gen4: VidMm Aperture Segment ready: Offset=0x%08X Size=%u MB (ScratchPTE=0x%08X)",
                   Dev->VidMmApertureOffset,
                   Dev->VidMmApertureSize / (1024 * 1024),
                   Dev->ScratchPagePte);
+    if (Dev->ShadowArea) IGFX_LOG_INFO("Gen4: private surfaces at 0x%08X", Dev->ShadowArea);
 
     return STATUS_SUCCESS;
 }
@@ -816,15 +834,20 @@ VOID Gen4Release(_Inout_ INTEL_HW_DEVICE* Dev)
 
         if ((Dev->GttBase != NULL) && (Dev->VidMmApertureSize > 0))
         {
-            ULONG StartPage = Dev->VidMmApertureOffset >> PAGE_SHIFT;
-            ULONG NumPages  = Dev->VidMmApertureSize >> PAGE_SHIFT;
-            for (ULONG i = 0; i < NumPages; ++i)
+            for (ULONG i = Dev->VidMmApertureOffset >> PAGE_SHIFT; i < Gen4GttPages(Dev); ++i)
             {
-                WRITE_REGISTER_ULONG(&Dev->GttBase[StartPage + i], 0);
+                WRITE_REGISTER_ULONG(&Dev->GttBase[i], 0);
             }
-            (VOID)READ_REGISTER_ULONG(&Dev->GttBase[StartPage + NumPages - 1]);
+            (VOID)READ_REGISTER_ULONG(&Dev->GttBase[Gen4GttPages(Dev) - 1]);
         }
 
+        if (Dev->ShadowMdl != NULL)
+        {
+            MmFreePagesFromMdl(Dev->ShadowMdl);
+            ExFreePool(Dev->ShadowMdl);
+            Dev->ShadowMdl = NULL;
+            Dev->ShadowSize = 0;
+        }
         MmFreePagesFromMdl(Dev->ScratchPageMdl);
         ExFreePool(Dev->ScratchPageMdl);
         Dev->ScratchPageMdl = NULL;
@@ -1150,6 +1173,7 @@ static VOID Gen4HaltPipe(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
     Gen4CursorAllow(Dev, P, FALSE);
     Gen4DarkPorts(Dev, P->Ports, TRUE);
     P->Ports = 0;
+    if (Dev->ShadowPipe == P->Index) Gen4ReleaseShadow(Dev); // As long as its flips still happen
     Gen4PlaneOff(Dev, P->PlaneBase);
     P->PlaneWaits = FALSE;
     Gen4StopFlips(Dev, P); // There will be no more interrupts
@@ -1383,14 +1407,15 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     P->HActive = Timing->HActive;
     P->VActive = Timing->VActive;
     P->ScanLines = Gen3FieldLines(Wire, Wire.VBlankStart);
-    P->VBlankTicks = Frequency.QuadPart * Gen3FieldLines(Wire, Wire.VBlankEnd - Wire.VBlankStart) * Wire.HTotal /
-                       ((LONGLONG)Link->PixelClockKHz * 1000);
+    P->HalfRefresh = Frequency.QuadPart * Gen3FieldLines(Wire, Wire.VTotal) * Wire.HTotal / ((LONGLONG)Link->PixelClockKHz * 2000);
     P->ScanPitch = Timing->Pitch;
     P->ScanBits = Timing->BitsPerPixel;
     P->PlaceX = P->PlaceY = 0;
     P->PlaceWidth = P->ScreenWidth = Timing->HActive;
     P->PlaceHeight = P->ScreenHeight = Timing->VActive;
     Gen4ResetFlip(Dev, P, Timing->FbOffset);
+    if (Dev->ShadowPipe == Pipe) Gen4ReleaseShadow(Dev); // Made for the old mode
+    Dev->ShadowFailed = FALSE;
 
     if (Sdvo) Gen4DviEnable(Dev);
     if (Panel) Gen4PanelPower(Dev, TRUE);
@@ -1584,14 +1609,6 @@ VOID Gen4UnlockFlip(_Inout_ INTEL_HW_DEVICE* Dev, _In_ KIRQL OldIrql)
     KeLowerIrql(OldIrql);
 }
 
-// Any pipe can hold the ring. It goes on when none of them does.
-static __inline BOOLEAN Gen4RingHeld(_In_ const INTEL_HW_DEVICE* Dev)
-{
-    for (ULONG i = 0; i < Dev->PipeCount; ++i)
-        if (Dev->Pipes[i].Flip.Held) return TRUE;
-    return FALSE;
-}
-
 // With FlipLock held. The commands themselves are already in memory. The ring goes on up to the first thing that
 // has to wait, for a flip or for the bitstream engine. What was submitted before it must not wait with it, because
 // Windows may not flip before that is done.
@@ -1609,6 +1626,7 @@ VOID Gen4EmptyRing(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     const KIRQL OldIrql = Gen4LockFlip(Dev);
     for (ULONG i = 0; i < Dev->PipeCount; ++i) Dev->Pipes[i].Flip.Held = FALSE;
+    Gen4DropCopies(Dev);
     Dev->Decoder.Count = 0;
     Dev->RingTail = Dev->RingReady = Dev->RingStarted = Dev->RingHeldAt = 0;
     Gen4UnlockFlip(Dev, OldIrql);
@@ -1644,8 +1662,7 @@ VOID Gen4ReleaseRing(_Inout_ INTEL_HW_DEVICE* Dev)
     Gen4UnlockFlip(Dev, OldIrql);
 }
 
-// With FlipLock held
-static VOID Gen4WatchFlips(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
+VOID Gen4WatchFlips(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
 {
     if (Gen4VBlankWanted(Dev, P)) return;
     // Nobody followed the flips until now. The last one is on the screen.
@@ -1664,17 +1681,18 @@ VOID Gen4WriteSurface(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P,
     IntelPostingRead32(Dev, Gen3PlaneReg(P, GEN4_REG_DSPASURF));
 }
 
-// With FlipLock held
-static VOID Gen4ShowPicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ const GEN3_PICTURE& Picture)
+VOID Gen4ShowPicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_ const GEN3_PICTURE& Picture)
 {
     const ULONG Before = IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK;
     Gen4WriteSurface(Dev, P, Picture);
     // Has this frame's switch already happened, with its interrupt still to come?
-    // Then that interrupt must not report the new address.
+    // Then that interrupt must not report the new address. The one before it was almost a whole
+    // refresh ago. Right after the blank the line counter can still be behind, but then the
+    // interrupt of this blank has come already.
     const ULONG After = IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK;
     BOOLEAN Late = (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASTAT)) & GEN4_PIPESTAT_VBLANK_STATUS) != 0;
     if (!Late && (After + 1 >= P->ScanLines || After < Before))
-        Late = KeQueryPerformanceCounter(NULL).QuadPart - P->VSyncTime > P->VBlankTicks;
+        Late = KeQueryPerformanceCounter(NULL).QuadPart - P->VSyncTime > P->HalfRefresh;
     if (!Gen4VBlankWanted(Dev, P)) Late = FALSE;
     if (Late) Dev->LateFlips++;
     Gen3FlipWritten(P->Flip, Picture, Late != FALSE);
@@ -1722,8 +1740,7 @@ static NTSTATUS Gen4SetPrimarySurface(_Inout_ INTEL_HW_DEVICE* Dev,
     // Takes effect together with the address
     if (P->PlaneWaits) IntelWrite32(Dev, Control, IntelRead32(Dev, Control) | GEN3_DISPPLANE_ENABLE);
     P->PlaneWaits = FALSE;
-    // Without private surfaces the register always gets the new picture. See gen3_flip.hxx.
-    if (Gen3FlipTo(P->Flip, Offset, Pitch, Immediate != FALSE, false)) Gen4ShowPicture(Dev, P, P->Flip.Front);
+    if (Gen3FlipTo(P->Flip, Offset, Pitch, Immediate != FALSE, Pitch == P->ScanPitch)) Gen4ShowPicture(Dev, P, P->Flip.Front);
     if (Gen3FlipCanRelease(P->Flip)) Gen4Unhold(Dev, P);
     Gen4UnlockFlip(Dev, OldIrql);
 
@@ -1769,13 +1786,14 @@ NTSTATUS Gen4GttMapPages(_Inout_ INTEL_HW_DEVICE* Dev,
     }
 
     ULONG StartPage = ApertureByteOffset >> PAGE_SHIFT;
-    ULONG MaxPages  = (ULONG)min(Dev->GttSize / sizeof(ULONG), Dev->ApertureSize >> PAGE_SHIFT);
+    ULONG MaxPages  = Gen4GttPages(Dev);
     if ((StartPage >= MaxPages) || (PageCount > (MaxPages - StartPage)))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
     UNREFERENCED_PARAMETER(Snooped);
+    Gen4ForgetPictures(Dev, ApertureByteOffset, PageCount << PAGE_SHIFT, FALSE);
     volatile ULONG* Gtt = Gen4Gtt(Dev);
     PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Mdl);
     const ULONGLONG Limit = IntelHighestAddress(Dev);
@@ -1809,12 +1827,13 @@ NTSTATUS Gen4GttUnmapPages(_Inout_ INTEL_HW_DEVICE* Dev,
     }
 
     ULONG StartPage = ApertureByteOffset >> PAGE_SHIFT;
-    ULONG MaxPages  = (ULONG)min(Dev->GttSize / sizeof(ULONG), Dev->ApertureSize >> PAGE_SHIFT);
+    ULONG MaxPages  = Gen4GttPages(Dev);
     if ((StartPage >= MaxPages) || (PageCount > (MaxPages - StartPage)))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
+    Gen4ForgetPictures(Dev, ApertureByteOffset, PageCount << PAGE_SHIFT, TRUE);
     volatile ULONG* Gtt = Gen4Gtt(Dev);
     for (ULONG i = 0; i < PageCount; ++i)
     {
@@ -1846,15 +1865,18 @@ VOID Gen4RingEmit(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Dword)
     Dev->RingTail = (Dev->RingTail + 4u) & GEN3_RING_MASK;
 }
 
-// With FlipLock held. Does this submission have to wait for this screen?
-static BOOLEAN Gen4MustHold(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_opt_ const INTEL_BLT* Blt)
+// With FlipLock held. Does this submission, which begins at Start, have to wait for this screen?
+static BOOLEAN Gen4MustHold(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P, _In_opt_ const INTEL_BLT* Blt, _In_ ULONG Start, _In_ BOOLEAN Skip)
 {
     GEN3_FLIP& f = P->Flip;
     if (!Blt || !f.Watch || f.Held) return FALSE;
     const ULONG Base = Dev->VidMmApertureOffset;
+    if (f.Fast && IntelBltWrites(*Blt, f.Direct - Base) && Gen3FlipWouldWait(f)) P->WouldWaitStart = Start;
+    if (Skip) return FALSE;
     const ULONG Visible[] = { f.Shown.Offset, f.Primary.Offset, f.Late ? f.LateShown.Offset : f.Shown.Offset };
     for (ULONG i = 0; i < RTL_NUMBER_OF(Visible); ++i)
     {
+        // Nobody else draws into the private surfaces.
         if (Visible[i] < Base || Visible[i] - Base >= Dev->VidMmApertureSize) continue;
         if (IntelBltWrites(*Blt, Visible[i] - Base) && Gen4PipeRuns(Dev, P) && Gen3FlipMustHold(f, Visible[i])) return TRUE;
     }
@@ -1902,7 +1924,8 @@ NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_
     {
         return STATUS_DEVICE_NOT_READY;
     }
-    const bool Exec = Blt && Blt->RenderOp == INTEL_RENDER_EXEC, Bitstream = Exec && Blt->Bitstream;
+    bool Exec = Blt && Blt->RenderOp == INTEL_RENDER_EXEC;
+    const bool Bitstream = Exec && Blt->Bitstream;
     // The core offers nothing of this kind here. If it comes anyway, then only its fence counts.
     if (Blt && !Exec && (Blt->RenderOp || Blt->Copy == INTEL_BLT_STRETCH))
     {
@@ -1919,9 +1942,14 @@ NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_
         return STATUS_DEVICE_NOT_READY;
     }
 
+    // Before anything can draw into the pictures
+    Gen4EmitCopies(Dev);
+    const BOOLEAN Skip = Blt && Gen3SkipPicture(Dev, Blt);
+    if (Skip) Exec = false; // Only its fence
+
     // Pad before wrapping so no instruction straddles the end of PRB0.
     // Gen3SubmissionBytes counts the fence of Gen 3 and 4.
-    const ULONG Bytes = (Exec ? Gen3SubmissionBytes(NULL) + GEN4_STREAM_WORDS * sizeof(ULONG) : Gen3SubmissionBytes(Blt)) +
+    const ULONG Bytes = (Exec ? Gen3SubmissionBytes(NULL) + GEN4_STREAM_WORDS * sizeof(ULONG) : Gen3SubmissionBytes(Skip ? NULL : Blt)) +
                         (Fence->Words - GEN4_FENCE_WORDS) * sizeof(ULONG);
     const ULONG Pad = Gen3WrapBytes(Dev->RingTail, Bytes);
     for (ULONG Spin = 0; ; ++Spin)
@@ -1945,7 +1973,8 @@ NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_
 
     const ULONG Begin = Dev->RingTail;
     for (ULONG i = 0; i < Pad; i += 4) Gen4RingEmit(Dev, GEN3_MI_NOOP);
-    if (Bitstream) {} // It runs in the other ring. This one gets its fence.
+    const ULONG Start = Dev->RingTail;
+    if (Bitstream || Skip) {} // It runs in the other ring, or not at all. This one gets its fence.
     else if (Exec) Gen4EmitStream(Dev, Blt->ExecAddress);
     else if (Blt && Blt->Count)
     {
@@ -1970,7 +1999,7 @@ NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_
     if (Bitstream) Gen4DecoderStart(Dev, Blt->ExecAddress, Begin);
     if (!Gen4RingHeld(Dev)) Dev->RingHeldAt = Begin;
     for (ULONG i = 0; i < Dev->PipeCount; ++i)
-        if (Gen4MustHold(Dev, &Dev->Pipes[i], Blt)) Dev->RingHolds++;
+        if (Gen4MustHold(Dev, &Dev->Pipes[i], Blt, Start, Skip)) Dev->RingHolds++;
     Gen4StartRing(Dev);
     Gen4UnlockFlip(Dev, FlipIrql);
     if (Bitstream) Gen4DecoderWatch(Dev);
@@ -2042,19 +2071,25 @@ static BOOLEAN Gen4HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
     {
         INTEL_PIPE* P = &Dev->Pipes[i];
         if (!(Iir & Gen3PipeEvent(P))) continue;
+        GEN3_FLIP_ACTION Action = GEN3_FLIP_NOTHING;
         KeAcquireSpinLockAtDpcLevel(&Dev->FlipLock);
         const ULONG Stat = IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASTAT)) & GEN3_PIPESTAT_STATUS_MASK;
         if ((Stat & GEN4_PIPESTAT_VBLANK_STATUS) && Gen4VBlankWanted(Dev, P))
         {
             if (Dev->VSyncEnabled) *OutEvents |= i ? INTEL_HW_EVENT_VSYNC2 : INTEL_HW_EVENT_VSYNC;
             P->VSyncTime = KeQueryPerformanceCounter(NULL).QuadPart;
-            // Only follows the screen. It has no pictures to copy here, and so none to ask for.
-            Gen3FlipVBlank(P->Flip, false);
+            Action = Gen3FlipVBlank(P->Flip, Gen3GpuWaits(Dev, P) != FALSE);
             if (Gen3FlipCanRelease(P->Flip)) Gen4Unhold(Dev, P);
         }
         IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASTAT),
                      (Gen4VBlankWanted(Dev, P) ? GEN4_PIPESTAT_VBLANK_ENABLE : 0) | Stat);
         IntelPostingRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASTAT));
+        if (Action == GEN3_FLIP_SHOW)
+        {
+            Gen4ShowPicture(Dev, P, P->Flip.Front);
+            if (Gen3FlipCanRelease(P->Flip)) Gen4Unhold(Dev, P);
+        }
+        if (Action == GEN3_FLIP_COPY) *OutEvents |= INTEL_HW_EVENT_COPY;
         KeReleaseSpinLockFromDpcLevel(&Dev->FlipLock);
     }
     IntelWrite32(Dev, INTEL_REG_IIR, Iir);
@@ -2070,6 +2105,9 @@ static BOOLEAN Gen4HandleInterrupt(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Ou
     if (Iir & GEN3_IRQ_USER_INTERRUPT)
     {
         Dev->IrqCount++;
+        KeAcquireSpinLockAtDpcLevel(&Dev->FlipLock);
+        Gen4ShowCopies(Dev);
+        KeReleaseSpinLockFromDpcLevel(&Dev->FlipLock);
         // Read the marker first. If it has landed, so has every fence before it.
         const ULONG Preempted = Dev->HwsCpuBase[GEN3_HWS_PREEMPT_INDEX];
         KeMemoryBarrier();
@@ -2135,9 +2173,9 @@ static const INTEL_HW_OPS g_Gen4HwOps =
     Gen4SetPower,
     Gen4SetOutput,
     Gen4StopPipe,
-    NULL, // CopyPicture
-    NULL, // ReserveShadow
-    NULL, // ReleaseShadow
+    Gen4CopyPicture,
+    Gen4ReserveShadow,
+    Gen4ReleaseShadow,
     NULL, // SetOverlay
     NULL, // FixTiming
     Gen4Retime,

@@ -297,7 +297,7 @@ typedef struct _INTEL_PIPE
     GEN3_FLIP              Flip;            // Offsets in the aperture
     ULONG                  WouldWaitStart;  // Where the work behind Flip.WouldWait begins in the ring
     ULONG                  CopySequence;    // Of its last copy
-    LONGLONG               VBlankTicks;     // Length of vertical blank, performance counter
+    LONGLONG               HalfRefresh;     // Half the time of one, performance counter
     LONGLONG               VSyncTime;       // Of the last interrupt
 
     // Hardware mouse pointer. Positions are of the image's top left corner.
@@ -372,6 +372,7 @@ typedef struct _INTEL_HW_DEVICE
     // VidMm-managed Aperture Segment window (above BIOS stolen memory)
     ULONG                  VidMmApertureOffset;
     ULONG                  VidMmApertureSize;
+    ULONG                  CommandAreaSize; // The end of the window, for command buffers only. See IntelCommandSegment.
     KSPIN_LOCK             RingLock;
     BOOLEAN                SubmissionStopped;
 
@@ -462,7 +463,7 @@ typedef struct _INTEL_HW_DEVICE
     // Private surfaces that fast fullscreen programs are shown from. One pipe can have them.
     FAST_MUTEX             ShadowMutex;
     ULONG                  ShadowPipe;
-    ULONG                  ShadowArea;      // Aperture range kept for them, zero if there is none
+    ULONG                  ShadowArea;      // Addresses kept for them, zero if there are none
     ULONG                  ShadowSize;      // Of each. Zero while there are none.
     PMDL                   ShadowMdl;
     BOOLEAN                ShadowFailed;    // Do not try again in this mode
@@ -554,6 +555,13 @@ static __inline bool IntelHasBitstream(_In_ const INTEL_HW_DEVICE* Dev)
     return IntelHasMedia(Dev) && Dev->Decoder.Memory != NULL;
 }
 
+// Whether the kernel driver may leave out the copy of a finished picture, see IGFX_EXEC_PICTURE. It then shows the
+// picture from a private surface, which on Gen 3 takes tiles without fences.
+static __inline bool IntelHasPictures(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return IntelHasUnfencedTiles(Dev) || (IntelHasStateStreams(Dev) && Dev->Ops != NULL && Dev->Ops->CopyPicture != NULL);
+}
+
 // GDI acceleration, in the same kind of streams as the programs' ones
 static __inline bool IntelHasGdi(_In_ const INTEL_HW_DEVICE* Dev)
 {
@@ -574,11 +582,28 @@ static __inline bool IntelHasStretch(_In_ const INTEL_HW_DEVICE* Dev)
     return IntelHasPresentStreams(Dev) || (Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3);
 }
 
+// The segments of the aperture that Windows knows. Without an area for command buffers, they share the first one.
+enum { INTEL_SEGMENT_SURFACES = 1, INTEL_SEGMENT_COMMANDS = 2 };
+
+// Returns the segment for command buffers. Windows cannot move one while it waits for the GPU, and a fullscreen program
+// easily has 50 of them. Spread between the surfaces, they left no gap for a texture of 16 MB, and Windows then took the
+// device away from 3DMark06. Gen 3 has smaller command buffers and keeps them between the surfaces.
+static __inline UINT IntelCommandSegment(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->CommandAreaSize ? INTEL_SEGMENT_COMMANDS : INTEL_SEGMENT_SURFACES;
+}
+
+// How much of the aperture is left for the surfaces
+static __inline ULONG IntelSurfaceAreaSize(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return Dev->VidMmApertureSize - Dev->CommandAreaSize;
+}
+
 // Where a stream lies for the GPU, or zero if nobody knows yet
 static __inline ULONG IntelStreamAddress(_In_ const INTEL_HW_DEVICE* Dev, _In_ UINT SegmentId, _In_ PHYSICAL_ADDRESS Address, _In_ ULONG Start, _In_ ULONG Bytes)
 {
     const ULONG low = Address.LowPart, limit = Dev->VidMmApertureSize;
-    if (SegmentId != 1 || Address.HighPart || low > limit || Start > limit - low || Bytes > limit - low - Start) return 0;
+    if (SegmentId != IntelCommandSegment(Dev) || Address.HighPart || low > limit || Start > limit - low || Bytes > limit - low - Start) return 0;
     return Dev->VidMmApertureOffset + low + Start;
 }
 

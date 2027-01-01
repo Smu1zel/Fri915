@@ -553,7 +553,7 @@ static NTSTATUS Gen5SetMode(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Pipe, _In_ 
     P->HActive = Timing->HActive;
     P->VActive = Timing->VActive;
     P->ScanLines = Gen3FieldLines(Wire, Wire.VBlankStart);
-    P->VBlankTicks = Frequency.QuadPart * Gen3FieldLines(Wire, Wire.VBlankEnd - Wire.VBlankStart) * Wire.HTotal / ((LONGLONG)ClockKHz * 1000);
+    P->HalfRefresh = Frequency.QuadPart * Gen3FieldLines(Wire, Wire.VTotal) * Wire.HTotal / ((LONGLONG)ClockKHz * 2000);
     P->ScanPitch = Timing->Pitch;
     P->ScanBits = Timing->BitsPerPixel;
     P->PlaceX = P->PlaceY = 0;
@@ -829,11 +829,13 @@ static VOID Gen5ShowPicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P,
     const ULONG Before = IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK;
     Gen4WriteSurface(Dev, P, Picture);
     // Has this frame's switch already happened, with its interrupt still to come?
-    // Then that interrupt must not report the new address.
+    // Then that interrupt must not report the new address. The one before it was almost a whole
+    // refresh ago. Right after the blank the line counter can still be behind, but then the
+    // interrupt of this blank has come already.
     const ULONG After = IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK;
     BOOLEAN Late = (IntelRead32(Dev, GEN5_REG_DEIIR) & Gen5VBlankOf(P)) != 0;
     if (!Late && (After + 1 >= P->ScanLines || After < Before))
-        Late = KeQueryPerformanceCounter(NULL).QuadPart - P->VSyncTime > P->VBlankTicks;
+        Late = KeQueryPerformanceCounter(NULL).QuadPart - P->VSyncTime > P->HalfRefresh;
     if (!Gen4VBlankWanted(Dev, P)) Late = FALSE;
     if (Late) Dev->LateFlips++;
     Gen3FlipWritten(P->Flip, Picture, Late != FALSE);

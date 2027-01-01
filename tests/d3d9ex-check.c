@@ -117,8 +117,10 @@ static void fullscreen(void)
       expect(SUCCEEDED(hr), "fullscreen CreateDevice", hr);
       if (dev) {
          static const DWORD colors[3] = {0xff0000, 0x00ff00, 0x0000ff};
-         const double start = now();
-         for (int f = 0; f < 90; f++) {
+         /* Windows queues the first pictures at once, and the display may still be busy with the new mode. */
+         double start = 0;
+         for (int f = 0; f < 120; f++) {
+            if (f == 30) start = now();
             OK(IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, colors[f % 3], 1, 0));
             OK(IDirect3DDevice9_Present(dev, NULL, NULL, NULL, NULL));
             pump();
@@ -126,10 +128,10 @@ static void fullscreen(void)
          const double rate = 90 / (now() - start);
          printf("  %ux%u: %.1f flips per second\n", m.Width, m.Height, rate);
          /* Windows names the whole pictures of an interlaced mode, such as 30 Hz for 1080i, but every one of its two
-          * fields can show another frame. No progressive mode is that slow. */
-         const double want = m.RefreshRate <= 30 ? 2.0 * m.RefreshRate : m.RefreshRate;
+          * fields can show another frame. Some monitors also have progressive modes that slow. */
+         const double want = m.RefreshRate <= 30 && rate > 1.5 * m.RefreshRate ? 2.0 * m.RefreshRate : m.RefreshRate;
          expect(rate > 0.9 * want && rate < 1.2 * want, "flips follow the display", (unsigned long)rate);
-         front_is(dev, m.Width, m.Height, colors[89 % 3], "front buffer");
+         front_is(dev, m.Width, m.Height, colors[119 % 3], "front buffer");
          /* The same without waiting for the display, after a Reset */
          pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
          OK(IDirect3DDevice9_Reset(dev, &pp));

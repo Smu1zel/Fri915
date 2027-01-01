@@ -90,7 +90,8 @@ typedef struct _IGFX_EXEC_RELOC
 // V5 is a V4 stream that does nothing but copy a finished picture into a primary, right
 // before a flip to it. This record follows the relocations. The kernel may leave the
 // stream out and take the picture from the original later, until something draws into that.
-// The original has the size and the format of the primary. Needs IGFX_FEATURE_PICTURES.
+// The original has the size and the format of the primary. The pitch of a tiled one is a power of two, or on Gen 4
+// any multiple of 512. Needs IGFX_FEATURE_PICTURES.
 #define IGFX_EXEC_PICTURE_VERSION 5u
 typedef struct _IGFX_EXEC_PICTURE
 {

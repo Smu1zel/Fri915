@@ -92,18 +92,12 @@ static VOID PowerSleepMs(_In_ ULONG Milliseconds)
     KeDelayExecutionThread(KernelMode, FALSE, &Interval);
 }
 
-// One entry for every page of the aperture
-static ULONG GttEntries(_In_ const INTEL_HW_DEVICE* Dev)
-{
-    return (ULONG)min(Dev->GttSize / sizeof(ULONG), Dev->ApertureSize >> PAGE_SHIFT);
-}
-
 NTSTATUS Gen4PowerInit(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
     // Up front, because going to sleep must not fail
-    Dev->SavedGtt = (ULONG*)ExAllocatePoolWithTag(NonPagedPool, GttEntries(Dev) * sizeof(ULONG), 'ttGI');
+    Dev->SavedGtt = (ULONG*)ExAllocatePoolWithTag(NonPagedPool, Gen4GttPages(Dev) * sizeof(ULONG), 'ttGI');
     if (Dev->SavedGtt == NULL)
     {
         IGFX_LOG_ERR("No memory to keep the page table during sleep");
@@ -205,7 +199,7 @@ static VOID PowerDown(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN KeepDisplay)
     Dev->SavedPgtblCtl = IntelRead32(Dev, INTEL_REG_PGTBL_CTL);
     Gen4GetChipsetFlush(Dev->SavedChipsetFlush);
     // From here on page table changes go to the copy, and interrupts are not ours.
-    READ_REGISTER_BUFFER_ULONG((PULONG)Dev->GttBase, Dev->SavedGtt, GttEntries(Dev));
+    READ_REGISTER_BUFFER_ULONG((PULONG)Dev->GttBase, Dev->SavedGtt, Gen4GttPages(Dev));
     Dev->Powered = FALSE;
 }
 
@@ -229,7 +223,7 @@ static VOID PowerUp(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    const ULONG Entries = GttEntries(Dev);
+    const ULONG Entries = Gen4GttPages(Dev);
     const ULONG Control = IntelRead32(Dev, INTEL_REG_PGTBL_CTL);
     IGFX_LOG_INFO("Power up: PGTBL_CTL=%08X was %08X, DPLL=%08X PIPE=%08X SDVOB=%08X VGACNTRL=%08X",
                   Control, Dev->SavedPgtblCtl, IntelRead32(Dev, Gen3PipeReg(&Dev->Pipes[0], INTEL_REG_DPLL_A)),

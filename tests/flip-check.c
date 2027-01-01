@@ -156,7 +156,7 @@ static double now(void)
 // The frame is sent in several packets. The driver must not mix up which of them it waits for.
 static int pace(void)
 {
-    enum { LAYERS = 12, SKIP = 8, FRAMES = 36 };
+    enum { LAYERS = 12, SKIP = 24, FRAMES = 52 }; // The driver first has to notice how fast the program is.
     D3DPRESENT_PARAMETERS pp = {0};
     IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
     IDirect3DDevice9* dev = NULL;
@@ -214,19 +214,22 @@ static int pace(void)
     return failures != 0;
 }
 
-// Windows took the screen away. Wait until it is ours again and set the mode again.
+// Windows took the screen away. Wait until it is ours again and set the mode again. That can fail too, because the
+// lock screen may appear a moment after the PC wakes up.
 static HRESULT recover(IDirect3DDevice9* dev, IDirect3DQuery9** query, D3DPRESENT_PARAMETERS* pp)
 {
     HRESULT hr;
     IDirect3DQuery9_Release(*query);
     *query = NULL;
-    while ((hr = IDirect3DDevice9_TestCooperativeLevel(dev)) == D3DERR_DEVICELOST)
+    for (;;)
     {
         MSG m;
+        hr = IDirect3DDevice9_TestCooperativeLevel(dev);
+        if (hr == D3DERR_DEVICENOTRESET) hr = IDirect3DDevice9_Reset(dev, pp);
+        if (hr != D3DERR_DEVICELOST) break;
         while (PeekMessage(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&m);
         Sleep(50);
     }
-    if (hr == D3DERR_DEVICENOTRESET) hr = IDirect3DDevice9_Reset(dev, pp);
     return FAILED(hr) ? hr : IDirect3DDevice9_CreateQuery(dev, D3DQUERYTYPE_EVENT, query);
 }
 

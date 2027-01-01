@@ -1212,8 +1212,7 @@ static NTSTATUS Gen3SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     P->HActive = Timing->HActive;
     P->VActive = Timing->VActive;
     P->ScanLines = Gen3FieldLines(Wire, Wire.VBlankStart);
-    P->VBlankTicks = Frequency.QuadPart * Gen3FieldLines(Wire, Wire.VBlankEnd - Wire.VBlankStart) * Wire.HTotal /
-                       ((LONGLONG)Link->PixelClockKHz * 1000);
+    P->HalfRefresh = Frequency.QuadPart * Gen3FieldLines(Wire, Wire.VTotal) * Wire.HTotal / ((LONGLONG)Link->PixelClockKHz * 2000);
     P->ScanPitch = Timing->Pitch;
     P->ScanBits = Timing->BitsPerPixel;
     const GEN3_PLACE Place = Gen3PlacePicture(Timing->HActive, Timing->VActive, ScreenWidth, ScreenHeight, Timing->Scaling);
@@ -1598,11 +1597,13 @@ static VOID Gen3ShowPicture(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P,
     IntelWrite32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPABASE), Picture.Offset);
     IntelPostingRead32(Dev, Gen3PlaneReg(P, INTEL_REG_DSPABASE));
     // Has this frame's switch already happened, with its interrupt still to come?
-    // Then that interrupt must not report the new address.
+    // Then that interrupt must not report the new address. The one before it was almost a whole
+    // refresh ago. Right after the blank the line counter can still be behind, but then the
+    // interrupt of this blank has come already.
     const ULONG After = IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEADSL)) & GEN3_PIPEDSL_LINE_MASK;
     BOOLEAN Late = (IntelRead32(Dev, Gen3PipeReg(P, INTEL_REG_PIPEASTAT)) & GEN3_PIPESTAT_VBLANK_STATUS) != 0;
     if (!Late && (After + 1 >= P->ScanLines || After < Before))
-        Late = KeQueryPerformanceCounter(NULL).QuadPart - P->VSyncTime > P->VBlankTicks;
+        Late = KeQueryPerformanceCounter(NULL).QuadPart - P->VSyncTime > P->HalfRefresh;
     if (!Gen3VBlankWanted(Dev, P)) Late = FALSE;
     if (Late) Dev->LateFlips++;
     Gen3FlipWritten(P->Flip, Picture, Late != FALSE);
@@ -1679,12 +1680,6 @@ static VOID Gen3StopShadow(_Inout_ INTEL_HW_DEVICE* Dev)
     if (f.Primary.Offset != f.Front.Offset) Gen3ShowPicture(Dev, P, f.Front);
     if (Gen3FlipCanRelease(f)) Gen3Unhold(Dev, P);
     Gen3UnlockFlip(Dev, OldIrql);
-}
-
-// The last copy of this pipe, or a later one, is done.
-static __inline BOOLEAN Gen3CopyDone(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
-{
-    return (LONG)(Dev->HwsCpuBase[GEN3_HWS_COPY_INDEX] - P->CopySequence) >= 0;
 }
 
 static BOOLEAN Gen3ShadowBusy(_Inout_ INTEL_HW_DEVICE* Dev)
@@ -2006,8 +2001,7 @@ static VOID Gen3ForgetPictures(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Offset, 
     Gen3UnlockFlip(Dev, OldIrql);
 }
 
-// With FlipLock held, for Gen3FlipVBlank
-static BOOLEAN Gen3GpuWaits(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
+BOOLEAN Gen3GpuWaits(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P)
 {
     if (!P->Flip.Held && !P->Flip.WouldWait) return FALSE;
     const ULONG Head = IntelRead32(Dev, INTEL_REG_PRB0_HEAD) & GEN3_RING_HEAD_ADDR_MASK;
@@ -2016,9 +2010,7 @@ static BOOLEAN Gen3GpuWaits(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PI
     return Done && Done <= ((Dev->RingReady - P->WouldWaitStart) & GEN3_RING_MASK);
 }
 
-// Can this copy of a finished picture be left out? Everything else that draws into an original
-// makes it useless.
-static BOOLEAN Gen3SkipPicture(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_BLT* Blt)
+BOOLEAN Gen3SkipPicture(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_BLT* Blt)
 {
     const ULONG Base = Dev->VidMmApertureOffset;
     const INTEL_BLT_PICTURE& p = Blt->Picture;

@@ -632,7 +632,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
 
             pDriverCaps->HighestAcceptableAddress.QuadPart = IntelHighestAddress(&m_HwDevice);
             pDriverCaps->MaxAllocationListSlotId = IntelMaxRelocs(&m_HwDevice);
-            pDriverCaps->ApertureSegmentCommitLimit = GraphicsMemoryLimit(m_HwDevice.VidMmApertureSize);
+            pDriverCaps->ApertureSegmentCommitLimit = GraphicsMemoryLimit(IntelSurfaceAreaSize(&m_HwDevice));
             // Windows draws larger pointers itself.
             if (m_HwDevice.Pipes[0].CursorCpuBase != NULL)
             {
@@ -690,16 +690,17 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
                 return STATUS_BUFFER_TOO_SMALL;
             }
 
-            // Segment 1 is where everything lives. Segment 2 is the memory that the BIOS keeps for
-            // graphics. No allocation goes there, but programs learn from it how much there is.
-            // The Settings app of Windows 10 sees no graphics card without dedicated memory.
-            // Vista has no use for it.
-            const UINT Segments = m_HwDevice.StolenSize && !g_IsVista ? 2 : 1;
+            // Segment 1 is where all surfaces live. Some chips have another one for command buffers, see
+            // IntelCommandSegment. The last one is the memory that the BIOS keeps for graphics. No
+            // allocation goes there, but programs learn from it how much there is. The Settings app of
+            // Windows 10 sees no graphics card without dedicated memory. Vista has no use for it.
+            const bool Stolen = m_HwDevice.StolenSize && !g_IsVista;
+            const UINT Segments = IntelCommandSegment(&m_HwDevice) + (Stolen ? 1 : 0);
             DXGK_QUERYSEGMENTOUT* pOut = (DXGK_QUERYSEGMENTOUT*)pQueryAdapterInfo->pOutputData;
             if (pOut->pSegmentDescriptor == NULL)
             {
                 pOut->NbSegment = Segments;
-                pOut->PagingBufferSegmentId = 1;
+                pOut->PagingBufferSegmentId = IntelCommandSegment(&m_HwDevice);
                 pOut->PagingBufferSize = 64 * 1024;
                 pOut->PagingBufferPrivateDataSize = 64;
                 return STATUS_SUCCESS;
@@ -714,24 +715,36 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pOut->pSegmentDescriptor[0].BaseAddress.QuadPart = 0;
             pOut->pSegmentDescriptor[0].CpuTranslatedAddress.QuadPart =
                 m_HwDevice.AperturePhys.QuadPart + m_HwDevice.VidMmApertureOffset;
-            pOut->pSegmentDescriptor[0].Size = m_HwDevice.VidMmApertureSize;
+            pOut->pSegmentDescriptor[0].Size = IntelSurfaceAreaSize(&m_HwDevice);
             pOut->pSegmentDescriptor[0].NbOfBanks = 0;
             pOut->pSegmentDescriptor[0].pBankRangeTable = NULL;
-            pOut->pSegmentDescriptor[0].CommitLimit = GraphicsMemoryLimit(m_HwDevice.VidMmApertureSize);
+            pOut->pSegmentDescriptor[0].CommitLimit = GraphicsMemoryLimit(IntelSurfaceAreaSize(&m_HwDevice));
             pOut->pSegmentDescriptor[0].Flags.Value = 0;
             pOut->pSegmentDescriptor[0].Flags.Aperture = 1;
             pOut->pSegmentDescriptor[0].Flags.CpuVisible = 1;
             pOut->pSegmentDescriptor[0].Flags.CacheCoherent = IntelCanSnoop(&m_HwDevice); // Page by page, see MAP_APERTURE_SEGMENT
 
-            if (Segments > 1)
+            if (m_HwDevice.CommandAreaSize)
             {
-                pOut->pSegmentDescriptor[1].BaseAddress.QuadPart = m_HwDevice.StolenBase;
-                pOut->pSegmentDescriptor[1].Size = m_HwDevice.StolenSize;
-                pOut->pSegmentDescriptor[1].CommitLimit = m_HwDevice.StolenSize;
+                // It starts where the first one ends, so addresses in both count from the same place.
+                DXGK_SEGMENTDESCRIPTOR* Commands = &pOut->pSegmentDescriptor[INTEL_SEGMENT_COMMANDS - 1];
+                Commands->BaseAddress.QuadPart = IntelSurfaceAreaSize(&m_HwDevice);
+                Commands->CpuTranslatedAddress.QuadPart = pOut->pSegmentDescriptor[0].CpuTranslatedAddress.QuadPart + Commands->BaseAddress.QuadPart;
+                Commands->Size = m_HwDevice.CommandAreaSize;
+                Commands->CommitLimit = m_HwDevice.CommandAreaSize;
+                Commands->Flags = pOut->pSegmentDescriptor[0].Flags;
+            }
+
+            if (Stolen)
+            {
+                DXGK_SEGMENTDESCRIPTOR* Last = &pOut->pSegmentDescriptor[Segments - 1];
+                Last->BaseAddress.QuadPart = m_HwDevice.StolenBase;
+                Last->Size = m_HwDevice.StolenSize;
+                Last->CommitLimit = m_HwDevice.StolenSize;
             }
 
             pOut->NbSegment = Segments;
-            pOut->PagingBufferSegmentId = 1;
+            pOut->PagingBufferSegmentId = IntelCommandSegment(&m_HwDevice);
             pOut->PagingBufferSize = 64 * 1024;
             pOut->PagingBufferPrivateDataSize = 64;
 
@@ -754,9 +767,10 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             Info->DeviceId = m_HwDevice.DeviceId;
             Info->RevisionId = m_HwDevice.RevisionId;
             Info->Generation = (m_HwDevice.ChipInfo != NULL) ? (UINT32)m_HwDevice.ChipInfo->Generation : 0;
-            Info->ApertureSize = m_HwDevice.VidMmApertureSize;
+            Info->ApertureSize = IntelSurfaceAreaSize(&m_HwDevice);
             if (pQueryAdapterInfo->OutputDataSize >= sizeof(IGFX_ADAPTER_INFO))
-                Info->Features = (IntelHasUnfencedTiles(&m_HwDevice) ? IGFX_FEATURE_TILES | IGFX_FEATURE_PICTURES : 0) |
+                Info->Features = (IntelHasUnfencedTiles(&m_HwDevice) ? IGFX_FEATURE_TILES : 0) |
+                                 (IntelHasPictures(&m_HwDevice) ? IGFX_FEATURE_PICTURES : 0) |
                                  (IntelHasVideo(&m_HwDevice) ? IGFX_FEATURE_VIDEO : 0) |
                                  (m_HwDevice.OverlayPage != NULL ? IGFX_FEATURE_OVERLAY : 0) |
                                  (IntelHasStateStreams(&m_HwDevice) ? IGFX_FEATURE_STATE | m_HwDevice.Swizzle << IGFX_FEATURE_SWIZZLE_SHIFT : 0) |

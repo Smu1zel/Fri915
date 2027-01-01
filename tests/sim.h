@@ -89,6 +89,7 @@ struct SIM
     UCHAR    Factor;        // Gen 4: of the backlight, in the configuration space
     std::vector<UCHAR> Resets; // Gen 4: the parts, in order
     PKDPC Timer;               // Runs when a test wants it to
+    void (*Waiting)();         // What else happens while the driver waits, or NULL
     bool Busy;                 // Gen 4: the ring does not reach its end.
     bool     Is4;           // The 4 series
     bool     HeadStuck;     // Its ring keeps the old head until it has an address

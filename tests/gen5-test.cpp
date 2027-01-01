@@ -265,6 +265,11 @@ static void Startup(USHORT Chip)
     Check(Dev.ChipInfo->Generation == INTEL_GEN_5 && (Dev.ChipInfo->IsMobile != 0) == (Chip == Laptop) && !IntelIs4Series(&Dev), "chip");
     Check(Reg(0x2020) == 0x7F800007 && !(Reg(0x20C4) & 1), "page table settings", Reg(0x2020), Reg(0x20C4));
     Check(Dev.GttSize == 0x100000 && Dev.VidMmApertureSize == (256u << 20) - Dev.VidMmApertureOffset, "page table", (double)Dev.GttSize, Dev.VidMmApertureSize);
+    PHYSICAL_ADDRESS Inside;
+    Inside.QuadPart = IntelSurfaceAreaSize(&Dev);
+    Check(Dev.CommandAreaSize == 8u << 20 && IntelCommandSegment(&Dev) == INTEL_SEGMENT_COMMANDS, "area for command buffers", Dev.CommandAreaSize);
+    Check(IntelStreamAddress(&Dev, INTEL_SEGMENT_COMMANDS, Inside, 0, 4096) == Dev.VidMmApertureOffset + Dev.VidMmApertureSize - (8u << 20), "first command buffer");
+    Check(!IntelStreamAddress(&Dev, INTEL_SEGMENT_SURFACES, Inside, 0, 4096) && !IntelStreamAddress(&Dev, INTEL_SEGMENT_COMMANDS, Inside, 0, (8u << 20) + 4), "command buffers elsewhere");
     const ULONG* Gtt = Table();
     Check(Gtt[Dev.VidMmApertureOffset >> 12] == Dev.ScratchPagePte && Gtt[0xFFFF] == Dev.ScratchPagePte, "empty pages");
     Check(Reg(0x2080) == StatusPage && (Gtt[StatusPage >> 12] & 1), "status page in the page table", Reg(0x2080));

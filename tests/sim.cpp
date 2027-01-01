@@ -17,6 +17,7 @@ void SimWait(LONGLONG Microseconds)
 {
     if (Sim.Gen5) Look5();
     Sim.Time += Microseconds;
+    if (Sim.Waiting) Sim.Waiting();
 }
 
 LARGE_INTEGER SimCounter(LARGE_INTEGER* Frequency)

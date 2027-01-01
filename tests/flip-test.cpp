@@ -325,6 +325,8 @@ int main()
         {"twins, with pauses",               1, 3,  3000,   500, true,  0, 40, 0.9, 110, true, 0, true},
         {"twins, some flips wait",           1, 3,  3000,   500, true, 30,  0, 1.0, 110, true, 0, true},
         {"twins, both",                      1, 3,  3000,   500, true, 30, 40, 0.8, 110, true, 0, true},
+        {"twins, two back buffers",          2, 3,  2000,   500, true,  0,  0, 4.0, 100, true, 0, true},
+        {"twins, three back buffers",        3, 5,  8000,  1000, true, 30, 40, 0.8, 110, true, 0, true},
         {"twins, no private surfaces",       1, 3,  3000,   500, false, 0, 40, 0.6,   0, true, 0, true},
         {"scaled, fast",                     1, 1,  1000,   500, true,  0,  0, 3.5, 110, false, 0, false, true},
         {"scaled, two back buffers",         2, 3,  8000,  3000, true,  0,  0, 0.9, 110, false, 0, false, true},
@@ -336,6 +338,6 @@ int main()
     int failures = corners();
     for (const Setup& s : setups)
         for (unsigned seed = 0; seed < 60 && !failures; ++seed) failures += run(s, seed);
-    printf(failures ? "flip-test FAILED\n" : "PASS flip logic, 2100 runs of 1500 frames\n");
+    printf(failures ? "flip-test FAILED\n" : "PASS flip logic, all runs\n");
     return failures != 0;
 }
