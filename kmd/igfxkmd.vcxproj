@@ -103,7 +103,7 @@
     <Inf>
       <!-- Windows 7 numbering: 8.14 is a WDDM 1.1 driver with Direct3D 9. Same number in common\igfx_version.h. -->
       <SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion>
-      <TimeStamp>8.14.1.78</TimeStamp>
+      <TimeStamp>8.14.1.79</TimeStamp>
     </Inf>
     <DriverSign>
       <!-- Windows 7 x64 only accepts sha256 after an update (KB3033929). The certificate uses sha1 as well. -->
@@ -136,6 +136,7 @@
     <ClCompile Include="hw\gen4\gen4_hw.cxx" />
     <ClCompile Include="hw\gen4\gen4_cursor.cxx" />
     <ClCompile Include="hw\gen4\gen4_decoder.cxx" />
+    <ClCompile Include="hw\gen4\gen4_dp.cxx" />
     <ClCompile Include="hw\gen4\gen4_dvi.cxx" />
     <ClCompile Include="hw\gen4\gen4_panel.cxx" />
     <ClCompile Include="hw\gen4\gen4_power.cxx" />
@@ -186,6 +187,7 @@
     <ClInclude Include="hw\gen4\gen4_bitstream.hxx" />
     <ClInclude Include="hw\gen4\gen4_cursor.hxx" />
     <ClInclude Include="hw\gen4\gen4_decoder.hxx" />
+    <ClInclude Include="hw\gen4\gen4_dp.hxx" />
     <ClInclude Include="hw\gen4\gen4_dvi.hxx" />
     <ClInclude Include="hw\gen4\gen4_panel.hxx" />
     <ClInclude Include="hw\gen4\gen4_power.hxx" />

@@ -100,6 +100,8 @@ static void Show(ULONG Pipe, ULONG Offset, ULONG Pitch)
     Check(Reg(p.Cntr) >> 31 == 1 && Reg(p.Surf) + Reg(p.Lin) == Offset && !(Reg(p.Surf) & 0x1FFFF) && Reg(p.Stride) == Pitch, "address of the picture", Reg(p.Surf), Reg(p.Lin));
 }
 
+// The DisplayPort monitor that the picture goes to
+static const SIM_DP* DpSink() { return Dev.Dp.There ? &Sim.Dp[Dev.SdvoPort == 0x61160] : NULL; }
 static bool OwnPort() { return Sim.Dvi[0].There || Sim.Dvi[1].There; }
 
 // What reaches the monitors at these ports
@@ -113,9 +115,27 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
     Check((Reg(p.Dpll) >> 31) && (Reg(p.Dpll) >> 28 & 1), "clock on, not for VGA text");
     Check((Reg(p.Dpll) >> 26 & 3) == (Panel ? 2u : 1u), "kind of clock");
     const ULONG Times = (Reg(p.Md) >> 8 & 63) + 1;
-    const double Clock = ClockKHz(p, Panel);
+    const SIM_DP* const Dp = Dvi ? DpSink() : NULL;
+    if (Dp)
+    {
+        const ULONG s = Reg(Dev.Dp.Port), Pipe = 0x70000 + b * 0x1000, Lanes = (s >> 19 & 7) + 1;
+        const double Rate = Dp->Dpcd[0x100] == 0x0A ? 268800 : 162000;
+        const ULONG Most = (Dp->Dpcd[2] & 0x1F) == 1 ? 1 : (Dp->Dpcd[2] & 0x1F) == 2 ? 2 : 4;
+        Check((s >> 28) == (b ? 0xFu : 0xBu) && !(s >> 5 & 0x1FFF), "DisplayPort sends the picture", s);
+        Check((s >> 3 & 1) == (ULONG)(m.HSyncPositive != 0) && (s >> 4 & 1) == (ULONG)(m.VSyncPositive != 0), "sync of DisplayPort", s);
+        Check(!(Reg(0x61140) >> 31) && !(Reg(0x61160) >> 31), "no DVI signal");
+        Check((Dp->Dpcd[0x101] & 0x1F) == Lanes && Lanes <= Most && !Dp->Dpcd[0x102] && (Dp->Dpcd[0x600] & 3) == 1, "settings of the monitor", Lanes, Dp->Dpcd[0x102]);
+        Check((s >> 18 & 1) == (ULONG)(Dp->Dpcd[0] >= 0x11 && (Dp->Dpcd[2] & 0x80)), "longer marks if the monitor knows them", s);
+        Check(Dp->Dpcd[0x100] == 6 || (Dp->Dpcd[0x100] == 0x0A && Dp->Dpcd[1] >= 0x0A), "speed of the link", Dp->Dpcd[0x100]);
+        Check(Reg(Pipe + 0x50) >> 25 == 63 && Near((double)(Reg(Pipe + 0x50) & 0xFFFFFF) / Reg(Pipe + 0x54), m.PixelClockKHz * 3 / (Rate * Lanes), 1e-6) &&
+              (Reg(Pipe + 0x50) & 0xFFFFFF) <= Reg(Pipe + 0x54), "the picture fits into the link", Reg(Pipe + 0x50), Reg(Pipe + 0x54));
+        Check(Near((double)Reg(Pipe + 0x60) / Reg(Pipe + 0x64), m.PixelClockKHz / Rate, 1e-6) && !(Reg(Pipe + 0x60) >> 24) && !(Reg(Pipe + 0x54) >> 24), "clock for the monitor", Reg(Pipe + 0x60), Reg(Pipe + 0x64));
+        Check(Times == 1 && (Reg(p.Dpll) >> 30 & 1) && (Dp->Dpcd[0x202] & (Lanes == 1 ? 0x0F : 0xFF)) == (Lanes == 1 ? 7 : 0x77) && (Dp->Dpcd[0x204] & 1), "link", Dp->Dpcd[0x202]);
+    }
+    const double Clock = Dp ? (double)t.PixelClockKHz : ClockKHz(p, Panel);
     Check(Near(Clock, (double)t.PixelClockKHz * Times, 0.006), "clock", Clock, (double)t.PixelClockKHz * Times);
-    if (Dvi && OwnPort()) Check(Times == 1 && (Reg(p.Dpll) >> 30 & 1), "clock of the port", Clock);
+    if (Dp) ; // Done above
+    else if (Dvi && OwnPort()) Check(Times == 1 && (Reg(p.Dpll) >> 30 & 1), "clock of the port", Clock);
     else if (Dvi) Check(Clock > 99000 && Clock < 201000 && (Reg(p.Dpll) >> 30 & 1), "clock of the link", Clock);
     else Check(Times == 1 && !(Reg(p.Dpll) >> 30 & 1), "no link");
     Check(!(Reg(p.Md) & ~0x3F00u), "multiplier register");
@@ -136,7 +156,7 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
     }
     Check(Reg(p.Src) == ((m.HActive - 1) << 16 | (m.VActive - 1)), "size of the pipe");
     // The second field starts half a line later, which a port and an encoder learn in different ways.
-    const bool Encoder = Dvi && !OwnPort();
+    const bool Encoder = Dvi && !OwnPort() && !Dp;
     Check((Reg(p.Conf) >> 21 & 7) == (!m.Interlaced ? 0u : Encoder ? 6u : 5u), "fields of the pipe", Reg(p.Conf));
     Check(Reg(p.HTotal + 40) == (!m.Interlaced ? 0 : Encoder ? (m.HTotal - 1) / 2 : m.HSyncStart - m.HTotal / 2), "start of the second field", Reg(p.HTotal + 40));
     if (Encoder) Check(Sim.Sdvo[0].Input[12] >> 7 == (m.Interlaced ? 1 : 0), "fields for the encoder", Sim.Sdvo[0].Input[12]);
@@ -151,7 +171,7 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
         Check((a >> 31) && (a >> 30 & 1) == b, "VGA port", a);
         Check((a >> 3 & 1) == (ULONG)(m.HSyncPositive != 0) && (a >> 4 & 1) == (ULONG)(m.VSyncPositive != 0) && !(a >> 10 & 3), "sync of VGA", a);
     }
-    if (Dvi && OwnPort())
+    if (Dvi && !Dp && OwnPort())
     {
         const ULONG s = Reg(Dev.SdvoPort);
         Check(Dev.SdvoPort == (Sim.Dvi[1].There && Sim.Dvi[1].Edid ? 0x61160u : 0x61140u) || !Sim.Dvi[0].Edid, "port with the monitor", Dev.SdvoPort);
@@ -159,7 +179,7 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
         Check((s >> 31) && (s >> 30 & 1) == b && (s >> 10 & 3) == 2 && (s >> 7 & 1) && !(s >> 9 & 1) && !(s >> 6 & 1), "DVI port", s);
         Check((s >> 3 & 1) == (ULONG)(m.HSyncPositive != 0) && (s >> 4 & 1) == (ULONG)(m.VSyncPositive != 0), "sync of DVI", s);
     }
-    else if (Dvi)
+    else if (Dvi && !Dp)
     {
         const ULONG s = Reg(SDVOB);
         Check((s >> 31) && (s >> 30 & 1) == b, "DVI port", s);
@@ -511,6 +531,222 @@ static void OwnPorts(USHORT Chip)
         Sim.Sdvo[0].There = true;
         Sim.Sdvo[0].Outputs = 4;
         Check(NT_SUCCESS(SimStart(&Dev)) && Dev.SdvoPort == 0x61160 && Dev.DviPins == 0x501C && Dev.Tv == INTEL_TV_NOWHERE, "TV encoder and a socket", Dev.SdvoPort);
+        IntelHwCleanup(&Dev);
+        NoFaults();
+    }
+}
+
+// A DisplayPort monitor with these abilities at port B or C. Its EDID names 1920x1080 with 60, 75, 120, 144, and 180 Hz, like that
+// of an Acer XF243Y.
+static UCHAR Fast[256];
+static void PlugDp(bool AtC, UCHAR Rate, UCHAR Lanes, UCHAR Revision = 0x11)
+{
+    static const UCHAR Preferred[18] = { 0x02, 0x3A, 0x80, 0x18, 0x71, 0x38, 0x2D, 0x40, 0x58, 0x2C, 0x45, 0x00, 0x0F, 0x28, 0x21, 0x00, 0x00, 0x1E };
+    static const UCHAR More[4][18] = {
+        { 0x56, 0xA2, 0x80, 0xA0, 0x70, 0x38, 0x1E, 0x40, 0x30, 0x20, 0x35, 0x00, 0x0F, 0x28, 0x21, 0x00, 0x00, 0x1A },
+        { 0x86, 0x6F, 0x80, 0xA0, 0x70, 0x38, 0x40, 0x40, 0x30, 0x20, 0x35, 0x00, 0x0F, 0x28, 0x21, 0x00, 0x00, 0x1A },
+        { 0x5A, 0x87, 0x80, 0xA0, 0x70, 0x38, 0x4D, 0x40, 0x30, 0x20, 0x35, 0x00, 0x0F, 0x28, 0x21, 0x00, 0x00, 0x1A },
+        { 0x2A, 0x44, 0x80, 0xA0, 0x70, 0x38, 0x27, 0x40, 0x30, 0x20, 0x35, 0x00, 0x0F, 0x28, 0x21, 0x00, 0x00, 0x1A } };
+    memset(Fast, 0, sizeof(Fast));
+    memcpy(Fast, Digital, 128);
+    memcpy(Fast + 54, Preferred, 18);
+    Fast[126] = 1;
+    Fast[128] = 2; Fast[129] = 3; Fast[130] = 4;
+    memcpy(Fast + 132, More, sizeof(More));
+    for (int Block = 0; Block < 256; Block += 128)
+    {
+        UCHAR Sum = 0;
+        Fast[Block + 127] = 0;
+        for (int i = 0; i < 127; ++i) Sum = (UCHAR)(Sum + Fast[Block + i]);
+        Fast[Block + 127] = (UCHAR)(0 - Sum);
+    }
+    SIM_DP& d = Sim.Dp[AtC];
+    d = SIM_DP();
+    d.There = true;
+    d.Edid = Fast;
+    d.Dpcd[0] = Revision;
+    d.Dpcd[1] = Rate;
+    d.Dpcd[2] = Lanes;
+    d.Dpcd[0x600] = 1;
+}
+
+static void Plugged() // The interrupt of a monitor, and what the driver does about it
+{
+    Check(IntelHwFindMonitors(&Dev, Now) != 0, "looks at the monitors again");
+}
+
+static bool StartDp(USHORT Chip, bool AtC, UCHAR Rate, UCHAR Lanes, UCHAR Revision = 0x11)
+{
+    if (!Start(Chip, VGA)) return false;
+    IntelHwCleanup(&Dev);
+    SimReset(Chip);
+    Sim.Vga = Analog;
+    Sim.Dvi[AtC].There = true;
+    PlugDp(AtC, Rate, Lanes, Revision);
+    char Name[80];
+    sprintf_s(Name, "chip %04X, DisplayPort %c, speed %X, lanes %X", Chip, AtC ? 'C' : 'B', Rate, Lanes);
+    Case = Name;
+    const bool Ok = NT_SUCCESS(SimStart(&Dev));
+    Check(Ok && Dev.Dp.There && Dev.SdvoPort == (AtC ? 0x61160u : 0x61140u) && Dev.PipeCount == 2 && !IntelCanClone(&Dev), "DisplayPort monitor found", Dev.SdvoPort);
+    return Ok;
+}
+
+static void DisplayPort(USHORT Chip)
+{
+    if (!Is4(Chip)) return;
+    static const struct { UCHAR Rate, Lanes; } Kinds[] = { { 0x0A, 0x84 }, { 0x14, 0xC4 }, { 0x06, 0x84 }, { 0x0A, 0x82 }, { 0x06, 0x01 } };
+    for (int k = 0; k < 10; ++k)
+    {
+        const bool AtC = k & 1;
+        const auto& Kind = Kinds[k / 2];
+        if (!StartDp(Chip, AtC, Kind.Rate, Kind.Lanes)) continue;
+        SIM_DP& d = Sim.Dp[AtC];
+        Check(IntelHwFindMonitors(&Dev, Now) && Now[0].Connected && Now[0].HasEdid && !memcmp(Now[0].Edid, Fast, 256) && Now[1].HasEdid, "monitors");
+        Check(Gen4Seen() == 3, "monitors that answer", Gen4Seen());
+        Check(IntelHwWatchMonitors(&Dev) && (Reg(0x61110) >> (AtC ? 28 : 29) & 1), "waits for monitors", Reg(0x61110));
+        // Up to 360 MHz, or what the link can carry
+        const ULONG Rate = Kind.Rate >= 0x0A ? 268800 : 162000, Most = min(Rate * (Kind.Lanes & 7) / 3, (Mobile(Chip) ? 320000u : 400000u) / 10 * 9);
+        Check(IntelHwMaxClock(&Dev, 0) == Most && IntelHwMaxClock(&Dev, 1) == 210000, "fastest picture", IntelHwMaxClock(&Dev, 0), Most);
+        INTEL_MODES Modes;
+        IntelHwSetupModes(&Dev, 0, Now[0].Edid, &Modes);
+        ULONG Hz = 0;
+        for (ULONG i = 0; i < Modes.Count; ++i)
+            if (Modes.List[i].HActive == 1920 && Modes.List[i].VActive == 1080 && IntelHwRefreshRate(&Modes.List[i]) > Hz) Hz = IntelHwRefreshRate(&Modes.List[i]);
+        Check(Hz == (Most > 346500 ? 144u : Most > 285500 ? 120u : Most > 174500 ? 75u : Most > 148500 ? 60u : 0u), "highest refresh rate", Hz, Most);
+        d.NeedVoltage = k % 3;
+        d.NeedEmphasis = k % 3 == 2 ? 1 : k % 3;
+        d.Defers = k == 3 ? 4 : 0;
+        for (ULONG i = 0; i < Modes.Count; ++i) for (ULONG Pipe = 0; Pipe < 1; ++Pipe)
+        {
+            const INTEL_DISPLAY_TIMING m = With(Modes.List[i], i & 1 ? 16 : 32);
+            const bool Ok = Set(0, INTEL_PORT_DVI, m);
+            Check(Ok, "mode", m.HActive, m.PixelClockKHz);
+            if (!Ok) continue;
+            Show(0, Dev.VidMmApertureOffset + 0x100000, m.Pitch);
+            CheckPicture(0, INTEL_PORT_DVI, m);
+            const int Trained = d.Trained;
+            Check(Set(0, INTEL_PORT_DVI, m) && d.Trained == Trained, "the same mode again changes nothing");
+        }
+        const INTEL_DISPLAY_TIMING Two = With(*IntelHwFindStandardTiming(1280, 1024)), One = With(*IntelHwFindStandardTiming(800, 600));
+        INTEL_DISPLAY_TIMING TooFast = With(*IntelHwFindStandardTiming(1920, 1080));
+        TooFast.PixelClockKHz = Most + 1000;
+        Check(!Set(0, INTEL_PORT_DVI, TooFast), "too fast for the link");
+        // Next to VGA, whose clock is its own
+        Check(!Set(0, INTEL_PORT_DVI | INTEL_PORT_VGA, One), "no clock for both from one pipe");
+        Check(Set(0, INTEL_PORT_DVI, One) && Set(1, INTEL_PORT_VGA, Two), "two pictures");
+        Show(0, Dev.VidMmApertureOffset, One.Pitch);
+        Show(1, Dev.VidMmApertureOffset + (16u << 20), Two.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        CheckPicture(1, INTEL_PORT_VGA, Two);
+        INTEL_DISPLAY_TIMING Moved = One;
+        Moved.HSyncStart += 8; Moved.HSyncEnd += 8;
+        int Trained = d.Trained;
+        Check(NT_SUCCESS(IntelHwRetime(&Dev, 0, &Moved)) && d.Trained == Trained, "moved without a new signal");
+        CheckPicture(0, INTEL_PORT_DVI, Moved);
+        Check(NT_SUCCESS(IntelHwRetime(&Dev, 0, &One)), "back");
+        // Standby, which the monitor hears of
+        IntelHwSetOutput(&Dev, INTEL_PORT_DVI, FALSE);
+        Check(!(Reg(Dev.Dp.Port) >> 31) && d.Dpcd[0x600] == 2, "standby", d.Dpcd[0x600]);
+        IntelHwSetOutput(&Dev, INTEL_PORT_DVI, TRUE);
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        // The monitor restarts, or only loses a lane. Without a reason, nothing happens.
+        Trained = d.Trained;
+        Plugged();
+        Check(d.Trained == Trained, "a good link stays");
+        d.Dpcd[0x100] = d.Dpcd[0x101] = d.Dpcd[0x108] = 0;
+        d.Dpcd[0x201] = 2;
+        Plugged();
+        Check(d.Trained == Trained + 1 && !d.Dpcd[0x201], "the link starts again", d.Trained, Trained);
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        // Turned off and on
+        d.There = false;
+        Check(IntelHwFindMonitors(&Dev, Now) && !Now[0].Connected && Now[1].Connected && Dev.Dp.There && Gen4Seen() == 1, "monitor off");
+        d.There = true;
+        d.Dpcd[0x100] = d.Dpcd[0x101] = d.Dpcd[0x108] = 0;
+        Plugged();
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        // Sleep and a reset
+        IntelHwSetPower(&Dev, FALSE, FALSE);
+        memset(Sim.Regs, 0, sizeof(Sim.Regs));
+        IntelHwSetPower(&Dev, TRUE, FALSE);
+        Check(Set(0, INTEL_PORT_DVI, One), "mode after sleep");
+        Show(0, Dev.VidMmApertureOffset, One.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        Check(NT_SUCCESS(Dev.Ops->Reset(&Dev)) && NT_SUCCESS(Dev.Ops->Restart(&Dev)), "reset");
+        Show(0, Dev.VidMmApertureOffset, One.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        // DDC/CI
+        d.Ddc.There = true;
+        d.Ddc.Got.clear();
+        for (int i = 0; i < 64; ++i) d.Ddc.Answer[i] = (UCHAR)(0x11 + i);
+        d.Ddc.Answer[1] = 0x80 | 20;
+        UCHAR Data[40] = { 0x51, 0x82, 0x01, 0x10 };
+        Check(Now[0].HasEdid || IntelHwFindMonitors(&Dev, Now), "monitors");
+        Check(Now[0].Bus == (AtC ? 0x64210u : 0x64110u) && NT_SUCCESS(IntelHwDdcWrite(&Dev, Now[0].Bus, Data, 20)) && d.Ddc.Got.size() == 21 && d.Ddc.Got[2] == 0x82, "DDC/CI write", (double)d.Ddc.Got.size());
+        Check(NT_SUCCESS(IntelHwDdcRead(&Dev, Now[0].Bus, TRUE, Data, 40)) && Data[0] == 0x11 && Data[22] == 0x11 + 22 && !Data[23] && !d.Open, "DDC/CI read", Data[22]);
+        Check(IntelHwDdcRead(&Dev, Now[0].Bus, TRUE, Data, 10) == STATUS_BUFFER_TOO_SMALL && !d.Open, "answer that is too long");
+        d.Ddc.There = false;
+        Check(!NT_SUCCESS(IntelHwDdcWrite(&Dev, Now[0].Bus, Data, 4)), "no DDC/CI");
+        // Another kind of monitor at the same socket, for the same mode, and back
+        d.There = false;
+        Sim.Dvi[AtC].Edid = Digital;
+        Plugged();
+        Check(!Dev.Dp.There && Now[0].HasEdid && IntelCanClone(&Dev), "DVI instead of DisplayPort");
+        Check(Set(0, INTEL_PORT_DVI, One), "its mode");
+        Show(0, Dev.VidMmApertureOffset, One.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        Sim.Dvi[AtC].Edid = NULL;
+        d.There = true;
+        Plugged();
+        Check(Dev.Dp.There && Set(0, INTEL_PORT_DVI, One), "DisplayPort again");
+        Show(0, Dev.VidMmApertureOffset, One.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, One);
+        IntelHwStopPipe(&Dev, 0);
+        Check(!(Reg(Dev.Dp.Port) >> 31) && d.Dpcd[0x600] == 2, "off");
+        IntelHwCleanup(&Dev);
+        NoFaults();
+    }
+    // One that never understands the link still gets the picture, and the driver gives up in time.
+    if (StartDp(Chip, true, 0x0A, 0x84))
+    {
+        SIM_DP& d = Sim.Dp[1];
+        d.Deaf = true;
+        const INTEL_DISPLAY_TIMING m = With(*IntelHwFindStandardTiming(1280, 1024));
+        const LONGLONG Before = Sim.Time;
+        Check(Set(0, INTEL_PORT_DVI, m) && Reg(0x64200) >> 28 == 0xB && Sim.Time - Before < 1000000, "deaf monitor", (double)(Sim.Time - Before));
+        // One without an EDID, and one that sends it in small parts
+        d.Deaf = false;
+        d.Edid = NULL;
+        Check(IntelHwFindMonitors(&Dev, Now) && Now[0].Connected && !Now[0].HasEdid, "no EDID");
+        d.Edid = Fast;
+        for (d.Most = 1; d.Most < 16; d.Most += 6)
+            Check(IntelHwFindMonitors(&Dev, Now) && Now[0].HasEdid && !memcmp(Now[0].Edid, Fast, 256), "EDID in parts", d.Most);
+        IntelHwCleanup(&Dev);
+        NoFaults();
+    }
+    // A converter for another kind of monitor, with and without one
+    if (StartDp(Chip, false, 0x0A, 0x82))
+    {
+        SIM_DP& d = Sim.Dp[0];
+        d.Dpcd[5] = 1;
+        d.Dpcd[0x80] = 8;
+        d.Dpcd[0x200] = 0;
+        Check(IntelHwFindMonitors(&Dev, Now) && !Now[0].Connected, "converter without a monitor");
+        d.Dpcd[0x200] = 1;
+        Check(IntelHwFindMonitors(&Dev, Now) && Now[0].HasEdid, "converter with a monitor");
+        IntelHwCleanup(&Dev);
+        NoFaults();
+    }
+    // Lit by the BIOS, and the first revision without standby and longer marks
+    if (StartDp(Chip, true, 0x0A, 0x04, 0x10))
+    {
+        const INTEL_DISPLAY_TIMING m = With(*IntelHwFindStandardTiming(1920, 1080));
+        Check(Set(0, INTEL_PORT_DVI, m), "mode of the first revision");
+        Show(0, Dev.VidMmApertureOffset, m.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, m);
+        Check(!(Reg(0x64200) >> 18 & 1), "usual marks");
+        IntelHwSetOutput(&Dev, INTEL_PORT_DVI, FALSE);
+        Check(Sim.Dp[1].Dpcd[0x600] == 1, "standby only without a signal");
         IntelHwCleanup(&Dev);
         NoFaults();
     }
@@ -2116,6 +2352,7 @@ int main(int Count, char**)
         Startup(Chip);
         Outputs(Chip);
         OwnPorts(Chip);
+        DisplayPort(Chip);
         Flips(Chip);
         Ring(Chip);
         Streams(Chip);

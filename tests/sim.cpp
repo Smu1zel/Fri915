@@ -618,6 +618,108 @@ static bool Write5(ULONG r, ULONG Value, ULONG Before)
     return true;
 }
 
+// ---- DisplayPort ----
+
+static ULONG DpPort(int i) { return 0x64100 + i * 0x100; }
+
+// What the monitor thinks of the signal. It has to be the one that its registers announce.
+static void DpLook(int i)
+{
+    SIM_DP& d = Sim.Dp[i];
+    UCHAR* const s = d.Dpcd + 0x202;
+    const ULONG p = Reg(DpPort(i)), Lanes = (p >> 19 & 7) + 1, b = p >> 30 & 1, Pattern = p >> 28 & 3, Asked = d.Dpcd[0x102] & 3;
+    const ULONG Voltage = p >> 25 & 7, Emphasis = p >> 22 & 7, Dpll = Reg(b ? INTEL_REG_DPLL_B : INTEL_REG_DPLL_A), Fp = Reg(b ? 0x6048 : 0x6040);
+    const bool Fast = d.Dpcd[0x100] == 0x0A;
+    const ULONG Want = Fast ? 0x10E02 : 0x21708, WantP1 = Fast ? 1 : 2;
+    const bool Signal = (p >> 31) && PipeOn(b) && (Dpll >> 31) && Fp == Want && (Dpll >> 16 & 0xFF) == WantP1 && !(Dpll >> 24 & 1) &&
+                        (Dpll >> 30 & 1) && (d.Dpcd[0x600] & 3) == 1 && (d.Dpcd[0x100] == 6 || Fast) && d.Dpcd[0x108] == 1 &&
+                        (d.Dpcd[0x101] & 0x1F) == Lanes && (d.Dpcd[0x101] >> 7) == (int)(p >> 18 & 1) && !d.Deaf;
+    if (!Signal) { s[0] = s[1] = 0; s[2] = 0x80; return; }
+    if (Asked)
+    {
+        if (Pattern != Asked - 1) Fault("the DisplayPort monitor waits for another pattern");
+        if (!(d.Dpcd[0x102] & 0x20)) Fault("training pattern with scrambling");
+        for (ULONG l = 0; l < Lanes; ++l)
+            if ((d.Dpcd[0x103 + l] & 3) != Voltage || (d.Dpcd[0x103 + l] >> 3 & 3) != Emphasis ||
+                (d.Dpcd[0x103 + l] >> 2 & 1) != (Voltage == 2 ? 1 : 0)) Fault("strength of a DisplayPort lane");
+        if (Voltage > 2 || Emphasis > (Voltage == 2 ? 1u : 2u)) Fault("DisplayPort signal that the port cannot send");
+        const bool Clock = Voltage >= d.NeedVoltage && (Asked == 1 || (s[0] & 1)), Done = Clock && Asked == 2 && Emphasis >= d.NeedEmphasis;
+        for (ULONG l = 0; l < 4; ++l)
+        {
+            const UCHAR Now = (UCHAR)(l >= Lanes ? 0 : Done ? 7 : Clock ? 1 : 0);
+            s[l / 2] = (UCHAR)((s[l / 2] & (l & 1 ? 0x0F : 0xF0)) | Now << (l & 1 ? 4 : 0));
+        }
+        if (Done && !(s[2] & 1)) ++d.Trained;
+        s[2] = Done ? 1 : 0;
+        s[4] = s[5] = (UCHAR)((d.NeedVoltage | d.NeedEmphasis << 2) * 0x11);
+    }
+    else if (Pattern != 3) Fault("no picture after the DisplayPort link is up");
+}
+
+// One message to the monitor, in the data registers of the port
+static void DpMessage(int i, ULONG Value)
+{
+    SIM_DP& d = Sim.Dp[i];
+    const ULONG Control = (DpPort(i) + 0x10) / 4, Size = Value >> 20 & 31;
+    UCHAR m[20], a[20] = {};
+    for (int k = 0; k < 20; ++k) m[k] = (UCHAR)(Sim.Regs[Control + 1 + k / 4] >> (24 - k % 4 * 8));
+    if (!(Value >> 30 & 1) || !(Value >> 28 & 1) || !(Value >> 25 & 1)) Fault("AUX message without clearing the last outcome");
+    if ((Value & 0x7FF) != (Sim.Device == 0x2A42 ? 50u : 133u)) Fault("wrong clock of the AUX channel");
+    if (Size < 3 || Size > 20) { Fault("size of an AUX message"); return; }
+    Sim.Regs[Control] = Value & ~(1u << 31 | 1u << 30 | 1u << 28 | 1u << 25 | 31u << 20);
+    if (!d.There) { Sim.Regs[Control] |= 1u << 28 | 1u << 30; return; }
+    ULONG Got = 1;
+    const ULONG What = m[0] >> 4, At = (m[1] << 8 | m[2]), Count = Size == 3 ? 0 : m[3] + 1u;
+    const bool Read = (What & 1) != 0;
+    static ULONG Deferred;
+    if (Count > 16 || (Size != 3 && Size != (Read ? 4 : 4 + Count))) Fault("length in an AUX message");
+    if (Deferred < d.Defers) { ++Deferred; a[0] = What & 8 ? 0x20 : 0x80; }
+    else
+    {
+        Deferred = 0;
+        if (What & 8)
+        {
+            if (At + Count > sizeof(d.Dpcd)) { Fault("DPCD address"); return; }
+            if (Read)
+            {
+                if (At >= 0x200 && At < 0x210) DpLook(i);
+                memcpy(a + 1, d.Dpcd + At, Count);
+                Got += Count;
+            }
+            else
+            {
+                if (At < 0x100) Fault("write to what the monitor can do");
+                for (ULONG k = 0; k < Count; ++k)
+                    if (At + k == 0x201) d.Dpcd[0x201] &= ~m[4 + k];
+                    else d.Dpcd[At + k] = m[4 + k];
+                if (At == 0x102) { if (!(m[4] & 3) && (Reg(DpPort(i)) >> 31) && (Reg(DpPort(i)) >> 28 & 3) != 3) Fault("training ends before the picture"); }
+            }
+        }
+        else
+        {
+            const bool Rom = At == 0x50 && d.Edid, Cpu = At == 0x37 && d.Ddc.There;
+            if (!Rom && !Cpu) a[0] = 0x40;
+            else if (Cpu && !Count) ;
+            else if (Rom && !Read && Count) d.Offset = m[4];
+            else if (Rom)
+                for (ULONG k = 0; k < Count && (!d.Most || k < d.Most); ++k) { a[Got++] = d.Edid[d.Edid[126] ? d.Offset : d.Offset & 127]; ++d.Offset; }
+            else if (Read)
+            {
+                if (!d.Open) { d.Ddc.Reads = 0; d.Ddc.Got.push_back(0x6F); }
+                for (ULONG k = 0; k < Count; ++k) a[Got++] = d.Ddc.Reads < sizeof(d.Ddc.Answer) ? d.Ddc.Answer[d.Ddc.Reads++] : 0xFF;
+            }
+            else
+            {
+                if (!d.Open) d.Ddc.Got.push_back(0x6E);
+                for (ULONG k = 0; k < Count; ++k) d.Ddc.Got.push_back(m[4 + k]);
+            }
+            d.Open = (What & 4) != 0 && !(a[0] >> 6);
+        }
+    }
+    for (int k = 0; k < 20; k += 4) Sim.Regs[Control + 1 + k / 4] = a[k] << 24 | a[k + 1] << 16 | a[k + 2] << 8 | a[k + 3];
+    Sim.Regs[Control] |= 1u << 30 | Got << 20;
+}
+
 ULONG SimRead(volatile ULONG* Address)
 {
     if (!InChip(Address)) return *Address;
@@ -645,7 +747,7 @@ ULONG SimRead(volatile ULONG* Address)
             v = Sim.Vga || Sim.VgaLoad ? GEN3_HOTPLUG_VGA_SEEN : 0;
             if (!Sim.Is4) return v;
             if (Sim.Device != 0x2A42 && Sim.Senses < 2) v = 0; // Needs two of them
-            for (int i = 0; i < 2; ++i) if (Sim.Dvi[i].There && Sim.Dvi[i].Edid) v |= 1u << (29 - i);
+            for (int i = 0; i < 2; ++i) if ((Sim.Dvi[i].There && Sim.Dvi[i].Edid) || Sim.Dp[i].There) v |= 1u << (29 - i);
             return v;
         case 0x61140: if (Sim.Is4) return (v & ~4u) | (Sim.Sdvo[0].There || Sim.Sdvo[1].There || Sim.Dvi[0].There ? 4 : 0); break;
         case 0x61160: if (Sim.Is4) return (v & ~4u) | (Sim.Dvi[1].There ? 4 : 0); break;
@@ -681,7 +783,22 @@ static bool Write4(ULONG r, ULONG Value, ULONG Before)
             break;
         case INTEL_REG_HOTPLUG_EN: if (Value >> 3 & 1) ++Sim.Senses; break;
         case INTEL_REG_HOTPLUG_STAT: Sim.Senses = 0; break;
+        case 0x64110: case 0x64210:
+            if (Value >> 31) { DpMessage(r == 0x64210, Value); return false; }
+            Value = (Before & ~(Value & (1u << 30 | 1u << 28 | 1u << 25)));
+            Sim.Regs[r / 4] = Value;
+            return false;
         case 0x64100: case 0x64200: case 0x64300:
+            if ((Value >> 31) && !(Before >> 31))
+            {
+                const int b = Value >> 30 & 1;
+                const ULONG Pipe = 0x70000 + b * 0x1000;
+                if (!PipeOn(b)) Fault("DisplayPort on without a pipe");
+                if (!Reg(Pipe + 0x50) || !Reg(Pipe + 0x54) || !Reg(Pipe + 0x60) || !Reg(Pipe + 0x64)) Fault("DisplayPort on without its numbers");
+                if ((Before ^ Value) >> 30 & 1) Fault("DisplayPort on before it knows its pipe");
+                if (Reg(r - 0x64100 ? 0x61160 : 0x61140) >> 31) Fault("two signals at one socket");
+            }
+            if (Value >> 31 && Before >> 31 && ((Value ^ Before) & (7u << 19 | 1u << 18 | 1u << 30))) Fault("DisplayPort lanes changed while it is on");
             if ((Before >> 31) && !(Value >> 31) && (Before >> 28 & 3) != 2) Fault("DisplayPort off while its link is busy");
             break;
         case 0x61140: case 0x61160:

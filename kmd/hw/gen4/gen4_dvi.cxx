@@ -10,7 +10,8 @@ Abstract:
 
     The DVI and HDMI ports of the 4 series. Unlike the chips before it, it sends the signal by itself
     and needs no encoder on the SDVO link, though boards may still have one. HDMI monitors get a DVI
-    signal, without sound. The DisplayPort outputs are only turned off.
+    signal, without sound. The same sockets can have a DisplayPort monitor instead, which gen4_dp.cxx
+    looks after.
 
 Environment:
 
@@ -18,8 +19,8 @@ Environment:
 
 Notes:
 
-    Detection and setup follow intel_display.c, intel_hdmi.c and intel_dp.c of Linux 2.6.39, which
-    have this license:
+    Detection and setup follow intel_display.c and intel_hdmi.c of Linux 2.6.39, which have this
+    license:
 
     Copyright 2006 Dave Airlie <airlied@linux.ie>
     Copyright (c) 2006-2009 Intel Corporation
@@ -45,22 +46,22 @@ Notes:
     Authors:
        Eric Anholt <eric@anholt.net>
        Jesse Barnes <jesse.barnes@intel.com>
-       Keith Packard <keithp@keithp.com>
 
 --*/
 
 #include "bdd.hxx"
 #include "gen4_hw.hxx"
 #include "gen4_regs.hxx"
+#include "gen4_dp.hxx"
 #include "gen4_dvi.hxx"
 #include "../gen3/gen3_sdvo.hxx"
 
 #pragma code_seg("PAGE")
 
-static const struct { ULONG Port, Pins; } g_DviPorts[] =
+static const struct { ULONG Port, Pins, DisplayPort; } g_DviPorts[] =
 {
-    { INTEL_REG_SDVOB, INTEL_REG_GPIOE },
-    { INTEL_REG_SDVOC, INTEL_REG_GPIOD },
+    { INTEL_REG_SDVOB, INTEL_REG_GPIOE, GEN4_REG_DP_B },
+    { INTEL_REG_SDVOC, INTEL_REG_GPIOD, GEN4_REG_DP_C },
 };
 
 BOOLEAN Gen4MayHaveEncoder(_In_ const INTEL_HW_DEVICE* Dev)
@@ -75,8 +76,10 @@ VOID Gen4UseDviPort(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Port)
     PAGED_CODE();
 
     Gen3ForgetSdvo(Dev);
+    const ULONG i = Port == INTEL_REG_SDVOB ? 0 : 1;
     Dev->SdvoPort = Port;
-    Dev->DviPins = Port == INTEL_REG_SDVOB ? INTEL_REG_GPIOE : INTEL_REG_GPIOD;
+    Dev->DviPins = g_DviPorts[i].Pins;
+    Dev->Dp.Port = g_DviPorts[i].DisplayPort;
 }
 
 BOOLEAN Gen4FindDviPort(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Port)
@@ -92,8 +95,9 @@ BOOLEAN Gen4FindDviPort(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ ULONG* Port)
         IGFX_LOG_INFO("The board has a DVI, HDMI or DisplayPort socket at port %c", i ? 'C' : 'B');
         if (!*Port) *Port = g_DviPorts[i].Port;
         Gen4UseDviPort(Dev, g_DviPorts[i].Port);
-        if (!Gen3HasDigitalMonitor(Dev, g_DviPorts[i].Pins)) continue;
-        IGFX_LOG_INFO("DVI or HDMI monitor at port %c", i ? 'C' : 'B');
+        const BOOLEAN DisplayPort = Gen4DpLook(Dev);
+        if (!DisplayPort && !Gen3HasDigitalMonitor(Dev, g_DviPorts[i].Pins)) continue;
+        IGFX_LOG_INFO("%s monitor at port %c", DisplayPort ? "DisplayPort" : "DVI or HDMI", i ? 'C' : 'B');
         *Port = g_DviPorts[i].Port;
         return TRUE;
     }
@@ -126,29 +130,16 @@ VOID Gen4DviEnable(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     PAGED_CODE();
 
-    if (Dev->DviPins) WritePort(Dev, IntelRead32(Dev, Dev->SdvoPort) | GEN3_SDVO_ENABLE);
+    if (Dev->Dp.Link.Lanes) Gen4DpEnable(Dev);
+    else if (Dev->DviPins) WritePort(Dev, IntelRead32(Dev, Dev->SdvoPort) | GEN3_SDVO_ENABLE);
     else Gen3SdvoEnable(Dev);
 }
 
-VOID Gen4DisplayPortOff(_In_ const INTEL_HW_DEVICE* Dev)
+VOID Gen4DviDisable(_Inout_ INTEL_HW_DEVICE* Dev, _In_ BOOLEAN Standby)
 {
     PAGED_CODE();
 
-    static const ULONG Ports[] = { GEN4_REG_DP_B, GEN4_REG_DP_C, GEN4_REG_DP_D };
-    if (!IntelIs4Series(Dev)) return;
-    for (ULONG i = 0; i < RTL_NUMBER_OF(Ports); ++i)
-    {
-        ULONG Value = IntelRead32(Dev, Ports[i]);
-        if (!(Value & GEN4_DP_ENABLE)) continue;
-        // The link has to be idle for a frame first.
-        Value = (Value & ~GEN4_DP_PATTERN_MASK) | GEN4_DP_PATTERN_IDLE;
-        IntelWrite32(Dev, Ports[i], Value);
-        IntelPostingRead32(Dev, Ports[i]);
-        LARGE_INTEGER Interval;
-        Interval.QuadPart = -10000LL * 17;
-        KeDelayExecutionThread(KernelMode, FALSE, &Interval);
-        IntelWrite32(Dev, Ports[i], Value & ~GEN4_DP_ENABLE);
-        IntelPostingRead32(Dev, Ports[i]);
-        IGFX_LOG_WARN("DisplayPort %c is off now, it is not supported", 'B' + (CHAR)i);
-    }
+    Gen3SdvoDisable(Dev);
+    if (Standby && (Dev->PortsOn & INTEL_PORT_DVI)) Gen4DpSleep(Dev);
+    Gen4DpOff(Dev);
 }

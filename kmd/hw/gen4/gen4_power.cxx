@@ -412,7 +412,7 @@ VOID Gen4SetOutput(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN 
         if (Port == INTEL_PORT_DVI)
         {
             if (On) Gen4DviEnable(Dev);
-            else Gen3SdvoDisable(Dev);
+            else Gen4DviDisable(Dev, TRUE);
         }
         else if (Port == INTEL_PORT_PANEL) Gen4PanelPower(Dev, On);
         else

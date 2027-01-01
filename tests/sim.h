@@ -44,11 +44,28 @@ struct SIM_DVI // A socket of the 4 series or Gen 5 at port B, C or D, without a
     SIM_DDC Ddc;
 };
 
+struct SIM_DP // A DisplayPort monitor at port B or C of the 4 series
+{
+    bool   There;
+    const UCHAR* Edid;
+    SIM_DDC Ddc;
+    UCHAR  Dpcd[0x700];     // Its registers
+    ULONG  NeedVoltage, NeedEmphasis; // It only understands a signal that is this strong.
+    ULONG  Defers;          // Requests that it puts off, one after the other
+    ULONG  Most;            // Bytes that it sends at once over I2C, zero for as many as fit
+    bool   Deaf;            // It never understands the link.
+    // What it saw
+    int    Trained;         // How often a link was complete
+    UCHAR  Offset;
+    bool   Open;            // An I2C transaction goes on.
+};
+
 struct SIM
 {
     USHORT   Device;
     SIM_SDVO Sdvo[2];
     SIM_DVI  Dvi[3];        // Only Gen 5 has the last one.
+    SIM_DP   Dp[2];         // 4 series: at the same sockets as Dvi
     const UCHAR* Vga;       // EDID of the monitor there
     SIM_DDC  VgaDdc;
     bool     VgaLoad;       // One without an EDID

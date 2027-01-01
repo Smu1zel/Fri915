@@ -125,7 +125,10 @@ static void fullscreen(void)
          }
          const double rate = 90 / (now() - start);
          printf("  %ux%u: %.1f flips per second\n", m.Width, m.Height, rate);
-         expect(rate > 0.9 * m.RefreshRate && rate < 1.2 * m.RefreshRate, "flips follow the display", (unsigned long)rate);
+         /* Windows names the whole pictures of an interlaced mode, such as 30 Hz for 1080i, but every one of its two
+          * fields can show another frame. No progressive mode is that slow. */
+         const double want = m.RefreshRate <= 30 ? 2.0 * m.RefreshRate : m.RefreshRate;
+         expect(rate > 0.9 * want && rate < 1.2 * want, "flips follow the display", (unsigned long)rate);
          front_is(dev, m.Width, m.Height, colors[89 % 3], "front buffer");
          /* The same without waiting for the display, after a Reset */
          pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;

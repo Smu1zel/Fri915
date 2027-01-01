@@ -122,10 +122,11 @@ VOID BASIC_DISPLAY_DRIVER::DescribeDisplay(_Inout_ IGFX_DISPLAY* d)
     d->Monitors = ChildCount();
     d->Port = m_HwDevice.MonitorPorts[Child]; // IGFX_PORT_* are the same numbers, and so are the cables
     d->State = (m->Connected ? IGFX_DISPLAY_CONNECTED : 0) | (m->HasEdid ? IGFX_DISPLAY_EDID : 0) |
-               (m_HwDevice.Fixed || d->Port == INTEL_PORT_PANEL ? IGFX_DISPLAY_FIXED : 0);
+               (m_HwDevice.Fixed || d->Port == INTEL_PORT_PANEL ? IGFX_DISPLAY_FIXED : 0) |
+               (d->Port == INTEL_PORT_DVI && m_HwDevice.Dp.There ? IGFX_DISPLAY_DP : 0);
     d->Cable = d->Port == INTEL_PORT_TV ? m->Cable : 0;
     d->TvControls = d->Port == INTEL_PORT_TV ? IntelHwTvControls(&m_HwDevice) : 0;
-    d->MaxClockKHz = IntelHwMaxClock(&m_HwDevice);
+    d->MaxClockKHz = IntelHwMaxClock(&m_HwDevice, Child);
     d->Settings = m->Settings;
     d->Tv = m_HwDevice.TvPicture;
     d->SavingCan = IntelHwSavingCan(&m_HwDevice);
@@ -197,7 +198,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ChangeDisplay(_Inout_ IGFX_DISPLAY* d)
     if (!m_HwDevice.Powered) return STATUS_DEVICE_NOT_READY;
     if (d->Settings.Count > IGFX_CUSTOM_MODES || d->Settings.Scaling > IGFX_SCALE_CENTER) return STATUS_INVALID_PARAMETER;
     for (ULONG i = 0; i < d->Settings.Count; ++i)
-        if (!IntelHwCheckTiming(&d->Settings.Modes[i], IntelHwMaxClock(&m_HwDevice))) return STATUS_INVALID_PARAMETER;
+        if (!IntelHwCheckTiming(&d->Settings.Modes[i], IntelHwMaxClock(&m_HwDevice, Child))) return STATUS_INVALID_PARAMETER;
     if ((d->Saving.Features & ~IntelHwSavingCan(&m_HwDevice)) || d->Saving.Dimming > 2) return STATUS_INVALID_PARAMETER;
 
     struct WORK { INTEL_MODES Modes; IGFX_MONITOR_SETTINGS Settings; IGFX_TV_SETTINGS Tv; IGFX_COLOR_SETTINGS Colors; };

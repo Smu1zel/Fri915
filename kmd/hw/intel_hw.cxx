@@ -23,6 +23,7 @@ Environment:
 #include "gen3/gen3_tv.hxx"
 #include "gen3/gen3_sdvo.hxx"
 #include "gen4/gen4_hw.hxx"
+#include "gen4/gen4_dp.hxx"
 #include "gen5/gen5_hw.hxx"
 
 #pragma code_seg("PAGE")
@@ -252,14 +253,16 @@ NTSTATUS IntelHwDdcWrite(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Bus, _In_reads
 {
     PAGED_CODE();
     if (!Bus) return STATUS_GRAPHICS_I2C_NOT_SUPPORTED;
-    return Dev->Powered ? Gen3DdcWrite(Dev, Bus, Data, Size) : STATUS_GRAPHICS_I2C_DEVICE_DOES_NOT_EXIST;
+    if (!Dev->Powered) return STATUS_GRAPHICS_I2C_DEVICE_DOES_NOT_EXIST;
+    return Gen4DpIsBus(Dev, Bus) ? Gen4DpDdcWrite(Dev, Data, Size) : Gen3DdcWrite(Dev, Bus, Data, Size);
 }
 
 NTSTATUS IntelHwDdcRead(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Bus, _In_ BOOLEAN Counted, _Out_writes_(Size) UCHAR* Data, _In_ ULONG Size)
 {
     PAGED_CODE();
     if (!Bus) return STATUS_GRAPHICS_I2C_NOT_SUPPORTED;
-    return Dev->Powered ? Gen3DdcRead(Dev, Bus, Counted, Data, Size) : STATUS_GRAPHICS_I2C_DEVICE_DOES_NOT_EXIST;
+    if (!Dev->Powered) return STATUS_GRAPHICS_I2C_DEVICE_DOES_NOT_EXIST;
+    return Gen4DpIsBus(Dev, Bus) ? Gen4DpDdcRead(Dev, Counted, Data, Size) : Gen3DdcRead(Dev, Bus, Counted, Data, Size);
 }
 
 static VOID SetupFixedModes(_In_ const INTEL_DISPLAY_TIMING* Fixed, _Out_ INTEL_MODES* Modes)
@@ -318,9 +321,12 @@ VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_
     }
     IGFX_LOG_INFO("%lu display modes without EDID", Modes->Count);}
 
-ULONG IntelHwMaxClock(_In_ const INTEL_HW_DEVICE* Dev)
+ULONG IntelHwMaxClock(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor)
 {
     PAGED_CODE();
+    // DisplayPort has neither the limits of the analog port nor those of an encoder, only those of the link
+    // and of the display engine itself.
+    if (Dev->MonitorPorts[Monitor] == INTEL_PORT_DVI && Dev->Dp.There) return min(Dev->Dp.MaxClockKHz, Dev->CoreClockKHz * 9 / 10);
     // Pipe B cannot send pixels in pairs. See Gen3SetMode.
     return min(210000, Dev->CoreClockKHz * 9 / 10 * (Dev->PipeCount > 1 ? 1 : 2));
 }
@@ -349,7 +355,7 @@ VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, 
 
     if (Dev->MonitorPorts[Monitor] == INTEL_PORT_TV) return;
     const INTEL_DISPLAY_TIMING* Only = Dev->MonitorPorts[Monitor] == INTEL_PORT_PANEL ? &Dev->PanelTiming : Dev->Fixed ? &Dev->FixedTiming : NULL;
-    const ULONG MaxClock = IntelHwMaxClock(Dev);
+    const ULONG MaxClock = IntelHwMaxClock(Dev, Monitor);
     for (ULONG i = 0; i < min(Settings->Count, IGFX_CUSTOM_MODES); ++i)
     {
         const IGFX_TIMING& t = Settings->Modes[i];

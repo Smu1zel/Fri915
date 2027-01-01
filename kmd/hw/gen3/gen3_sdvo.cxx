@@ -281,6 +281,7 @@ VOID Gen3ForgetSdvo(_Inout_ INTEL_HW_DEVICE* Dev)
 {
     Dev->SdvoPort = Dev->SdvoDdcBus = 0;
     Dev->DviPins = 0;
+    RtlZeroMemory(&Dev->Dp, sizeof(Dev->Dp));
     Dev->SdvoTvOutputs = 0;
     Dev->Tv = INTEL_TV_NOWHERE;
 }
@@ -487,7 +488,7 @@ NTSTATUS Gen3ReadPanelEdid(_In_ INTEL_HW_DEVICE* Dev, _Out_writes_(128) UCHAR* E
     return Gen3ReadEdid(Dev, INTEL_REG_GPIOC, Edid);
 }
 
-static VOID LogEdid(_In_ PCSTR Name, _In_ const INTEL_MONITOR* Monitor)
+VOID Gen3LogEdid(_In_ PCSTR Name, _In_ const INTEL_MONITOR* Monitor)
 {
     PAGED_CODE();
 
@@ -546,7 +547,7 @@ static BOOLEAN SdvoAttached(_In_ INTEL_HW_DEVICE* Dev)
 // DVI needs a monitor with a digital EDID, which the DVI standard demands. Everything else is
 // VGA. On a DVI-I socket both halves may share either set of pins, and the encoder also senses
 // a monitor on the analog ones, so what it says is not enough (seen on an SX280).
-VOID Gen3LookAtPins(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG AnalogPins, _In_ GEN3_SENSE DviAttached, _In_ GEN3_SENSE VgaSensed,
+VOID Gen3LookAtPins(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG AnalogPins, _In_opt_ GEN3_SENSE DviAttached, _In_ GEN3_SENSE VgaSensed,
                     _Out_ INTEL_MONITOR* Vga, _Out_ INTEL_MONITOR* Dvi)
 {
     PAGED_CODE();
@@ -556,7 +557,8 @@ VOID Gen3LookAtPins(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG AnalogPins, _In_ GE
     UCHAR Analog[128], Link[128];
     BOOLEAN OnAnalog = ReadEdidOver(Dev, AnalogPins, Analog);
     BOOLEAN OnLink = FALSE, Attached = FALSE;
-    if (IntelHasDvi(Dev))
+    const BOOLEAN HasDvi = DviAttached != NULL && IntelHasDvi(Dev);
+    if (HasDvi)
     {
         Attached = DviAttached(Dev);
         // A failed read costs a DVI monitor its picture, so give one that is sensed more time.
@@ -578,20 +580,27 @@ VOID Gen3LookAtPins(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG AnalogPins, _In_ GE
     if (OnAnalog)
     {
         // A digital EDID on the analog pins is a DVI monitor, or a converter behind VGA.
-        const BOOLEAN IsDvi = EdidIsDigital(Analog) && IntelHasDvi(Dev) && !Dvi->HasEdid && (Attached || !Sensed);
+        const BOOLEAN IsDvi = EdidIsDigital(Analog) && HasDvi && !Dvi->HasEdid && (Attached || !Sensed);
         INTEL_MONITOR* Owner = IsDvi ? Dvi : Vga;
         AdoptEdid(Dev, AnalogPins, Analog, Owner);
     }
     Dvi->Connected = Dvi->HasEdid;
     Vga->Connected = Vga->HasEdid || Sensed;
-    LogEdid("VGA", Vga);
-    if (IntelHasDvi(Dev)) LogEdid("DVI", Dvi);
+    Gen3LogEdid("VGA", Vga);
+    if (HasDvi) Gen3LogEdid("DVI", Dvi);
 }
 
 VOID Gen3LookAtPorts(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga, _Out_ INTEL_MONITOR* Dvi)
 {
     PAGED_CODE();
     Gen3LookAtPins(Dev, INTEL_REG_GPIOA, SdvoAttached, SenseVga, Vga, Dvi);
+}
+
+VOID Gen3LookAtVga(_Inout_ INTEL_HW_DEVICE* Dev, _Out_ INTEL_MONITOR* Vga)
+{
+    PAGED_CODE();
+    INTEL_MONITOR Nothing;
+    Gen3LookAtPins(Dev, INTEL_REG_GPIOA, NULL, SenseVga, Vga, &Nothing);
 }
 
 static const struct { ULONG Port; UCHAR Slave; } g_Encoders[] =

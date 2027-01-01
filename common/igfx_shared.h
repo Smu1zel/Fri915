@@ -319,6 +319,7 @@ typedef struct _IGFX_COLOR_SETTINGS
 #define IGFX_DISPLAY_EDID 4u
 #define IGFX_DISPLAY_FIXED 8u // The signal never changes. Custom modes only have a size, and are scaled.
 #define IGFX_DISPLAY_CLONE 16u // Shares its picture with the other monitor
+#define IGFX_DISPLAY_DP 32u // The monitor at IGFX_PORT_DVI is connected through DisplayPort, so the limits of DVI do not apply
 
 // What the encoder of the TV can change
 #define IGFX_TV_SIZE 1u

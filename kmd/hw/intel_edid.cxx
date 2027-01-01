@@ -26,6 +26,7 @@ Environment:
 
 // The encoder has one link, which ends there.
 #define DVI_MAX_KHZ 165000u
+#define FIXED_MAX_KHZ 210000u // Panels, and screens with one signal
 
 // VESA DMT, without those that IntelHwFindStandardTiming knows
 static const INTEL_DISPLAY_TIMING g_MoreTimings[] =
@@ -203,8 +204,9 @@ BOOLEAN IntelHwParseTiming(_In_reads_(18) const UCHAR* d, _Out_ INTEL_DISPLAY_TI
     m.BitsPerPixel = 32;
     m.Preferred = TRUE;
 
-    // Reject reduced nonsense and anything beyond a linear Gen 3 plane.
-    if ((m.Interlaced && (m.VActive & 1)) || (m.PixelClockKHz < 25000) || (m.PixelClockKHz > 210000) ||
+    // Reject reduced nonsense and anything beyond a linear Gen 3 plane. How fast the signal may be depends
+    // on the port, so that is up to the caller.
+    if ((m.Interlaced && (m.VActive & 1)) || (m.PixelClockKHz < 25000) ||
         (m.HActive < 640) || (m.HActive > 2048) || (m.VActive < 480) || (m.VActive > 1536) ||
         (m.HSyncEnd <= m.HSyncStart) || (m.HSyncEnd > m.HTotal) ||
         (m.VSyncEnd <= m.VSyncStart) || (m.VSyncEnd > m.VTotal))
@@ -221,7 +223,7 @@ BOOLEAN IntelHwParseEdid(_In_reads_(128) const UCHAR* Edid, _Out_ INTEL_DISPLAY_
 {
     PAGED_CODE();
     // The callers want the fixed signal of a screen, and nothing scales a picture into two fields.
-    return IntelHwParseTiming(Edid + 54, Timing) && !Timing->Interlaced;
+    return IntelHwParseTiming(Edid + 54, Timing) && !Timing->Interlaced && Timing->PixelClockKHz <= FIXED_MAX_KHZ;
 }
 
 struct LIST
@@ -382,8 +384,8 @@ VOID IntelHwEdidModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_r
 {
     PAGED_CODE();
 
-    LIST List = { Modes, IntelHwMaxClock(Dev) };
-    if (Dev->MonitorPorts[Monitor] == INTEL_PORT_DVI) List.MaxClock = min(List.MaxClock, DVI_MAX_KHZ);
+    LIST List = { Modes, IntelHwMaxClock(Dev, Monitor) };
+    if (Dev->MonitorPorts[Monitor] == INTEL_PORT_DVI && !Dev->Dp.There) List.MaxClock = min(List.MaxClock, DVI_MAX_KHZ);
     const UCHAR Revision = Edid[19];
     const BOOLEAN Extended = IntelHwHasExtension(Edid);
     Modes->Count = 0;

@@ -209,15 +209,46 @@ static __inline ULONG Gen4TableBytes(_In_ ULONG PgtblCtl)
 #define GEN4_SDVO_VSYNC_ACTIVE_HIGH     (1u << 4)
 #define GEN4_SDVO_HSYNC_ACTIVE_HIGH     (1u << 3)
 
-// 4 series: the same ports without an encoder, and those for DisplayPort, which are not used
+// 4 series: the same ports without an encoder
 #define GEN4_PORT_DETECTED              (1u << 2)   // The board has something at this port
 #define GEN4_PORT_TMDS                  (2u << 10)  // Send what a DVI or HDMI monitor takes
+
+// 4 series: DisplayPort. B and C share their sockets with the ports above. The sync bits are those of SDVO.
 #define GEN4_REG_DP_B                   0x64100
 #define GEN4_REG_DP_C                   0x64200
 #define GEN4_REG_DP_D                   0x64300
 #define GEN4_DP_ENABLE                  (1u << 31)
+#define GEN4_DP_PIPE_B                  (1u << 30)
+#define GEN4_DP_PATTERN_SHIFT           28          // 0 and 1 are the first and the second training pattern.
 #define GEN4_DP_PATTERN_MASK            (3u << 28)
 #define GEN4_DP_PATTERN_IDLE            (2u << 28)
+#define GEN4_DP_PATTERN_NONE            (3u << 28)  // The picture
+#define GEN4_DP_VOLTAGE_SHIFT           25
+#define GEN4_DP_EMPHASIS_SHIFT          22
+#define GEN4_DP_LANES_SHIFT             19          // Less one
+#define GEN4_DP_ENHANCED                (1u << 18)  // Longer marks between the parts of a frame
+#define GEN4_DP_CODE_SLOW               0x06        // What monitors call the two speeds of a lane
+#define GEN4_DP_CODE_FAST               0x0A
+
+// The AUX channel of a DisplayPort output, relative to its port register. Five data registers follow the control
+// register, and the first byte of a message is in the top bits of the first one.
+#define GEN4_DP_AUX_CONTROL             0x10
+#define GEN4_AUX_BUSY                   (1u << 31)  // Set to send
+#define GEN4_AUX_DONE                   (1u << 30)
+#define GEN4_AUX_ERRORS                 (1u << 28 | 1u << 25)   // No answer in time, and an answer that is garbled
+#define GEN4_AUX_CLEAR                  (GEN4_AUX_DONE | GEN4_AUX_ERRORS)
+#define GEN4_AUX_SIZE_SHIFT             20
+#define GEN4_AUX_SIZE_MASK              0x1Fu
+#define GEN4_AUX_PRECHARGE              (5u << 16)
+#define GEN4_REG_CLKCFG                 0x10C00
+#define GEN4_CLKCFG_FSB_MASK            7u
+
+// How a pipe fits into the link. Those of pipe B are 0x1000 further on.
+#define GEN4_REG_DP_DATA_M_A            0x70050
+#define GEN4_REG_DP_DATA_N_A            0x70054
+#define GEN4_REG_DP_LINK_M_A            0x70060
+#define GEN4_REG_DP_LINK_N_A            0x70064
+#define GEN4_DP_UNIT_64                 (63u << 25) // The link carries the picture in units of 64 symbols.
 
 // Laptop panel, from either pipe
 #define GEN4_LVDS_DITHER                (1u << 25)

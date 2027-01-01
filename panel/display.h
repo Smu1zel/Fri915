@@ -171,7 +171,7 @@ inline std::wstring NameOf(const IGFX_DISPLAY& d)
         while (!Name.empty() && Name.back() == L' ') Name.pop_back();
     }
     if (Name.empty()) Name = L"Monitor";
-    return Name + (d.Port == IGFX_PORT_DVI ? L" (DVI)" : L" (VGA)");
+    return Name + (d.Port != IGFX_PORT_DVI ? L" (VGA)" : d.State & IGFX_DISPLAY_DP ? L" (DisplayPort)" : L" (DVI)");
 }
 
 #ifndef FRI915_PANEL_DEMO

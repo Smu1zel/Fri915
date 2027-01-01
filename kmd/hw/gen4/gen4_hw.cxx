@@ -55,6 +55,7 @@ Notes:
 #include "gen4_panel.hxx"
 #include "gen4_cursor.hxx"
 #include "gen4_decoder.hxx"
+#include "gen4_dp.hxx"
 #include "gen4_dvi.hxx"
 #include "gen4_power.hxx"
 #include "gen4_render.hxx"
@@ -854,6 +855,7 @@ static VOID Gen4DumpState(_In_ INTEL_HW_DEVICE* Dev)
     IGFX_LOG_INFO("  ADPA       = 0x%08X   SDVOB = 0x%08X   SDVOC = 0x%08X   LVDS = 0x%08X",
                   IntelRead32(Dev, INTEL_REG_ADPA), IntelRead32(Dev, INTEL_REG_SDVOB),
                   IntelRead32(Dev, INTEL_REG_SDVOC), IntelRead32(Dev, INTEL_REG_LVDS));
+    if (Dev->Dp.Port) IGFX_LOG_INFO("  DisplayPort %05lX = 0x%08X", Dev->Dp.Port, IntelRead32(Dev, Dev->Dp.Port));
     for (ULONG i = 0; i < Dev->PipeCount; ++i)
     {
         const INTEL_PIPE* P = &Dev->Pipes[i];
@@ -1037,6 +1039,13 @@ static VOID Gen4SetFifo(_In_ const INTEL_HW_DEVICE* Dev, _In_opt_ const INTEL_PI
 static BOOLEAN Gen4HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIPE* P, _In_ const INTEL_DISPLAY_TIMING* t)
 {
     const INTEL_DISPLAY_TIMING* m = &P->Mode;
+    if (P->Ports & INTEL_PORT_DVI)
+    {
+        // There may be another monitor at the socket now, which needs another kind of signal for the same mode.
+        INTEL_DP_LINK Link;
+        if (!Gen4DpFindLink(Dev, t->PixelClockKHz, &Link) ||
+            RtlCompareMemory(&Link, &Dev->Dp.Link, sizeof(Link)) != sizeof(Link)) return FALSE;
+    }
     return P->ModeSet && Dev->Powered &&
            m->PixelClockKHz == t->PixelClockKHz &&
            m->HActive == t->HActive && m->HSyncStart == t->HSyncStart && m->HSyncEnd == t->HSyncEnd && m->HTotal == t->HTotal &&
@@ -1052,16 +1061,12 @@ static BOOLEAN Gen4HasMode(_In_ const INTEL_HW_DEVICE* Dev, _In_ const INTEL_PIP
 
 #define GEN4_ALL_PORTS (INTEL_PORT_VGA | INTEL_PORT_DVI | INTEL_PORT_PANEL)
 
-// No signal at these ports
-static VOID Gen4DarkPorts(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports)
+// No signal at these ports. Set Standby unless they get the next one right away.
+static VOID Gen4DarkPorts(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG Ports, _In_ BOOLEAN Standby)
 {
     PAGED_CODE();
 
-    if (Ports & INTEL_PORT_DVI)
-    {
-        Gen3SdvoDisable(Dev);
-        Gen4DisplayPortOff(Dev);
-    }
+    if (Ports & INTEL_PORT_DVI) Gen4DviDisable(Dev, Standby);
     if (Ports & INTEL_PORT_PANEL) Gen4PanelDark(Dev);
     if (Ports & INTEL_PORT_VGA)
     {
@@ -1127,7 +1132,7 @@ static VOID Gen4HaltPipe(_Inout_ INTEL_HW_DEVICE* Dev, _Inout_ INTEL_PIPE* P)
     Gen4StopSelfRefresh(Dev);
     P->ModeSet = P->Unused = FALSE;
     Gen4CursorAllow(Dev, P, FALSE);
-    Gen4DarkPorts(Dev, P->Ports);
+    Gen4DarkPorts(Dev, P->Ports, TRUE);
     P->Ports = 0;
     Gen4PlaneOff(Dev, P->PlaneBase);
     P->PlaneWaits = FALSE;
@@ -1208,7 +1213,10 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     const BOOLEAN BiosClock = Panel && Dev->PanelDpll;
     if (Link->PixelClockKHz > Dev->CoreClockKHz * 9 / 10 && !Panel) return STATUS_NOT_SUPPORTED;
     const BOOLEAN OwnPort = Sdvo && Dev->DviPins;
-    if (OwnPort && (Link->PixelClockKHz < GEN4_DVI_MIN_KHZ || Link->PixelClockKHz > GEN4_DVI_MAX_KHZ)) return STATUS_NOT_SUPPORTED;
+    INTEL_DP_LINK DpLink = {};
+    if (OwnPort && !Gen4DpFindLink(Dev, Link->PixelClockKHz, &DpLink)) return STATUS_NOT_SUPPORTED;
+    const BOOLEAN DisplayPort = DpLink.Lanes != 0;
+    if (OwnPort && !DisplayPort && (Link->PixelClockKHz < GEN4_DVI_MIN_KHZ || Link->PixelClockKHz > GEN4_DVI_MAX_KHZ)) return STATUS_NOT_SUPPORTED;
     const BOOLEAN Encoder = Sdvo && !OwnPort;
     const ULONG Multiplier = Encoder ? Gen3SdvoMultiplier(Link->PixelClockKHz) : 1;
     const ULONG ClockKHz = Link->PixelClockKHz * Multiplier;
@@ -1216,7 +1224,8 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     const GEN4_CLOCK Kind = Panel ? (DualChannel ? GEN4_CLOCK_PANEL_DUAL : GEN4_CLOCK_PANEL)
                                   : Ports == INTEL_PORT_DVI && !OwnPort ? GEN4_CLOCK_ENCODER : GEN4_CLOCK_MONITOR;
     GEN3_PLL Pll = {};
-    if (!BiosClock && !(IntelIs4Series(Dev) ? Gen4FindPll(Kind, ClockKHz, &Pll)
+    if (DisplayPort) Pll = Gen4DpPll(&DpLink);
+    else if (!BiosClock && !(IntelIs4Series(Dev) ? Gen4FindPll(Kind, ClockKHz, &Pll)
                                             : Gen3FindPll(Gen3PllLimits(FALSE, Panel, DualChannel, ClockKHz), ClockKHz, &Pll)))
     {
         IGFX_LOG_ERR("Gen4SetMode: Failed to find DPLL parameters for %lu kHz", ClockKHz);
@@ -1236,7 +1245,7 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
         if (Other->Unused || !(Other->Ports & ~Ports)) Gen4HaltPipe(Dev, Other);
         else
         {
-            Gen4DarkPorts(Dev, Other->Ports & Ports);
+            Gen4DarkPorts(Dev, Other->Ports & Ports, FALSE);
             Other->Ports &= ~Ports;
         }
     }
@@ -1246,7 +1255,7 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
 
     // The BIOS may have lit any port from either pipe. Only the other picture keeps its own.
     const ULONG OtherPorts = Other && Other->ModeSet ? Other->Ports : 0;
-    Gen4DarkPorts(Dev, GEN4_ALL_PORTS & ~OtherPorts);
+    Gen4DarkPorts(Dev, GEN4_ALL_PORTS & ~OtherPorts, FALSE);
 
     // 1. Disable the plane, then the pipe before reprogramming DPLL and timings
     Gen4PlaneOff(Dev, P->PlaneBase);
@@ -1309,7 +1318,9 @@ static NTSTATUS Gen4SetMode(_Inout_ INTEL_HW_DEVICE*            Dev,
     IntelWrite32(Dev, Gen3PipeReg(P, INTEL_REG_BCLRPAT_A), 0); // Black
 
     // The encoder needs its timings before the link starts.
-    if (OwnPort) Gen4DviProgram(Dev, P->PipeB, Link);
+    if (Sdvo) RtlZeroMemory(&Dev->Dp.Link, sizeof(Dev->Dp.Link));
+    if (DisplayPort) Gen4DpProgram(Dev, P->PipeB, Link, &DpLink);
+    else if (OwnPort) Gen4DviProgram(Dev, P->PipeB, Link);
     else if (Sdvo)
     {
         const INTEL_DISPLAY_TIMING Whole = Gen3WholeTiming(*Link);
@@ -1499,7 +1510,19 @@ static BOOLEAN Gen4FindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL
         return TRUE;
     }
     INTEL_MONITOR Vga, Dvi;
-    Gen3LookAtPorts(Dev, &Vga, &Dvi);
+    if (Gen4DpLook(Dev))
+    {
+        Gen3LookAtVga(Dev, &Vga);
+        Gen4DpReadMonitor(Dev, &Dvi);
+        Gen3LogEdid("DisplayPort", &Dvi);
+        Gen4DpKeepLink(Dev);
+    }
+    else
+    {
+        Gen3LookAtPorts(Dev, &Vga, &Dvi);
+        // Now there is a DVI or HDMI monitor, or an adapter for one.
+        if (Dvi.HasEdid) Dev->Dp.There = FALSE;
+    }
     if (!Vga.Connected && !Dvi.Connected) return FALSE;
     if (Dev->PipeCount > 1)
     {
@@ -1509,6 +1532,15 @@ static BOOLEAN Gen4FindMonitors(_Inout_ INTEL_HW_DEVICE* Dev, _Out_writes_(INTEL
     }
     Monitors[0] = Vga;
     return Vga.Connected;
+}
+
+static ULONG Gen4SeenMonitors(_Inout_ INTEL_HW_DEVICE* Dev)
+{
+    PAGED_CODE();
+
+    // DisplayPort monitors do not answer on the pins of the others.
+    const ULONG Seen = Gen3SeenMonitors(Dev);
+    return Seen | (!(Seen & 2) && Gen4DpLook(Dev) ? 2 : 0);
 }
 
 #pragma code_seg(push)
@@ -2088,7 +2120,7 @@ static const INTEL_HW_OPS g_Gen4HwOps =
     NULL, // FixTiming
     Gen4Retime,
     Gen3WatchMonitors,
-    Gen3SeenMonitors,
+    Gen4SeenMonitors,
     Gen4FindMonitors,
     Gen4PanelHasBacklight,
     Gen4PanelGetBrightness,

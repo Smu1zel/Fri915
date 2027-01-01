@@ -435,7 +435,7 @@ static double Decimal(HWND Dialog, int Id)
 // What the monitor says about itself. Empty if it says nothing or the signal fits.
 static std::wstring Warning(const IGFX_DISPLAY& d, const IGFX_TIMING& t)
 {
-    if (d.Port == IGFX_PORT_DVI && t.ClockKHz > 165000) return L"DVI ends at 165 MHz. Many monitors show nothing with a faster clock.";
+    if (d.Port == IGFX_PORT_DVI && !(d.State & IGFX_DISPLAY_DP) && t.ClockKHz > 165000) return L"DVI ends at 165 MHz. Many monitors show nothing with a faster clock.";
     for (int i = 54; (d.State & IGFX_DISPLAY_EDID) && i < 126; i += 18)
     {
         const UINT8* e = d.Edid + i;
@@ -766,7 +766,7 @@ static void ShowSizePage()
     else
     {
         std::wstring Text = Print(L"%d pixels, %d lines", OffsetX, OffsetY);
-        if (d->Now.Port == IGFX_PORT_DVI && !(t.Left | t.Right | t.Top | t.Bottom)) Text = L"DVI: moves only a picture with borders, so make it smaller first.";
+        if (d->Now.Port == IGFX_PORT_DVI && !(t.Left | t.Right | t.Top | t.Bottom)) Text = L"Digital monitors: make the picture smaller first to move it.";
         Say(Page, IDC_OFFSET, Text);
         const bool Same = SameSize(t, d->Now.Timing);
         Text = Print(Same ? L"Desktop: %u x %u, %.2f Hz" : L"Desktop after Apply: %u x %u, %.2f Hz", WidthOf(t), HeightOf(t), RefreshOf(t));

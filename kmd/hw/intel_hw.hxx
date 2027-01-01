@@ -317,6 +317,30 @@ typedef struct _INTEL_PIPE
     ULONG                  Gamma[256];      // Palette: red << 16 | green << 8 | blue
 } INTEL_PIPE;
 
+// How the link to a DisplayPort monitor runs. All zero for any other kind of monitor.
+struct INTEL_DP_LINK
+{
+    ULONG RateKHz;  // Symbols of one lane
+    ULONG Lanes;
+    ULONG Enhanced; // Longer marks between the parts of a frame
+};
+
+// The DisplayPort side of the socket at Dev->SdvoPort, see gen4/gen4_dp.hxx
+struct INTEL_DISPLAY_PORT
+{
+    ULONG         Port;        // Its register. Zero if there is none.
+    BOOLEAN       There;       // The last monitor that answered at the socket was a DisplayPort monitor.
+    UCHAR         Revision;    // The rest of this group is what that monitor can do.
+    BOOLEAN       Enhanced;
+    BOOLEAN       Branch;      // It is a converter for another kind of monitor.
+    ULONG         WaitMs;      // How long it takes to judge the link. Zero for the usual time.
+    ULONG         MaxLanes;
+    ULONG         MaxRateKHz;
+    ULONG         MaxClockKHz; // Of a picture
+    INTEL_DP_LINK Link;        // The one that the mode was set with
+    ULONG         Control;     // The port register for it, without the bits that change while the link starts
+};
+
 typedef struct _INTEL_HW_DEVICE
 {
     BOOLEAN                Initialized;
@@ -380,6 +404,7 @@ typedef struct _INTEL_HW_DEVICE
     UCHAR                  SdvoSlave;
     UCHAR                  SdvoDdcBus;
     ULONG                  DviPins;         // 4 series: SdvoPort drives a monitor by itself, over these pins. Zero with an encoder.
+    INTEL_DISPLAY_PORT     Dp;              // 4 series: the same socket, for DisplayPort
     BOOLEAN                DdcSlow;         // Wait longer for the other side
     USHORT                 SdvoTvOutputs;   // All that are for a TV
     UCHAR                  SdvoInput[16];   // Timing that the TV encoder wants, as it gave it
@@ -725,7 +750,7 @@ VOID IntelHwEdidModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_r
 // The user's own modes, added to the list. Those that do not work here are left out.
 VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_ const IGFX_MONITOR_SETTINGS* Settings, _Inout_ INTEL_MODES* Modes);
 BOOLEAN IntelHwCheckTiming(_In_ const IGFX_TIMING* Timing, _In_ ULONG MaxClockKHz);
-ULONG IntelHwMaxClock(_In_ const INTEL_HW_DEVICE* Dev);
+ULONG IntelHwMaxClock(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor);
 // The mode of this size with this signal, or if there is none any of this size
 const INTEL_DISPLAY_TIMING* IntelHwFindSignal(_In_ const INTEL_MODES* Modes, _In_ ULONG Width, _In_ ULONG Height, _In_ ULONG HTotal, _In_ ULONG VTotal, _In_ ULONG ClockKHz, _In_ BOOLEAN Interlaced);
 // Do both look the same to Windows?
@@ -752,10 +777,10 @@ const INTEL_DISPLAY_TIMING* IntelHwFindMode(_In_ const INTEL_MODES* Modes, _In_ 
 const INTEL_DISPLAY_TIMING* IntelHwPreferredMode(_In_ const INTEL_MODES* Modes);
 
 // One pipe can feed two ports if the chip repeats the pixels for the encoder by itself. TVs and
-// panels have timings of their own.
+// panels have timings of their own, and a pipe for DisplayPort runs with a clock that no other port can use.
 static __inline bool IntelCanClone(_In_ const INTEL_HW_DEVICE* Dev)
 {
-    return Dev->PipeCount > 1 && Dev->ChipInfo->HasDpllMultiplier &&
+    return Dev->PipeCount > 1 && Dev->ChipInfo->HasDpllMultiplier && !Dev->Dp.There &&
            !((Dev->MonitorPorts[0] | Dev->MonitorPorts[1]) & (INTEL_PORT_PANEL | INTEL_PORT_TV));
 }
 
