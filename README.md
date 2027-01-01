@@ -53,7 +53,6 @@ The graphics in the first Core i3, i5, i7, Pentium, and Celeron processors with 
 * **Duplicated (cloned) displays:** Both monitors must share a single timing rather than running independent timings per output.
 * **No HDMI audio:** HDMI add-in cards are driven as DVI (video works, audio does not).
 * **Uncommon outputs & TV standards:** Secondary SDVO VGA/LVDS cards, dual add-in cards, and PAL-M / PAL-N / NTSC 4.43 TV formats are not supported yet.
-* **Control panel:** Vertical sync cannot be turned off for Direct3D programs, because Windows does not allow the driver to do that.
 * **Frame Buffer Compression:** Not out-of-scope, but would require extensive refactoring to work.
 * **Hybrid graphics (Optimus / switchable GPUs) & ambient light sensors:** Unable to test, and requires reverse-engineering undocumented Intel-Nvidia interfaces.
 
