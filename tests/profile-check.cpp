@@ -30,7 +30,7 @@ static bool Same(const PROFILE& a, const PROFILE& b)
 {
     bool Good = a.Name == b.Name && a.Width == b.Width && a.Height == b.Height && a.Bits == b.Bits && a.Hz == b.Hz && a.Interlaced == b.Interlaced && a.Own == b.Own &&
                 SameTiming(a.Timing, b.Timing) && a.Scaling == b.Scaling && a.HasTv == b.HasTv && !memcmp(&a.Tv, &b.Tv, sizeof(a.Tv)) &&
-                !memcmp(&a.Saving, &b.Saving, sizeof(a.Saving)) && a.Saturation == b.Saturation && a.Video == b.Video && a.Programs == b.Programs;
+                !memcmp(&a.Saving, &b.Saving, sizeof(a.Saving)) && a.Saturation == b.Saturation && !memcmp(a.Light, b.Light, sizeof(a.Light)) && a.Video == b.Video && a.Programs == b.Programs;
     for (unsigned i = 0; i < IGFX_COLORS; ++i) Good = Good && SameSliders(a.Colors[i], b.Colors[i]);
     return Good;
 }
@@ -45,6 +45,8 @@ static PROFILE Keep(const DISPLAY& d, const wchar_t* Name)
 {
     PROFILE p = {}, Read = {};
     Check(MakeProfile(d, Name, &p), "made");
+    Check(p.Light[LIGHT_BRIGHTNESS] == -1 && p.Light[LIGHT_CONTRAST] == -1, "nobody asked the monitor", p.Light[0], p.Light[1]);
+    p.Light[LIGHT_BRIGHTNESS] = 30; // The contrast stays unknown.
     Check(SaveProfile(p) && Known(Name), "saved");
     Check(LoadProfile(Name, &Read) && Same(p, Read), "reads as it was written", Read.Width, Read.Hz);
     return p;
@@ -63,6 +65,7 @@ static void Use(DISPLAY* d, const wchar_t* Name)
     Check(r == RESULT_KEPT, "kept", r);
     Check(SaveVideo(p.Video) && SavePrograms(p.Programs), "settings of the programs");
     Check(MakeProfile(*d, Name, &After), "made again");
+    memcpy(After.Light, p.Light, sizeof(After.Light)); // This test leaves the monitor alone. ddc-check changes it.
     Check(Same(p, After), "everything is as in the profile", After.Width, After.Hz);
     printf("  %s: %ux%u, %u Hz, %u own resolutions\n", Case.c_str(), After.Width, After.Height, After.Hz, d->Now.Settings.Count);
     // A second time there is nothing to do and nothing to ask.
@@ -185,8 +188,23 @@ static void All(DISPLAY d)
     Check(LoadVideo() == Video && LoadPrograms() == Programs, "programs");
 }
 
+// Percent and the range of a monitor, in both directions
+static void Percents()
+{
+    Case = "percent";
+    for (int Most : { 1, 7, 63, 100, 255, 1000, 65535 })
+        for (int Value = 0; Value <= Most; Value += Most / 50 + 1)
+        {
+            const LIGHT l = { Value, Most };
+            const int Percent = PercentOf(l), Back = FromPercent(l, Percent);
+            Check(Percent >= 0 && Percent <= 100 && Back >= 0 && Back <= Most && PercentOf({ Back, Most }) == Percent, "the same again", Value, Most);
+        }
+    Check(FromPercent({ 0, 255 }, 0) == 0 && FromPercent({ 0, 255 }, 100) == 255 && PercentOf({ 5, 0 }) == -1, "ends");
+}
+
 int main()
 {
+    Percents();
     Case = "names";
     Check(CleanName(L"  TV \\ 50 Hz\t") == L"TV  50 Hz" && CleanName(L" \\ ").empty() && CleanName(std::wstring(100, L'x')).size() == PROFILE_NAME_ROOM - 1, "clean");
     const std::vector<DISPLAY> Displays = ReadDisplays();

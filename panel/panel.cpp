@@ -1,7 +1,8 @@
 // Open-Source WDDM Display Driver for Intel Graphics (MS-PL)
 // fri915-panel.exe: resolutions, refresh rates and timings of the user's own, size and position of
-// the picture, its colors, those of videos, the settings of 3D programs and of a TV, power saving,
-// profiles that hold all of these, and a report about the hardware.
+// the picture, its colors, brightness and contrast of the monitor itself, power saving, the colors of
+// videos, the settings of 3D programs and of a TV, profiles that hold all of these, and a report about
+// the hardware.
 // Position and colors change while the user moves them, and go back without OK or Apply. Everything
 // that could leave the screen black is shown first, and goes back after 15 seconds without an answer.
 // To look at it without the driver:
@@ -29,6 +30,7 @@ namespace Gdiplus { using std::min; using std::max; } // display.h turned the ma
 #include <gdiplus.h>
 #pragma warning(pop)
 #include "colors.h"
+#include "light.h"
 #include "report.h"
 #include "saturation.h"
 #include "programs.h"
@@ -43,7 +45,7 @@ namespace Gdiplus { using std::min; using std::max; } // display.h turned the ma
 #define CONFIRM_SECONDS 15
 
 static HINSTANCE Instance;
-enum { PAGE_MODE, PAGE_SIZE, PAGE_COLOR, PAGE_VIDEO, PAGE_GAMES, PAGE_TV, PAGE_POWER, PAGE_INFO, PAGE_COUNT };
+enum { PAGE_MODE, PAGE_SIZE, PAGE_COLOR, PAGE_DISPLAY, PAGE_VIDEO, PAGE_GAMES, PAGE_TV, PAGE_INFO, PAGE_COUNT };
 static HWND Main, Pages[PAGE_COUNT];
 static std::vector<DISPLAY> Displays;
 static int Chosen = -1;
@@ -221,6 +223,23 @@ static RECT Inner; // What the edges leave free, in pixels of the desktop
 static HWND Guides[8]; // Four lines, then four arrows
 static bool Away; // The user is in another program
 
+// The monitor's own settings. Kept is what comes back without OK or Apply, and Sent is what it was told last.
+static struct
+{
+    std::wstring Device; // Whose settings these are, or empty if it is no monitor that could have them
+    LIGHT_STATE State;
+    LIGHT Kept[LIGHT_COUNT];
+    int Sent[LIGHT_COUNT];
+    unsigned Question;   // For TakeLights
+} Light;
+
+static void SendLight(int Which, int Value)
+{
+    if (Light.State != LIGHT_READY || !Light.Kept[Which].Most || Light.Sent[Which] == Value) return;
+    Light.Sent[Which] = Value;
+    SetLight(Light.Device, Which, Value);
+}
+
 static void ShowLive(const IGFX_MONITOR_SETTINGS& Settings, const IGFX_COLOR_SETTINGS& Colors, int Saturation)
 {
     const DISPLAY* d = Now();
@@ -359,6 +378,7 @@ static void Restore()
     HideEdges();
     if (const DISPLAY* d = Now()) ShowLive(d->Now.Settings, d->Now.Colors, SavedSaturation());
     if (!(LoadVideo() == KeptVideo)) SaveVideo(KeptVideo);
+    for (int i = 0; i < LIGHT_COUNT; ++i) SendLight(i, Light.Kept[i].Value);
 }
 
 // Buttons fade from one look to the next, in bitmaps that they share with those of the question. When
@@ -1060,7 +1080,177 @@ static INT_PTR CALLBACK ColorProc(HWND Page, UINT Message, WPARAM w, LPARAM l)
     return TRUE;
 }
 
-// ---- Fourth page: videos ----
+// ---- Fourth page: brightness and contrast of the monitor itself ----
+
+static bool LightChanges()
+{
+    bool Any = false;
+    for (int i = 0; i < LIGHT_COUNT; ++i) Any = Any || (Light.State == LIGHT_READY && Light.Kept[i].Most && Light.Sent[i] != Light.Kept[i].Value);
+    return Any;
+}
+
+static void ShowLights()
+{
+    const HWND Page = Pages[PAGE_DISPLAY];
+    const DISPLAY* d = Now();
+    const bool Ready = Light.State == LIGHT_READY;
+    for (int i = 0; i < LIGHT_COUNT; ++i)
+    {
+        const LIGHT l = { Light.Sent[i], Ready ? Light.Kept[i].Most : 0 };
+        Say(Page, IDC_LIGHTVALUE + i, l.Most ? Print(L"%d %%", PercentOf(l)) : L"");
+        for (int Id : { IDC_LIGHTSLIDER, IDC_LIGHTVALUE }) Enable(Page, Id + i, l.Most != 0);
+    }
+    const wchar_t* Text = L"Changes DisplayPort monitors directly, like the buttons on the monitor. To change only the picture that your PC sends, use the Color page.";
+    if (!d) Text = L"";
+    else if (d->Device.empty() || !(d->Now.State & IGFX_DISPLAY_SHOWN)) Text = L"This monitor is not in use.";
+    else if (d->Now.Port == IGFX_PORT_PANEL) Text = L"To change the brightness of a laptop screen, use the keys of your laptop or the power options of Windows.";
+    else if (d->Now.Port == IGFX_PORT_TV) Text = L"Your TV does not support this option.";
+    else if (Light.State == LIGHT_UNKNOWN) Text = L"Reading the settings of your monitor...";
+    else if (Light.State == LIGHT_SHARED) Text = L"Two monitors share this picture. Extend the desktop or use only one of them first.";
+    else if (Light.State == LIGHT_MISSING) Text = L"Your monitor does not support this option, or it is turned off. Look for \"DDC/CI\" in the menu of your monitor.";
+    else if (!Light.Kept[LIGHT_BRIGHTNESS].Most) Text = L"Your monitor does not support changing the brightness.";
+    else if (!Light.Kept[LIGHT_CONTRAST].Most) Text = L"Your monitor does not support changing the contrast.";
+    Say(Page, IDC_LIGHTTEXT, Text);
+}
+
+// Moves the sliders to what is kept.
+static void SetLightSliders()
+{
+    for (int i = 0; i < LIGHT_COUNT; ++i)
+    {
+        const HWND Control = GetDlgItem(Pages[PAGE_DISPLAY], IDC_LIGHTSLIDER + i);
+        SendMessageW(Control, TBM_SETRANGEMIN, FALSE, 0);
+        SendMessageW(Control, TBM_SETRANGEMAX, TRUE, std::max(Light.Kept[i].Most, 1));
+        SendMessageW(Control, TBM_SETPAGESIZE, 0, std::max(Light.Kept[i].Most / 10, 1));
+        SendMessageW(Control, TBM_SETPOS, TRUE, Light.Kept[i].Value);
+        Light.Sent[i] = Light.Kept[i].Value;
+    }
+    ShowLights();
+}
+
+// The thread has an answer. It does not count any more if the user moved a slider after the question.
+static void TakeLightAnswer()
+{
+    LIGHT_STATE State;
+    LIGHT Lights[LIGHT_COUNT];
+    if (!TakeLights(Light.Question, &State, Lights)) return;
+    Light.State = State;
+    memcpy(Light.Kept, Lights, sizeof(Lights));
+    SetLightSliders();
+}
+
+// Until the answer comes, the page shows what the same monitor said last.
+static void ReadLightControls()
+{
+    const DISPLAY* d = Now();
+    const bool Can = d && (d->Now.State & IGFX_DISPLAY_SHOWN) && d->Now.Port != IGFX_PORT_TV && d->Now.Port != IGFX_PORT_PANEL;
+    const std::wstring Device = Can ? d->Device : L"";
+    if (Device != Light.Device || Light.State != LIGHT_READY)
+    {
+        Light.Device = Device;
+        Light.State = LIGHT_UNKNOWN;
+        memset(Light.Kept, 0, sizeof(Light.Kept));
+    }
+    SetLightSliders();
+    Light.Question = Device.empty() ? 0 : AskLights(Device, Main);
+}
+
+// For profiles, which cannot wait for the message.
+static void WaitForLights()
+{
+    if (Light.State != LIGHT_UNKNOWN || Light.Device.empty()) return;
+    const HCURSOR Before = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    FinishLights(3000);
+    SetCursor(Before);
+    TakeLightAnswer();
+}
+
+static bool LightMessage(HWND Page, UINT Message, WPARAM w, LPARAM l)
+{
+    // The user may have turned DDC/CI on meanwhile.
+    if (Message == WM_SHOWWINDOW && w && Light.State == LIGHT_MISSING) ReadLightControls();
+    if (Message != WM_HSCROLL || Busy || !Now()) return false;
+    const int Id = GetDlgCtrlID((HWND)l);
+    SendLight(Id - IDC_LIGHTSLIDER, Slider(Page, Id));
+    ShowLights();
+    Changed();
+    return true;
+}
+
+// ---- On the same page: power saving, for the whole adapter ----
+
+static void ShowPowerState()
+{
+    const HWND Page = Pages[PAGE_DISPLAY];
+    const DISPLAY* d = Now();
+    const UINT32 Can = d ? d->Now.SavingCan : 0, On = d ? d->Now.Saving.Features : 0, Works = d ? d->Now.SavingNow : 0;
+    auto State = [&](UINT32 Feature, const wchar_t* Text, const wchar_t* Waits)
+    {
+        if (!(Can & Feature)) return std::wstring(d ? L"Your system does not support this option." : L"");
+        return std::wstring(Text) + (!(On & Feature) ? L"" : Works & Feature ? L" Working now." : Waits);
+    };
+    Say(Page, IDC_SLEEP_TEXT, State(IGFX_SAVE_SELF_REFRESH, L"Only with one screen, and not while a film plays.", L" Currently inactive."));
+    Say(Page, IDC_DIM_TEXT, State(IGFX_SAVE_DIMMING, L"Very bright spots can lose some detail.", L" Currently inactive. Works only on battery, and not while a film plays."));
+}
+
+static void ReadPowerControls()
+{
+    const HWND Page = Pages[PAGE_DISPLAY];
+    const DISPLAY* d = Now();
+    const UINT32 Can = d ? d->Now.SavingCan : 0;
+    const IGFX_SAVING_SETTINGS s = d ? d->Now.Saving : IGFX_SAVING_SETTINGS{};
+    CheckDlgButton(Page, IDC_SLEEP, s.Features & IGFX_SAVE_SELF_REFRESH ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(Page, IDC_DIM, s.Features & IGFX_SAVE_DIMMING ? BST_CHECKED : BST_UNCHECKED);
+    ComboBox_SetCurSel(GetDlgItem(Page, IDC_STRENGTH), std::min(s.Dimming, 2u));
+    Enable(Page, IDC_SLEEP, (Can & IGFX_SAVE_SELF_REFRESH) != 0);
+    Enable(Page, IDC_DIM, (Can & IGFX_SAVE_DIMMING) != 0);
+    Enable(Page, IDC_STRENGTH, (Can & IGFX_SAVE_DIMMING) != 0);
+    Say(Page, IDC_POWER_TEXT, Can ? L"These options are experimental. If the display flickers or shows artifacts after you click OK or Apply, click Revert or wait 15 seconds." :
+        d ? L"These options require a mobile 945 chipset, an Atom processor with GMA 3150, or a 4 series chipset with GMA X4500 graphics." : L"");
+    ShowPowerState();
+}
+
+static bool PowerMessage(HWND Page, UINT Message, WPARAM w)
+{
+    if (Message == WM_INITDIALOG)
+    {
+        for (const wchar_t* s : { L"Low, hardly visible", L"Medium", L"High, saves the most" }) ComboBox_AddString(GetDlgItem(Page, IDC_STRENGTH), s);
+        return true;
+    }
+    if (Message == WM_SHOWWINDOW)
+    {
+        if (w) SetTimer(Page, 1, 1000, NULL); else KillTimer(Page, 1);
+        return false;
+    }
+    DISPLAY* d = Now();
+    if (Busy || !d || !d->Now.SavingCan) return false;
+    if (Message == WM_TIMER)
+    {
+        // Only what works right now. The rest may be half changed by the user.
+        IGFX_DISPLAY Request = {};
+        Request.Monitor = d->Now.Monitor;
+        if (AskMonitor(*d, &Request) >= 0) d->Now.SavingNow = Request.SavingNow;
+        ShowPowerState();
+        return true;
+    }
+    if (Message != WM_COMMAND) return false;
+    Changed();
+    return true;
+}
+
+static IGFX_SAVING_SETTINGS PickedSaving()
+{
+    const HWND Page = Pages[PAGE_DISPLAY];
+    IGFX_SAVING_SETTINGS s = Now()->Now.Saving;
+    if (!Now()->Now.SavingCan) return s;
+    s.Features = (IsDlgButtonChecked(Page, IDC_SLEEP) ? IGFX_SAVE_SELF_REFRESH : 0) | (IsDlgButtonChecked(Page, IDC_DIM) ? IGFX_SAVE_DIMMING : 0);
+    s.Dimming = std::max(Choice(Page, IDC_STRENGTH), 0);
+    return s;
+}
+
+static INT_PTR CALLBACK DisplayProc(HWND Page, UINT Message, WPARAM w, LPARAM l) { return LightMessage(Page, Message, w, l) || PowerMessage(Page, Message, w); }
+
+// ---- Fifth page: videos ----
 
 enum { VIDEO_SLIDERS = 6, VIDEO_FILTERS = 4 }; // The last two are filters.
 
@@ -1118,7 +1308,7 @@ static INT_PTR CALLBACK VideoProc(HWND, UINT Message, WPARAM w, LPARAM l)
     return TRUE;
 }
 
-// ---- Fifth page: 3D programs ----
+// ---- Sixth page: 3D programs ----
 
 static PROGRAMS Programs(1); // With the changes that nobody has applied yet
 static bool Gen3;            // Its texture filter takes only four samples, and its videos have no filters.
@@ -1208,12 +1398,13 @@ static INT_PTR CALLBACK GamesProc(HWND Page, UINT Message, WPARAM w, LPARAM)
     return TRUE;
 }
 
-// ---- Settings that only the Direct3D and OpenGL drivers read ----
+// ---- Settings that the kernel driver does not know ----
 
-static bool OwnChanges() { return !(PickedVideo() == KeptVideo) || !(Programs == LoadPrograms()); }
+static bool OwnChanges() { return LightChanges() || !(PickedVideo() == KeptVideo) || !(Programs == LoadPrograms()); }
 
 static bool SaveOwnChanges()
 {
+    for (int i = 0; i < LIGHT_COUNT; ++i) Light.Kept[i].Value = Light.Sent[i]; // The monitor has them already.
     if (!OwnChanges()) return true;
     const VIDEO_SETTINGS v = PickedVideo();
     if (!SaveVideo(v) || !SavePrograms(Programs)) return false;
@@ -1237,7 +1428,7 @@ static void ReadOwnPages()
     for (int Id : { IDC_PROGRAM, IDC_ADDPROGRAM, IDC_WAITSYNC, IDC_FILTER }) Enable(Pages[PAGE_GAMES], Id, Now() != NULL);
 }
 
-// ---- Sixth page: TV ----
+// ---- Seventh page: TV ----
 
 static const struct { const wchar_t* Name; INT32 IGFX_TV_SETTINGS::*Value; UINT32 Control; } Tunes[] =
 {
@@ -1323,77 +1514,6 @@ static IGFX_TV_SETTINGS PickedTv()
         const int v = Slider(Page, IDC_TVSLIDER + i);
         s.*Tunes[i].Value = IsPart(i) && v == 87 && s.*Tunes[i].Value != 87 ? 0 : v;
     }
-    return s;
-}
-// ---- Seventh page: power saving, for the whole adapter ----
-
-static void ShowPowerState()
-{
-    const HWND Page = Pages[PAGE_POWER];
-    const DISPLAY* d = Now();
-    const UINT32 Can = d ? d->Now.SavingCan : 0, On = d ? d->Now.Saving.Features : 0, Works = d ? d->Now.SavingNow : 0;
-    auto State = [&](UINT32 Feature, const wchar_t* Text, const wchar_t* Waits)
-    {
-        if (!(Can & Feature)) return std::wstring(d ? L"Your system does not support this option." : L"");
-        return std::wstring(Text) + (!(On & Feature) ? L"" : Works & Feature ? L"\nWorking now." : Waits);
-    };
-    Say(Page, IDC_SLEEP_TEXT, State(IGFX_SAVE_SELF_REFRESH, L"The picture stays the same. Only with one screen, and not while a film plays.", L"\nCurrently inactive."));
-    Say(Page, IDC_DIM_TEXT, State(IGFX_SAVE_DIMMING, L"Less light behind the screen, and brighter colors make up for it. Very bright spots can lose some detail.",
-                                  L"\nWaiting: only on battery, and not while a film plays."));
-}
-
-static void ReadPowerPage()
-{
-    const HWND Page = Pages[PAGE_POWER];
-    const DISPLAY* d = Now();
-    const UINT32 Can = d ? d->Now.SavingCan : 0;
-    const IGFX_SAVING_SETTINGS s = d ? d->Now.Saving : IGFX_SAVING_SETTINGS{};
-    CheckDlgButton(Page, IDC_SLEEP, s.Features & IGFX_SAVE_SELF_REFRESH ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(Page, IDC_DIM, s.Features & IGFX_SAVE_DIMMING ? BST_CHECKED : BST_UNCHECKED);
-    ComboBox_SetCurSel(GetDlgItem(Page, IDC_STRENGTH), std::min(s.Dimming, 2u));
-    Enable(Page, IDC_SLEEP, (Can & IGFX_SAVE_SELF_REFRESH) != 0);
-    Enable(Page, IDC_DIM, (Can & IGFX_SAVE_DIMMING) != 0);
-    Enable(Page, IDC_STRENGTH, (Can & IGFX_SAVE_DIMMING) != 0);
-    Say(Page, IDC_POWER_TEXT, Can ? L"These options are experimental. After clicking OK or Apply, confirm to keep the change. If the display flickers or shows artifacts, click Revert or wait 15 seconds." :
-        d ? L"These options require a mobile 945 chipset, an Atom processor with GMA 3150, or a 4 series chipset with GMA X4500 graphics." : L"");
-    ShowPowerState();
-}
-
-static INT_PTR CALLBACK PowerProc(HWND Page, UINT Message, WPARAM w, LPARAM)
-{
-    if (Message == WM_INITDIALOG)
-    {
-        for (const wchar_t* s : { L"Low, hardly visible", L"Medium", L"High, saves the most" }) ComboBox_AddString(GetDlgItem(Page, IDC_STRENGTH), s);
-        return TRUE;
-    }
-    if (Message == WM_SHOWWINDOW)
-    {
-        if (w) SetTimer(Page, 1, 1000, NULL); else KillTimer(Page, 1);
-        return FALSE;
-    }
-    DISPLAY* d = Now();
-    if (Busy || !d || !d->Now.SavingCan) return FALSE;
-    if (Message == WM_TIMER)
-    {
-        // Only what works right now. The rest may be half changed by the user.
-        IGFX_DISPLAY Request = {};
-        Request.Monitor = d->Now.Monitor;
-        if (AskMonitor(*d, &Request) >= 0) d->Now.SavingNow = Request.SavingNow;
-        ShowPowerState();
-        return TRUE;
-    }
-    if (Message != WM_COMMAND) return FALSE;
-    Changed();
-    return TRUE;
-}
-
-static IGFX_SAVING_SETTINGS PickedSaving()
-{
-    const HWND Page = Pages[PAGE_POWER];
-    IGFX_SAVING_SETTINGS s = Now()->Now.Saving;
-    if (!Now()->Now.SavingCan) return s;
-    s.Features = (IsDlgButtonChecked(Page, IDC_SLEEP) ? IGFX_SAVE_SELF_REFRESH : 0) | (IsDlgButtonChecked(Page, IDC_DIM) ? IGFX_SAVE_DIMMING : 0);
-    s.Dimming = std::max(Choice(Page, IDC_STRENGTH), 0);
     return s;
 }
 
@@ -1574,7 +1694,10 @@ static void SaveAsProfile()
     for (const std::wstring& Known : ProfileNames())
         if (!_wcsicmp(Known.c_str(), Name.c_str()) && !Sure(L"The profile \"" + Known + L"\" already exists. Do you want to replace it?")) return;
     PROFILE p;
-    if (!Now() || !MakeProfile(*Now(), Name, &p)) Complain(L"This monitor is not in use, so there is nothing to save.");
+    const bool Made = Now() && MakeProfile(*Now(), Name, &p);
+    WaitForLights();
+    for (int i = 0; Made && Light.State == LIGHT_READY && i < LIGHT_COUNT; ++i) p.Light[i] = PercentOf(Light.Kept[i]);
+    if (!Made) Complain(L"This monitor is not in use, so there is nothing to save.");
     else if (!SaveProfile(p)) Complain(L"The profile could not be saved.");
 }
 
@@ -1590,6 +1713,13 @@ static void ApplyProfile(const std::wstring& Name)
     // The question should show it as well. This also starts the process that does it, which saving alone does not.
     if (Saturation >= 0) ShowLive(Live.Settings, Live.Colors, Saturation);
     if (!Try(c, !ChangesPicture(*Now(), c), Saturation)) return;
+    WaitForLights();
+    for (int i = 0; i < LIGHT_COUNT; ++i)
+    {
+        if (Light.State != LIGHT_READY || !Light.Kept[i].Most || p.Light[i] < 0) continue;
+        SendLight(i, FromPercent(Light.Kept[i], p.Light[i]));
+        Light.Kept[i].Value = Light.Sent[i];
+    }
     if (!SaveVideo(p.Video) || !SavePrograms(p.Programs)) Complain(L"The settings for videos and 3D programs could not be saved.");
     Read();
 }
@@ -1658,9 +1788,10 @@ static void ReadPages()
     ReadModePage();
     ReadSizePage();
     ReadColorPage();
+    ReadLightControls();
     ReadOwnPages();
     ReadTvPage();
-    ReadPowerPage();
+    ReadPowerControls();
     if (IsWindowVisible(Pages[PAGE_INFO])) ReadInfoPage();
     EnableApply(false);
     DEVMODEW m;
@@ -1706,14 +1837,28 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
             SendMessageW(Dialog, WM_SETICON, ICON_SMALL, (LPARAM)LoadImageW(Instance, MAKEINTRESOURCEW(IDI_PANEL), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
             static const struct { const wchar_t* Name; int Id; DLGPROC Proc; } All[] =
                 { { L"Resolution", IDD_MODE, ModeProc }, { L"Size and position", IDD_SIZE, SizeProc }, { L"Color", IDD_COLOR, ColorProc },
-                  { L"Video", IDD_VIDEO, VideoProc }, { L"3D", IDD_GAMES, GamesProc },
-                  { L"TV", IDD_TV, TvProc }, { L"Power", IDD_POWER, PowerProc }, { L"Information", IDD_INFO, InfoProc } };
+                  { L"Display", IDD_DISPLAY, DisplayProc }, { L"Video", IDD_VIDEO, VideoProc }, { L"3D", IDD_GAMES, GamesProc },
+                  { L"TV", IDD_TV, TvProc }, { L"Information", IDD_INFO, InfoProc } };
             const HWND Tabs = GetDlgItem(Dialog, IDC_TABS);
+            // All tabs should be visible at once. If the small letters for a netbook are not enough for that, there is
+            // less room around the names. Six pixels are what Windows uses by itself.
+            for (int Padding = 6; Padding >= 1; --Padding)
+            {
+                TabCtrl_DeleteAllItems(Tabs);
+                if (Padding < 6) TabCtrl_SetPadding(Tabs, Padding, 3);
+                for (int i = 0; i < (int)ARRAYSIZE(Pages); ++i)
+                {
+                    TCITEMW Item = { TCIF_TEXT };
+                    Item.pszText = (wchar_t*)All[i].Name;
+                    TabCtrl_InsertItem(Tabs, i, &Item);
+                }
+                RECT Last = {}, Whole;
+                TabCtrl_GetItemRect(Tabs, ARRAYSIZE(Pages) - 1, &Last);
+                GetClientRect(Tabs, &Whole);
+                if (Last.right <= Whole.right) break;
+            }
             for (int i = 0; i < (int)ARRAYSIZE(Pages); ++i)
             {
-                TCITEMW Item = { TCIF_TEXT };
-                Item.pszText = (wchar_t*)All[i].Name;
-                TabCtrl_InsertItem(Tabs, i, &Item);
                 Pages[i] = CreateDialogIndirectParamW(Instance, (const DLGTEMPLATE*)Template(All[i].Id).data(), Dialog, All[i].Proc, 0);
                 EnableThemeDialogTexture(Pages[i], ETDT_ENABLETAB);
             }
@@ -1729,6 +1874,9 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
         case WM_NOTIFY:
             if (((NMHDR*)l)->code == TCN_SELCHANGE) ShowPage();
             return FALSE;
+        case WM_LIGHT:
+            TakeLightAnswer();
+            return TRUE;
         case WM_DISPLAYCHANGE:
             // Windows sends several while it is not finished.
             if (!Busy) SetTimer(Dialog, 1, 1000, NULL);
@@ -1750,7 +1898,7 @@ static INT_PTR CALLBACK MainProc(HWND Dialog, UINT Message, WPARAM w, LPARAM l)
             ShowColorPage();
             return TRUE;
         case WM_ENDSESSION:
-            if (w) Restore();
+            if (w) { Restore(); FinishLights(1000); }
             return TRUE;
         case WM_COMMAND:
             if (LOWORD(w) == IDC_MONITOR && HIWORD(w) == CBN_SELCHANGE && !Busy) { Restore(); Chosen = Choice(Dialog, IDC_MONITOR); ReadPages(); }
@@ -1813,5 +1961,6 @@ int WINAPI wWinMain(_In_ HINSTANCE This, _In_opt_ HINSTANCE, _In_ LPWSTR Line, _
 #endif
     while (Points > 7 && !Fits(Room)) --Points;
     DialogBoxIndirectParamW(Instance, (const DLGTEMPLATE*)Template(IDD_MAIN).data(), NULL, MainProc, 0);
+    FinishLights(2000); // The last value may still be on its way to the monitor.
     return 0;
 }

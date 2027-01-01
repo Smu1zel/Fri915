@@ -64,6 +64,7 @@
     <ClInclude Include="colors.h" />
     <ClInclude Include="demo.h" />
     <ClInclude Include="display.h" />
+    <ClInclude Include="light.h" />
     <ClInclude Include="menu.h" />
     <ClInclude Include="profiles.h" />
     <ClInclude Include="programs.h" />

@@ -8,7 +8,7 @@
 #define IDD_TV           103
 #define IDD_TIMING       104
 #define IDD_CONFIRM      105
-#define IDD_POWER        106
+#define IDD_DISPLAY      106
 #define IDD_COLOR        107
 #define IDD_INFO         108
 #define IDD_VIDEO        109
@@ -91,6 +91,10 @@
 #define IDC_VIDEOSLIDER  380 // Six of each
 #define IDC_VIDEOVALUE   386
 #define IDC_FILM         392
+
+#define IDC_LIGHTSLIDER  400 // Two of each, as LIGHT_*
+#define IDC_LIGHTVALUE   402
+#define IDC_LIGHTTEXT    404
 
 #define IDC_PROGRAM      370
 #define IDC_ADDPROGRAM   371

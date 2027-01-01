@@ -129,17 +129,27 @@ BEGIN
     PUSHBUTTON "&Reset", IDC_RESET, 264, 127, 58, 14
 END
 
-IDD_POWER DIALOGEX 0, 0, 332, 146
+#define LIGHT_ROW(n, Name, x, y) \
+    LTEXT Name, -1, x, y + 2, 42, 9 \
+    SLIDER(IDC_LIGHTSLIDER + n, x + 42, y, 78) \
+    RTEXT "", IDC_LIGHTVALUE + n, x + 120, y + 2, 24, 9
+
+IDD_DISPLAY DIALOGEX 0, 0, 332, 146
 PAGE_STYLE
 TEXT_FONT
 BEGIN
-    AUTOCHECKBOX "&Let memory sleep between the lines of the picture", IDC_SLEEP, 8, 8, 314, 10
-    LTEXT "", IDC_SLEEP_TEXT, 20, 20, 302, 18, SS_NOPREFIX
-    AUTOCHECKBOX "&Dim the screen for dark pictures, on battery", IDC_DIM, 8, 44, 314, 10
-    LTEXT "", IDC_DIM_TEXT, 20, 56, 302, 27, SS_NOPREFIX
-    LTEXT "&Strength:", -1, 20, 89, 34, 9
-    COMBOBOX IDC_STRENGTH, 56, 87, 146, 60, COMBO
-    LTEXT "", IDC_POWER_TEXT, 8, 112, 314, 27, SS_NOPREFIX
+    GROUPBOX "Brightness and contrast of the monitor", -1, 8, 3, 314, 50
+    LIGHT_ROW(0, "&Brightness:", 16, 14)
+    LIGHT_ROW(1, "&Contrast:", 170, 14)
+    LTEXT "", IDC_LIGHTTEXT, 16, 31, 298, 18, SS_NOPREFIX
+    GROUPBOX "Power saving", -1, 8, 56, 314, 88
+    AUTOCHECKBOX "&Let memory sleep between the lines of the picture", IDC_SLEEP, 16, 67, 298, 10
+    LTEXT "", IDC_SLEEP_TEXT, 28, 78, 286, 9, SS_NOPREFIX
+    AUTOCHECKBOX "&Dim the screen for dark pictures, on battery", IDC_DIM, 16, 90, 170, 10
+    LTEXT "&Strength:", -1, 192, 90, 32, 9
+    COMBOBOX IDC_STRENGTH, 226, 88, 88, 60, COMBO
+    LTEXT "", IDC_DIM_TEXT, 28, 102, 286, 18, SS_NOPREFIX
+    LTEXT "", IDC_POWER_TEXT, 16, 122, 298, 18, SS_NOPREFIX
 END
 
 #define COLOR_ROW(n, Name, x, y) \

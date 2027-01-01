@@ -2,6 +2,7 @@
 // screen changes. It plays a DVI monitor, a TV and a laptop screen. See panel.cpp for the command.
 #pragma once
 #include "display.h"
+#include "light.h"
 
 static std::vector<DISPLAY> g_Demo;
 static std::vector<DEVMODEW> g_DemoModes[3];
@@ -105,6 +106,23 @@ NTSTATUS AskMonitor(const DISPLAY& d, IGFX_DISPLAY* Request)
 bool AskAdapter(const DISPLAY&, ADAPTER* a)
 {
     *a = { { 0x8086, 0x29B2, 2, 3, 200 << 20, IGFX_FEATURE_TILES | IGFX_FEATURE_VIDEO | IGFX_FEATURE_OVERLAY }, 1100, 0, 0, 800ull << 20 };
+    return true;
+}
+
+// Only the first monitor understands the messages, and it takes its time like a real one.
+static LIGHT g_DemoLights[LIGHT_COUNT] = { { 55, 100 }, { 50, 100 } };
+LIGHT_STATE ReadLights(const std::wstring& Device, LIGHT Lights[LIGHT_COUNT])
+{
+    Sleep(100);
+    if (Device != L"\\\\.\\DISPLAY1") return LIGHT_MISSING;
+    memcpy(Lights, g_DemoLights, sizeof(g_DemoLights));
+    return LIGHT_READY;
+}
+bool WriteLight(const std::wstring& Device, int Which, int Value)
+{
+    Sleep(50);
+    if (Device != L"\\\\.\\DISPLAY1") return false;
+    g_DemoLights[Which].Value = Value;
     return true;
 }
 

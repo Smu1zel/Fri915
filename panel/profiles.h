@@ -6,6 +6,7 @@
 #pragma once
 #include "display.h"
 #include "colors.h"
+#include "light.h"
 #include "programs.h"
 #include "saturation.h"
 
@@ -22,11 +23,13 @@ struct PROFILE
     IGFX_SAVING_SETTINGS Saving;
     IGFX_COLOR_SLIDERS Colors[IGFX_COLORS];
     int Saturation;
+    int Light[LIGHT_COUNT];           // Brightness and contrast of the monitor itself in percent, or -1
     VIDEO_SETTINGS Video;
     PROGRAMS Programs;
 };
 
-// What is saved for the monitor d right now. FALSE if it shows no picture.
+// What is saved for the monitor d right now. FALSE if it shows no picture. Light stays unknown, because only the
+// monitor can tell, and that takes time.
 inline bool MakeProfile(const DISPLAY& d, const std::wstring& Name, PROFILE* p)
 {
     DEVMODEW m;
@@ -55,6 +58,7 @@ inline bool MakeProfile(const DISPLAY& d, const std::wstring& Name, PROFILE* p)
     p->Saving = d.Now.Saving;
     for (unsigned i = 0; i < IGFX_COLORS; ++i) p->Colors[i] = SlidersOf(d.Now.Colors, i);
     p->Saturation = SavedSaturation();
+    for (int& Percent : p->Light) Percent = -1;
     p->Video = LoadVideo();
     p->Programs = LoadPrograms();
     return true;
@@ -138,6 +142,7 @@ inline bool SaveProfile(const PROFILE& p) { RemoveProfile(p.Name); g_DemoProfile
 #else
 
 // Each profile is a key with the same names below it as the settings themselves.
+static const wchar_t* const LightNames[LIGHT_COUNT] = { L"Monitor brightness", L"Monitor contrast" };
 static const wchar_t* const ProfilesKey = L"SOFTWARE\\Fri915\\Profiles";
 inline std::wstring KeyOf(const std::wstring& Name) { return std::wstring(ProfilesKey) + L"\\" + Name; }
 
@@ -188,6 +193,7 @@ inline bool LoadProfile(const std::wstring& Name, PROFILE* p)
     p->Scaling = ReadNumber(Key, L"Scaling", IGFX_SCALE_ASPECT, IGFX_SCALE_MONITOR, -1);
     p->HasTv = ReadBlock(Key, L"TV", &p->Tv);
     p->Saturation = ReadNumber(Key, L"Saturation", 0, 200, 100);
+    for (int i = 0; i < LIGHT_COUNT; ++i) p->Light[i] = ReadNumber(Key, LightNames[i], 0, 100, -1);
     p->Video = LoadVideo(Key);
     p->Programs = LoadPrograms(Key);
     return ReadBlock(Key, L"Timing", &p->Timing) && ReadBlock(Key, L"Power", &p->Saving) && ReadBlock(Key, L"Colors", &p->Colors) && p->Width && p->Height && p->Bits && p->Hz;
@@ -198,11 +204,12 @@ inline bool SaveProfile(const PROFILE& p)
 {
     const std::wstring Key = KeyOf(p.Name);
     if (!RemoveProfile(p.Name)) return false;
-    const bool Good = WriteNumber(Key, L"Width", p.Width) && WriteNumber(Key, L"Height", p.Height) && WriteNumber(Key, L"Bits", p.Bits) &&
-                      WriteNumber(Key, L"Hz", p.Hz) && WriteNumber(Key, L"Interlaced", p.Interlaced) && WriteNumber(Key, L"Own", p.Own) &&
-                      WriteBlock(Key, L"Timing", p.Timing) && (p.Scaling < 0 || WriteNumber(Key, L"Scaling", p.Scaling)) &&
-                      (!p.HasTv || WriteBlock(Key, L"TV", p.Tv)) && WriteBlock(Key, L"Power", p.Saving) && WriteBlock(Key, L"Colors", p.Colors) &&
-                      WriteNumber(Key, L"Saturation", p.Saturation) && SaveVideo(p.Video, Key) && SavePrograms(p.Programs, Key);
+    bool Good = WriteNumber(Key, L"Width", p.Width) && WriteNumber(Key, L"Height", p.Height) && WriteNumber(Key, L"Bits", p.Bits) &&
+                WriteNumber(Key, L"Hz", p.Hz) && WriteNumber(Key, L"Interlaced", p.Interlaced) && WriteNumber(Key, L"Own", p.Own) &&
+                WriteBlock(Key, L"Timing", p.Timing) && (p.Scaling < 0 || WriteNumber(Key, L"Scaling", p.Scaling)) &&
+                (!p.HasTv || WriteBlock(Key, L"TV", p.Tv)) && WriteBlock(Key, L"Power", p.Saving) && WriteBlock(Key, L"Colors", p.Colors) &&
+                WriteNumber(Key, L"Saturation", p.Saturation) && SaveVideo(p.Video, Key) && SavePrograms(p.Programs, Key);
+    for (int i = 0; i < LIGHT_COUNT; ++i) Good = Good && (p.Light[i] < 0 || WriteNumber(Key, LightNames[i], p.Light[i]));
     if (!Good) RemoveProfile(p.Name);
     return Good;
 }
