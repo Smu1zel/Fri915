@@ -1100,7 +1100,7 @@ static void ShowLights()
         Say(Page, IDC_LIGHTVALUE + i, l.Most ? Print(L"%d %%", PercentOf(l)) : L"");
         for (int Id : { IDC_LIGHTSLIDER, IDC_LIGHTVALUE }) Enable(Page, Id + i, l.Most != 0);
     }
-    const wchar_t* Text = L"Changes DisplayPort monitors directly, like the buttons on the monitor. To change only the picture that your PC sends, use the Color page.";
+    const wchar_t* Text = L"Changes your monitor directly, like the buttons on the monitor. To change only the picture that your PC sends, use the Color page.";
     if (!d) Text = L"";
     else if (d->Device.empty() || !(d->Now.State & IGFX_DISPLAY_SHOWN)) Text = L"This monitor is not in use.";
     else if (d->Now.Port == IGFX_PORT_PANEL) Text = L"To change the brightness of a laptop screen, use the keys of your laptop or the power options of Windows.";
