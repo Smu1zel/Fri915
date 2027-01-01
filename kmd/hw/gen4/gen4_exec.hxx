@@ -421,6 +421,9 @@ struct GEN4_EXEC_VALIDATOR
         case 0x79010000u: // 3DSTATE_CONSTANT_COLOR
             GEN4_FIXED(5);
             return n;
+        case 0x79040000u: // 3DSTATE_CHROMA_KEY
+            GEN4_FIXED(4);
+            return n;
         case 0x79050000u: // 3DSTATE_DEPTH_BUFFER
         {
             GEN4_FIXED(Is4Series ? 6u : 5u);

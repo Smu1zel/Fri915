@@ -1978,6 +1978,10 @@ static void Streams(USHORT Chip)
 #define REFUSED(What, ...) do { static DRAWING d; d = DRAWING(); __VA_ARGS__; Check(!d.Passes(), "refuses " What); } while (0)
 #define ACCEPTED(What, ...) do { static DRAWING d; d = DRAWING(); __VA_ARGS__; Check(d.Passes(), What, d.Stream.BadWord); } while (0)
     ACCEPTED("a complete drawing");
+    // The color keys of textures, as the entry of the chip's table with the lowest and the highest color
+    ACCEPTED("a color key", d.Words[43] = 0x79040002; d.Words[44] = 1u << 30; d.Words[45] = d.Words[46] = 0xF800; d.Stream.Commands = 47);
+    REFUSED("a color key that is cut off", d.Words[43] = 0x79040002; d.Stream.Commands = 46);
+    REFUSED("a color key of the wrong length", d.Words[43] = 0x79040003; d.Stream.Commands = 48);
     {
         static DRAWING d;
         d = DRAWING();

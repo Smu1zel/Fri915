@@ -112,6 +112,65 @@ static void key_checks(IDirectDraw7 *dd, IDirect3DDevice7 *dev, IDirectDrawSurfa
    IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_COLORKEYBLENDENABLE, FALSE);
 }
 
+/* Meshes drawn in parts of several sizes, from memory that ends right behind the vertices and from a
+ * vertex buffer in system memory. The runtime collects the parts and reports the vertices of all of
+ * them for each one, counted from its first vertex, so more than there are. */
+static void indexed_checks(IDirect3D7 *d3d, IDirect3DDevice7 *dev, IDirectDrawSurface7 *target)
+{
+   enum { SIDE = 16, QUADS = SIDE * SIDE, CELL = 256 / SIDE };
+   struct vertex { float x, y, z, w; DWORD c; float u, v; } *last;
+   static const unsigned parts[] = {1, 2, 3, 12, 14, 50, 100, QUADS};
+   SYSTEM_INFO s;
+   GetSystemInfo(&s);
+   const SIZE_T bytes = QUADS * 4 * sizeof(*last), pages = (bytes + s.dwPageSize - 1) / s.dwPageSize;
+   BYTE *memory = VirtualAlloc(NULL, (pages + 1) * s.dwPageSize, MEM_RESERVE, PAGE_NOACCESS);
+   expect(memory && VirtualAlloc(memory, pages * s.dwPageSize, MEM_COMMIT, PAGE_READWRITE), "VirtualAlloc", GetLastError());
+   if (!memory) return;
+   struct vertex *const v = (struct vertex *)(memory + pages * s.dwPageSize - bytes);
+   static WORD index[QUADS * 6];
+   for (unsigned q = 0; q < QUADS; q++) {
+      static const WORD order[6] = {0, 1, 2, 2, 1, 3};
+      for (unsigned i = 0; i < 6; i++) index[q * 6 + i] = q * 4 + order[i];
+      for (unsigned i = 0; i < 4; i++) {
+         const float x = (q % SIDE + (i & 1)) * CELL - .5f, y = (q / SIDE + (i >> 1)) * CELL - .5f;
+         v[q * 4 + i] = (struct vertex){x, y, 0, 1, 0xff000000 | (q * 0x010300 + 0x40)};
+      }
+   }
+   IDirect3DVertexBuffer7 *vb = NULL;
+   const DWORD fvf = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1;
+   D3DVERTEXBUFFERDESC vd = {sizeof(vd), D3DVBCAPS_SYSTEMMEMORY, fvf, QUADS * 4};
+   void *copy = NULL;
+   OK(IDirect3D7_CreateVertexBuffer(d3d, &vd, &vb, 0));
+   if (vb) OK(IDirect3DVertexBuffer7_Lock(vb, DDLOCK_WAIT | DDLOCK_WRITEONLY, &copy, NULL));
+   if (copy) memcpy(copy, v, bytes);
+   if (vb) OK(IDirect3DVertexBuffer7_Unlock(vb));
+   IDirect3DDevice7_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+   IDirect3DDevice7_SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+   IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_ZENABLE, FALSE);
+   IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_LIGHTING, FALSE);
+   IDirect3DDevice7_SetRenderState(dev, D3DRENDERSTATE_CULLMODE, D3DCULL_NONE);
+   for (unsigned p = 0; p < sizeof(parts) / sizeof(parts[0]) * 2; p++) {
+      const unsigned part = parts[p / 2];
+      if ((p & 1) && !vb) continue;
+      OK(IDirect3DDevice7_Clear(dev, 0, NULL, D3DCLEAR_TARGET, 0xffffffff, 1, 0));
+      OK(IDirect3DDevice7_BeginScene(dev));
+      for (unsigned q = 0; q < QUADS; q += part) {
+         const unsigned n = q + part > QUADS ? QUADS - q : part;
+         if (p & 1) OK(IDirect3DDevice7_DrawIndexedPrimitiveVB(dev, D3DPT_TRIANGLELIST, vb, q * 4, n * 4, index, n * 6, 0));
+         else OK(IDirect3DDevice7_DrawIndexedPrimitive(dev, D3DPT_TRIANGLELIST, fvf, v + q * 4, n * 4, index, n * 6, 0));
+      }
+      OK(IDirect3DDevice7_EndScene(dev));
+      unsigned wrong = 0;
+      for (unsigned q = 0; q < QUADS; q++)
+         wrong += pixel(target, q % SIDE * CELL + CELL / 2, q / SIDE * CELL + CELL / 2) != ((q * 0x010300 + 0x40) & 0xffffff);
+      char what[64];
+      sprintf(what, "indexed mesh from %s in parts of %u, wrong parts", p & 1 ? "a buffer" : "memory", part);
+      expect(!wrong, what, wrong);
+   }
+   if (vb) IDirect3DVertexBuffer7_Release(vb);
+   VirtualFree(memory, 0, MEM_RELEASE);
+}
+
 int main(void)
 {
    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); /* No crash dialog to close by hand */
@@ -184,6 +243,7 @@ int main(void)
          ReleaseDC(NULL, dc);
          expect(got == RGB(0, 255, 0), "screen", got);
          key_checks(dd, dev, target);
+         indexed_checks(d3d, dev, target);
          IDirect3DDevice7_Release(dev);
       }
    }
