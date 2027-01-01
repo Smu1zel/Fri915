@@ -108,7 +108,12 @@ static bool OwnPort() { return Sim.Dvi[0].There || Sim.Dvi[1].There; }
 static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
 {
     const bool Panel = Ports == INTEL_PORT_PANEL, Dvi = (Ports & INTEL_PORT_DVI) != 0;
-    const INTEL_DISPLAY_TIMING& t = Panel ? Dev.PanelTiming : m;
+    INTEL_DISPLAY_TIMING t = Panel ? Dev.PanelTiming : m; // The signal
+    if (m.ScreenWidth)
+    {
+        t.HActive = m.ScreenWidth;
+        t.VActive = m.ScreenHeight;
+    }
     const ULONG b = Dev.Pipes[Pipe].PipeB ? 1 : 0;
     const PIPE& p = Pipes[b];
     Check(Reg(p.Conf) >> 30 == 2, "pipe with one pixel per clock", Reg(p.Conf));
@@ -139,7 +144,7 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
     else if (Dvi) Check(Clock > 99000 && Clock < 201000 && (Reg(p.Dpll) >> 30 & 1), "clock of the link", Clock);
     else Check(Times == 1 && !(Reg(p.Dpll) >> 30 & 1), "no link");
     Check(!(Reg(p.Md) & ~0x3F00u), "multiplier register");
-    const bool Centered = Panel && m.Scaling == IGFX_SCALE_CENTER;
+    const bool Centered = (Panel || m.ScreenWidth) && m.Scaling == IGFX_SCALE_CENTER;
     if (Centered)
     {
         // The borders and the picture together have the size of the panel, and the line has its length.
@@ -147,7 +152,7 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
         Check(h == ((t.HTotal - 1) << 16 | (m.HActive - 1)) && v == ((t.VTotal - 1) << 16 | (m.VActive - 1)), "totals around a centered picture", h, v);
         Check(t.HTotal - 1 - (hb >> 16) + (hb & 0xFFFF) + 1 == t.HActive && t.VTotal - 1 - (vb >> 16) + (vb & 0xFFFF) + 1 == t.VActive, "borders", hb, vb);
         Check((hs & 0xFFFF) >= (hb & 0xFFFF) && hs >> 16 <= hb >> 16 && (vs & 0xFFFF) >= (vb & 0xFFFF) && vs >> 16 <= vb >> 16, "sync in blanking", hs, vs);
-        Check(Reg(LVDS) >> 15 & 1, "borders on the link", Reg(LVDS));
+        if (Panel) Check(Reg(LVDS) >> 15 & 1, "borders on the link", Reg(LVDS));
     }
     else
     {
@@ -160,7 +165,7 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
     Check((Reg(p.Conf) >> 21 & 7) == (!m.Interlaced ? 0u : Encoder ? 6u : 5u), "fields of the pipe", Reg(p.Conf));
     Check(Reg(p.HTotal + 40) == (!m.Interlaced ? 0 : Encoder ? (m.HTotal - 1) / 2 : m.HSyncStart - m.HTotal / 2), "start of the second field", Reg(p.HTotal + 40));
     if (Encoder) Check(Sim.Sdvo[0].Input[12] >> 7 == (m.Interlaced ? 1 : 0), "fields for the encoder", Sim.Sdvo[0].Input[12]);
-    if (!Panel) Check(Dev.Pipes[Pipe].ScanLines == m.VActive / (m.Interlaced ? 2 : 1), "lines until blanking", Dev.Pipes[Pipe].ScanLines);
+    if (!Panel && !Centered) Check(Dev.Pipes[Pipe].ScanLines == t.VActive / (m.Interlaced ? 2 : 1), "lines until blanking", Dev.Pipes[Pipe].ScanLines);
     Check(Reg(p.Size) == ((m.VActive - 1) << 16 | (m.HActive - 1)) && !Reg(p.Pos), "size of the plane");
     Check((Reg(p.Cntr) >> 24 & 3) == b, "pipe of the plane");
     Check((Reg(p.Cntr) >> 26 & 15) == (m.BitsPerPixel == 16 ? 5u : 6u), "format");
@@ -191,14 +196,19 @@ static void CheckPicture(ULONG Pipe, ULONG Ports, const INTEL_DISPLAY_TIMING& m)
     }
     if (Panel)
     {
-        const ULONG l = Reg(LVDS), f = Reg(PFIT);
+        const ULONG l = Reg(LVDS);
         Check((l >> 31) && (l >> 30 & 1) == b && (Reg(PP) & 1), "panel on");
+        Check((Reg(PWM) & 0xFFFF) != 0, "light");
+    }
+    else if (Is4(Sim.Device) && !m.ScreenWidth) Check(!(Reg(PFIT) >> 31) || (Reg(PFIT) >> 29 & 3) != b, "no scaler", Reg(PFIT));
+    if (Panel || m.ScreenWidth)
+    {
+        const ULONG f = Reg(PFIT);
         const bool Same = m.HActive == t.HActive && m.VActive == t.VActive;
         const bool Off = Same || Centered;
         Check((f >> 31) == (Off ? 0u : 1u) && (Off || (f >> 29 & 3) == b), "fitter", f);
         const LONG Wide = (LONG)(t.HActive * m.VActive) - (LONG)(m.HActive * t.VActive);
         if (!Off) Check((f >> 26 & 7) == (m.Scaling == IGFX_SCALE_STRETCH ? 0u : Wide > 0 ? 2u : Wide < 0 ? 3u : 0u), "bars", f >> 26 & 7);
-        Check((Reg(PWM) & 0xFFFF) != 0, "light");
     }
     Check((Dev.PortsOn & Ports) == Ports, "ports on");
     if (Is4(Sim.Device))
@@ -591,6 +601,109 @@ static bool StartDp(USHORT Chip, bool AtC, UCHAR Rate, UCHAR Lanes, UCHAR Revisi
     return Ok;
 }
 
+// The chip enlarges the smaller resolutions of a DisplayPort monitor.
+static void ScaledModes(const INTEL_MODES& Plain, ULONG Most)
+{
+    const INTEL_DISPLAY_TIMING Own = *IntelHwPreferredMode(&Plain);
+    // Own resolutions: one with a refresh rate of the monitor, one without, one with borders, and one with its full size
+    static const IGFX_MONITOR_SETTINGS Settings = { 4, {
+        { 108000, 3, 1600, 1624, 1704, 1800, 900, 901, 904, 1000 },
+        { 97750, 3, 1400, 1448, 1480, 1560, 788, 791, 796, 895 },
+        { 148500, 3, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125, 48, 48, 28, 28 },
+        { 125000, 3, 1920, 1968, 2000, 2080, 1080, 1083, 1088, 1111 } } };
+    ULONG Rates = 0, Sizes = 0;
+    for (ULONG i = 0; i < Plain.Count; ++i)
+    {
+        const INTEL_DISPLAY_TIMING& m = Plain.List[i];
+        Check(!m.ScreenWidth && !m.Scaling, "plain modes");
+        if (m.HActive == Own.HActive && m.VActive == Own.VActive && !m.Interlaced) ++Rates;
+        else if (!m.Interlaced && (!i || Plain.List[i - 1].HActive != m.HActive || Plain.List[i - 1].VActive != m.VActive)) ++Sizes;
+    }
+    for (UINT32 Scaling = 0; Scaling <= IGFX_SCALE_MONITOR; ++Scaling)
+    {
+        INTEL_MODES Modes = Plain;
+        IGFX_MONITOR_SETTINGS s = {};
+        s.Scaling = Scaling;
+        IntelHwAddCustomModes(&Dev, 0, &s, &Modes);
+        // A link that is too slow for the monitor's own resolution leaves nothing to scale to.
+        Check((Plain.Native != 0) == (Most >= 148500), "resolution of the monitor", Most);
+        if (Scaling == IGFX_SCALE_MONITOR || !Plain.Native)
+        {
+            Check(Modes.Count == Plain.Count && !memcmp(Modes.List, Plain.List, Plain.Count * sizeof(Plain.List[0])), "without scaling, nothing changes");
+            continue;
+        }
+        ULONG Found = 0;
+        for (ULONG i = 0; i < Modes.Count; ++i)
+        {
+            const INTEL_DISPLAY_TIMING& m = Modes.List[i];
+            const bool Smaller = m.HActive < Own.HActive || m.VActive < Own.VActive;
+            Check((m.ScreenWidth != 0) == Smaller && m.Scaling == (Smaller ? Scaling : 0) && m.PixelClockKHz <= Most && !(Smaller && m.Interlaced), "scaled modes", m.HActive, m.Scaling);
+            if (!Smaller) continue;
+            ++Found;
+            const INTEL_DISPLAY_TIMING* Full = IntelHwFindSignal(&Modes, m.ScreenWidth, m.ScreenHeight, m.HTotal, m.VTotal, m.PixelClockKHz, FALSE);
+            Check(m.ScreenWidth == Own.HActive && m.ScreenHeight == Own.VActive && Full && Full->HTotal == m.HTotal && Full->HSyncStart == m.HSyncStart && Full->VSyncEnd == m.VSyncEnd &&
+                  m.Pitch == IgfxPitch(m.HActive * 4) && !m.Preferred, "signal of the monitor", m.HActive, m.HTotal);
+            if (i) Check(!IntelHwSameMode(&m, &Modes.List[i - 1]), "no mode twice");
+            const INTEL_DISPLAY_TIMING t = With(m, i & 1 ? 16 : 32);
+            Check(Set(0, INTEL_PORT_DVI, t), "scaled mode", m.HActive, m.PixelClockKHz);
+            Show(0, Dev.VidMmApertureOffset + 0x100000, t.Pitch);
+            CheckPicture(0, INTEL_PORT_DVI, t);
+        }
+        Check(Found == Sizes * Rates && IntelHwPreferredMode(&Modes)->HActive == Own.HActive, "every size with every refresh rate", Found, Sizes * Rates);
+        // Another kind of scaling needs a new signal, and it goes on after a reset and sleep.
+        INTEL_DISPLAY_TIMING t = With(*IntelHwFindMode(&Modes, 1024, 768));
+        Check(Set(0, INTEL_PORT_DVI, t), "4:3 on a wide screen");
+        Show(0, Dev.VidMmApertureOffset, t.Pitch);
+        t.Scaling = (UCHAR)((Scaling + 1) % 3);
+        Check(NT_SUCCESS(IntelHwRetime(&Dev, 0, &t)), "other scaling");
+        CheckPicture(0, INTEL_PORT_DVI, t);
+        Check(NT_SUCCESS(IntelHwRetime(&Dev, 0, &t)), "the same scaling again");
+        CheckPicture(0, INTEL_PORT_DVI, t);
+        // A signal that differs only in its size
+        INTEL_DISPLAY_TIMING Small = t;
+        Small.ScreenWidth = Small.ScreenHeight = 0;
+        Check(Set(0, INTEL_PORT_DVI, Small), "the same numbers without scaling");
+        Show(0, Dev.VidMmApertureOffset, t.Pitch);
+        Small.Scaling = 0;
+        CheckPicture(0, INTEL_PORT_DVI, Small);
+        Check(Set(0, INTEL_PORT_DVI, t), "scaled again");
+        Show(0, Dev.VidMmApertureOffset, t.Pitch);
+        Check(NT_SUCCESS(Dev.Ops->Reset(&Dev)) && NT_SUCCESS(Dev.Ops->Restart(&Dev)), "reset while scaled");
+        Show(0, Dev.VidMmApertureOffset, t.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, t);
+        // VGA on the other pipe is not scaled, and the scaler is off when its picture is gone.
+        const INTEL_DISPLAY_TIMING Vga = With(*IntelHwFindStandardTiming(1280, 1024));
+        Check(Set(1, INTEL_PORT_VGA, Vga), "VGA next to a scaled picture");
+        Show(1, Dev.VidMmApertureOffset + (16u << 20), Vga.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, t);
+        CheckPicture(1, INTEL_PORT_VGA, Vga);
+        IntelHwStopPipe(&Dev, 0);
+        Check(!(Reg(PFIT) >> 31), "scaler off", Reg(PFIT));
+        CheckPicture(1, INTEL_PORT_VGA, Vga);
+        Check(!Set(1, INTEL_PORT_VGA, t), "VGA cannot be scaled");
+        // The other pipe can have the scaler as well.
+        Check(Set(1, INTEL_PORT_DVI, t), "scaled on the other pipe");
+        Show(1, Dev.VidMmApertureOffset, t.Pitch);
+        CheckPicture(1, INTEL_PORT_DVI, t);
+        IntelHwStopPipe(&Dev, 1);
+        // Back to the full size
+        const INTEL_DISPLAY_TIMING Full = With(Own);
+        Check(Set(0, INTEL_PORT_DVI, Full), "full size");
+        Show(0, Dev.VidMmApertureOffset, Full.Pitch);
+        CheckPicture(0, INTEL_PORT_DVI, Full);
+                Modes = Plain;
+        s = Settings;
+        s.Scaling = Scaling;
+        IntelHwAddCustomModes(&Dev, 0, &s, &Modes);
+        const INTEL_DISPLAY_TIMING* Like = IntelHwFindMode(&Modes, 1600, 900);
+        const INTEL_DISPLAY_TIMING* Odd = IntelHwFindMode(&Modes, 1400, 788);
+        const INTEL_DISPLAY_TIMING* Framed = IntelHwFindMode(&Modes, 1824, 1024);
+        Check(Like && Like->ScreenWidth == 1920 && Like->Custom && Like->HTotal == Own.HTotal && Like->Scaling == Scaling, "own resolution is scaled");
+        Check(Odd && !Odd->ScreenWidth && Odd->PixelClockKHz == 97750 && !Odd->Scaling, "own refresh rate keeps its signal");
+        Check(Framed && !Framed->ScreenWidth && Framed->Left == 48, "borders stay");
+    }
+}
+
 static void DisplayPort(USHORT Chip)
 {
     if (!Is4(Chip)) return;
@@ -609,6 +722,7 @@ static void DisplayPort(USHORT Chip)
         Check(IntelHwMaxClock(&Dev, 0) == Most && IntelHwMaxClock(&Dev, 1) == 210000, "fastest picture", IntelHwMaxClock(&Dev, 0), Most);
         INTEL_MODES Modes;
         IntelHwSetupModes(&Dev, 0, Now[0].Edid, &Modes);
+        ScaledModes(Modes, Most);
         ULONG Hz = 0;
         for (ULONG i = 0; i < Modes.Count; ++i)
             if (Modes.List[i].HActive == 1920 && Modes.List[i].VActive == 1080 && IntelHwRefreshRate(&Modes.List[i]) > Hz) Hz = IntelHwRefreshRate(&Modes.List[i]);

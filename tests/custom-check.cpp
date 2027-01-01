@@ -109,7 +109,7 @@ static bool Look(void* Context, const DISPLAY& d)
     Check(CurrentMode(d, &m) && m.dmPelsWidth == WidthOf(e.Timing) && m.dmPelsHeight == HeightOf(e.Timing), "size for Windows", m.dmPelsWidth, m.dmPelsHeight);
     Check(IsInterlaced(m) == IsInterlaced(e.Timing), "interlaced for Windows", m.dmDisplayFlags);
     Check(RateDistance(m, RefreshOf(e.Timing)) <= 1.01, "rate for Windows", m.dmDisplayFrequency, RefreshOf(e.Timing));
-    if (e.Exact) Check(SameTiming(d.Now.Timing, e.Timing), "signal", d.Now.Timing.ClockKHz, e.Timing.ClockKHz);
+    if (e.Exact && !(d.Now.State & IGFX_DISPLAY_SCALED)) Check(SameTiming(d.Now.Timing, e.Timing), "signal", d.Now.Timing.ClockKHz, e.Timing.ClockKHz);
     const double Hz = Measure(d);
     Check(fabs(Hz - RefreshOf(e.Timing)) < 0.02 * RefreshOf(e.Timing), "measured refresh rate", Hz, RefreshOf(e.Timing));
     printf("  shown: %lux%lu, Windows says %lu Hz, measured %.2f Hz\n", m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency, Hz);
@@ -175,7 +175,7 @@ static void Rights(const DISPLAY& d)
     Bad("monitor", [](IGFX_DISPLAY& q) { q.Monitor = 7; });
     Bad("command", [](IGFX_DISPLAY& q) { q.Command = 3; });
     Bad("count", [](IGFX_DISPLAY& q) { q.Settings.Count = 0xFFFFFFFF; });
-    Bad("scaling", [](IGFX_DISPLAY& q) { q.Settings.Scaling = IGFX_SCALE_CENTER + 1; });
+    Bad("scaling", [](IGFX_DISPLAY& q) { q.Settings.Scaling = IGFX_SCALE_MONITOR + 1; });
     Bad("empty timing", [](IGFX_DISPLAY& q) { q.Settings.Count = 1; q.Settings.Modes[0] = {}; });
     Bad("interlaced with an even number of lines", [](IGFX_DISPLAY& q) { q.Settings.Count = 1; q.Settings.Modes[0] = *KnownTiming(1920, 1080, 60, true); --q.Settings.Modes[0].VTotal; });
     Bad("clock", [](IGFX_DISPLAY& q) { q.Settings.Count = 1; q.Settings.Modes[0] = CvtTiming(1024, 768, 60, false); q.Settings.Modes[0].ClockKHz = 900000; });
@@ -246,6 +246,38 @@ static void Follow(const DISPLAY& d)
     Check(Longest < 60, "no new signal", Longest);
 }
 
+// All choices on the list for the scaling, with a picture that is smaller than the screen
+static void Scalings(DISPLAY* d, const IGFX_TIMING& Full)
+{
+    struct LOOK { UINT32 Scaling; const IGFX_TIMING* Full; int Calls; };
+    for (UINT32 Scaling = 0; Scaling <= IGFX_SCALE_MONITOR; ++Scaling)
+    {
+        Case = std::to_string(d->Now.Monitor) + " scaling " + std::to_string(Scaling);
+        printf("%s\n", Case.c_str());
+        const DISPLAY Was = *d;
+        CHANGE c = NoChange(*d);
+        c.Settings.Scaling = Scaling;
+        c.Width = 1280;
+        c.Height = 1024;
+        c.Bits = 32;
+        c.Hz = 60;
+        LOOK l = { Scaling, &Full, 0 };
+        const RESULT r = TryChange(d, c, [](void* Context, const DISPLAY& Shown)
+        {
+            LOOK& l = *(LOOK*)Context;
+            ++l.Calls;
+            const IGFX_TIMING& t = Shown.Now.Timing;
+            const bool Scaled = (Shown.Now.State & IGFX_DISPLAY_SCALED) != 0;
+            Check(Scaled == (l.Scaling != IGFX_SCALE_MONITOR) && Shown.Now.Settings.Scaling == l.Scaling, "scaled by the graphics chip", Shown.Now.State, Shown.Now.Settings.Scaling);
+            Check(WidthOf(t) == 1280 && HeightOf(t) == 1024 && (t.HTotal == l.Full->HTotal && t.VTotal == l.Full->VTotal) == Scaled, "signal of the screen", t.HTotal, t.VTotal);
+            Check(fabs(Measure(Shown) - 60) < 0.5, "measured refresh rate", Measure(Shown));
+            return false;
+        }, &l);
+        Check(l.Calls == 1 && r == RESULT_REVERTED, Results[r]);
+        Check(!memcmp(&Was.Now.Settings, &d->Now.Settings, sizeof(Was.Now.Settings)) && SameTiming(Was.Now.Timing, d->Now.Timing), "everything is back", d->Now.Settings.Scaling);
+    }
+}
+
 static void All(DISPLAY d)
 {
     Print(d);
@@ -256,6 +288,7 @@ static void All(DISPLAY d)
     const IGFX_TIMING t = d.Now.Timing;
     const bool Digital = d.Now.Port == IGFX_PORT_DVI;
     const double Now = RefreshOf(t);
+    if ((d.Now.State & IGFX_DISPLAY_SCALES) && fabs(Now - 60) < 0.5 && WidthOf(t) > 1280 && HeightOf(t) > 1024) Scalings(&d, t);
     Step("another refresh rate", &d, CvtTiming(WidthOf(t), HeightOf(t), Now > 55 ? 50 : 60, Digital && Now < 55), false);
     Step("moved picture", &d, Adjust(t, 0, 0, 6, 2), false);
     Step("smaller picture", &d, Adjust(t, 92, 92, 0, 0), false);

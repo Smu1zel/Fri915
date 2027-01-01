@@ -368,9 +368,11 @@ VOID Gen4PanelDark(_Inout_ INTEL_HW_DEVICE* Dev)
     if (!Dev->ChipInfo->HasPanelPort) return;
     Gen4PanelUnlock(Dev);
     const ULONG Port = IntelRead32(Dev, INTEL_REG_LVDS);
-    if ((Port & GEN3_LVDS_ENABLE) || (IntelRead32(Dev, INTEL_REG_PP_STATUS) & GEN3_PP_STATUS_ON)) Gen4PanelPower(Dev, FALSE);
-    // The fitter may change only while the panel has no power.
-    IntelWrite32(Dev, INTEL_REG_PFIT_CONTROL, 0);
+    const BOOLEAN Lit = (Port & GEN3_LVDS_ENABLE) || (IntelRead32(Dev, INTEL_REG_PP_STATUS) & GEN3_PP_STATUS_ON);
+    if (Lit) Gen4PanelPower(Dev, FALSE);
+    // The fitter may change only while the panel has no power. Without a panel it may belong to a monitor, see
+    // Gen4ScalePicture.
+    if (Lit || Dev->Panel) IntelWrite32(Dev, INTEL_REG_PFIT_CONTROL, 0);
     if (Port & GEN3_LVDS_ENABLE) IntelWrite32(Dev, INTEL_REG_LVDS, Port & ~GEN3_LVDS_ENABLE);
     IntelPostingRead32(Dev, INTEL_REG_LVDS);
 }

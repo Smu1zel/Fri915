@@ -379,6 +379,19 @@ static BOOLEAN ComesBefore(_In_ const INTEL_DISPLAY_TIMING* a, _In_ const INTEL_
     return From60(a) < From60(b);
 }
 
+static VOID SortModes(_Inout_ INTEL_MODES* Modes)
+{
+    PAGED_CODE();
+
+    for (ULONG i = 1; i < Modes->Count; ++i)
+    {
+        const INTEL_DISPLAY_TIMING t = Modes->List[i];
+        ULONG k = i;
+        for (; k && ComesBefore(&t, &Modes->List[k - 1]); --k) Modes->List[k] = Modes->List[k - 1];
+        Modes->List[k] = t;
+    }
+}
+
 VOID IntelHwEdidModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_reads_(INTEL_EDID_SIZE) const UCHAR* Edid,
                       _In_reads_(CommonCount) const INTEL_DISPLAY_TIMING* Common, _In_ ULONG CommonCount, _Inout_ INTEL_MODES* Modes)
 {
@@ -426,6 +439,7 @@ VOID IntelHwEdidModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_r
     }
     const BOOLEAN Any = Modes->Count != 0 && !Modes->List[Best].Interlaced;
     if (Any) Modes->List[Best].Preferred = TRUE;
+    Modes->Native = Any && Named;
 
     // These are always there.
     for (ULONG i = 0; i < CommonCount; ++i)
@@ -434,14 +448,80 @@ VOID IntelHwEdidModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_r
         if (!Any && Common[i].Preferred) Modes->List[Modes->Count - 1].Preferred = TRUE;
     }
 
-    for (ULONG i = 1; i < Modes->Count; ++i)
-    {
-        const INTEL_DISPLAY_TIMING t = Modes->List[i];
-        ULONG k = i;
-        for (; k && ComesBefore(&t, &Modes->List[k - 1]); --k) Modes->List[k] = Modes->List[k - 1];
-        Modes->List[k] = t;
-    }
+    SortModes(Modes);
     const INTEL_DISPLAY_TIMING* p = IntelHwPreferredMode(Modes);
     IGFX_LOG_INFO("EDID%s: %lu modes, preferred %lux%lu @ %lu kHz", Extended ? " with extension" : "", Modes->Count,
                   p->HActive, p->VActive, p->PixelClockKHz);
+}
+
+static BOOLEAN IsSmaller(_In_ const INTEL_DISPLAY_TIMING* t, _In_ const INTEL_DISPLAY_TIMING* Full)
+{
+    PAGED_CODE();
+    return t->HActive <= Full->HActive && t->VActive <= Full->VActive && (t->HActive != Full->HActive || t->VActive != Full->VActive);
+}
+
+BOOLEAN IntelHwScaleMode(_In_ const INTEL_MODES* Modes, _Inout_ INTEL_DISPLAY_TIMING* Mode)
+{
+    PAGED_CODE();
+
+    const INTEL_DISPLAY_TIMING* Own = IntelHwPreferredMode(Modes);
+    if (Mode->Interlaced || !IsSmaller(Mode, Own)) return FALSE;
+    for (ULONG i = 0; i < Modes->Count; ++i)
+    {
+        const INTEL_DISPLAY_TIMING* Full = &Modes->List[i];
+        if (Full->HActive != Own->HActive || Full->VActive != Own->VActive || Full->Interlaced ||
+            IntelHwRefreshRate(Full) != IntelHwRefreshRate(Mode)) continue;
+        const ULONG Width = Mode->HActive, Height = Mode->VActive;
+        *Mode = *Full;
+        Mode->HActive = Width;
+        Mode->VActive = Height;
+        Mode->ScreenWidth = (USHORT)Full->HActive;
+        Mode->ScreenHeight = (USHORT)Full->VActive;
+        Mode->Preferred = FALSE;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+VOID IntelHwScaleModes(_Inout_ INTEL_MODES* Modes)
+{
+    PAGED_CODE();
+
+    // More refresh rates and sizes than any known monitor has. What is beyond that is left out.
+    INTEL_DISPLAY_TIMING Full[8];
+    struct { USHORT Width, Height; } Sizes[48];
+    ULONG FullCount = 0, SizeCount = 0, Kept = 0;
+    const INTEL_DISPLAY_TIMING Own = *IntelHwPreferredMode(Modes);
+    for (ULONG i = 0; i < Modes->Count; ++i)
+    {
+        const INTEL_DISPLAY_TIMING t = Modes->List[i];
+        if (!IsSmaller(&t, &Own))
+        {
+            // The scaler does not work with interlaced signals.
+            if (t.HActive == Own.HActive && t.VActive == Own.VActive && !t.Interlaced && FullCount < RTL_NUMBER_OF(Full)) Full[FullCount++] = t;
+            Modes->List[Kept++] = t;
+            continue;
+        }
+        ULONG k = 0;
+        while (k < SizeCount && (Sizes[k].Width != t.HActive || Sizes[k].Height != t.VActive)) ++k;
+        if (k < SizeCount || SizeCount == RTL_NUMBER_OF(Sizes) || t.Interlaced) continue;
+        Sizes[SizeCount].Width = (USHORT)t.HActive;
+        Sizes[SizeCount++].Height = (USHORT)t.VActive;
+    }
+    Modes->Count = Kept;
+    // The best refresh rate comes first, so every size has at least that one if there is no room for all.
+    for (ULONG r = 0; r < FullCount; ++r)
+        for (ULONG k = 0; k < SizeCount && Modes->Count < INTEL_MAX_MODES - IGFX_CUSTOM_MODES; ++k)
+        {
+            INTEL_DISPLAY_TIMING* m = &Modes->List[Modes->Count++];
+            *m = Full[r];
+            m->HActive = Sizes[k].Width;
+            m->VActive = Sizes[k].Height;
+            m->ScreenWidth = (USHORT)Own.HActive;
+            m->ScreenHeight = (USHORT)Own.VActive;
+            m->Pitch = IgfxPitch(m->HActive * 4);
+            m->Preferred = FALSE;
+        }
+    SortModes(Modes);
+    IGFX_LOG_INFO("%lu display modes, %lu sizes scaled to %lux%lu with %lu refresh rates", Modes->Count, SizeCount, Own.HActive, Own.VActive, FullCount);
 }

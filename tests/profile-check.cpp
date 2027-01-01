@@ -76,7 +76,7 @@ static void All(DISPLAY d)
     const VIDEO_SETTINGS Video = LoadVideo();
     const PROGRAMS Programs = LoadPrograms();
     const std::string Monitor = std::to_string(d.Now.Monitor);
-    const bool Fixed = (d.Now.State & IGFX_DISPLAY_FIXED) != 0, Tv = d.Now.Port == IGFX_PORT_TV;
+    const bool Fixed = (d.Now.State & IGFX_DISPLAY_FIXED) != 0, Scales = Fixed || (d.Now.State & IGFX_DISPLAY_SCALES), Tv = d.Now.Port == IGFX_PORT_TV;
     DEVMODEW Mode;
     printf("monitor %s, %ls\n", Monitor.c_str(), d.Name.c_str());
     if (!CurrentMode(d, &Mode)) { printf("  no picture, skipped\n"); return; }
@@ -98,7 +98,7 @@ static void All(DISPLAY d)
         c.Interlaced = IsInterlaced(Small);
     }
     else c.Tv.Brightness = 25;
-    if (Fixed) c.Settings.Scaling = IGFX_SCALE_CENTER;
+    if (Scales) c.Settings.Scaling = IGFX_SCALE_CENTER;
     c.Saving.Features ^= d.Now.SavingCan;
     const IGFX_COLOR_SLIDERS Warm[IGFX_COLORS] = { { 10, 0, 110 }, { 0, -5, 100 }, { -20, 0, 90 } };
     c.Colors = MakeColors(Warm);
@@ -111,7 +111,7 @@ static void All(DISPLAY d)
     Case = Monitor + " second profile";
     const PROFILE b = Keep(d, Second);
     Check(b.Own == !Tv && !(b.Video == a.Video) && !(b.Programs == a.Programs), "another one", b.Own);
-    Check(b.HasTv == Tv && (b.Scaling >= 0) == Fixed, "only what belongs to the monitor", b.Scaling);
+    Check(b.HasTv == Tv && (b.Scaling >= 0) == Scales, "only what belongs to the monitor", b.Scaling);
 
     for (int Round = 0; Round < 2; ++Round)
     {

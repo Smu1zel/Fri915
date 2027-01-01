@@ -82,6 +82,9 @@ typedef struct _INTEL_DISPLAY_TIMING
     USHORT  Left, Right, Top, Bottom;
     BOOLEAN Custom; // Made by the user
     UCHAR   Scaling; // IGFX_SCALE_*, only for a mode that is smaller than its fixed signal
+    // The active size of the signal, if the chip scales the picture to it. Zero if both have the same size.
+    // HActive and VActive are always those of the picture, and all other numbers belong to the signal.
+    USHORT  ScreenWidth, ScreenHeight;
     // The monitor gets the odd and the even lines in turns, as two fields. All vertical numbers above count
     // the lines of both fields, and VTotal is odd, so that each field begins half a line after the other.
     BOOLEAN Interlaced;
@@ -136,12 +139,13 @@ struct INTEL_MONITOR
 };
 
 // What a monitor can show. The preferred mode is marked.
-#define INTEL_MAX_MODES (56u + IGFX_CUSTOM_MODES)
+#define INTEL_MAX_MODES (104u + IGFX_CUSTOM_MODES)
 
 struct INTEL_MODES
 {
     INTEL_DISPLAY_TIMING List[INTEL_MAX_MODES];
     ULONG                Count;
+    BOOLEAN              Native; // The monitor says itself that the preferred mode has its own resolution.
 };
 
 // A surface that the display shows on top of the picture
@@ -747,7 +751,14 @@ VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_
 VOID IntelHwEdidModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_reads_(INTEL_EDID_SIZE) const UCHAR* Edid,
                       _In_reads_(CommonCount) const INTEL_DISPLAY_TIMING* Common, _In_ ULONG CommonCount, _Inout_ INTEL_MODES* Modes);
 
-// The user's own modes, added to the list. Those that do not work here are left out.
+// For a monitor that the chip scales for: every smaller size gets the signals of the monitor's own resolution,
+// so the monitor always shows that one. A size is then there with all refresh rates of the monitor.
+VOID IntelHwScaleModes(_Inout_ INTEL_MODES* Modes);
+// The same for one mode. FALSE if it is not smaller, or if the monitor's own resolution does not have its refresh rate.
+BOOLEAN IntelHwScaleMode(_In_ const INTEL_MODES* Modes, _Inout_ INTEL_DISPLAY_TIMING* Mode);
+
+// Applies the settings of the user to the list: the kind of scaling and the own modes. Those that do not work
+// here are left out.
 VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_ const IGFX_MONITOR_SETTINGS* Settings, _Inout_ INTEL_MODES* Modes);
 BOOLEAN IntelHwCheckTiming(_In_ const IGFX_TIMING* Timing, _In_ ULONG MaxClockKHz);
 ULONG IntelHwMaxClock(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor);
@@ -782,6 +793,23 @@ static __inline bool IntelCanClone(_In_ const INTEL_HW_DEVICE* Dev)
 {
     return Dev->PipeCount > 1 && Dev->ChipInfo->HasDpllMultiplier && !Dev->Dp.There &&
            !((Dev->MonitorPorts[0] | Dev->MonitorPorts[1]) & (INTEL_PORT_PANEL | INTEL_PORT_TV));
+}
+
+// The chip has one scaler, which can take its picture from either pipe. Here it serves the DisplayPort socket.
+static __inline bool IntelCanScale(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor)
+{
+    return Dev->Dp.There && !Dev->Panel && Dev->MonitorPorts[Monitor] == INTEL_PORT_DVI;
+}
+
+// The signal of a mode, without what the scaler does
+static __inline INTEL_DISPLAY_TIMING IntelHwSignalOf(_In_ const INTEL_DISPLAY_TIMING& Mode)
+{
+    INTEL_DISPLAY_TIMING Signal = Mode;
+    if (!Mode.ScreenWidth) return Signal;
+    Signal.HActive = Mode.ScreenWidth;
+    Signal.VActive = Mode.ScreenHeight;
+    Signal.ScreenWidth = Signal.ScreenHeight = 0;
+    return Signal;
 }
 
 static __inline bool IntelHasDvi(_In_ const INTEL_HW_DEVICE* Dev)

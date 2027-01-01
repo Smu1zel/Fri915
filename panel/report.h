@@ -170,7 +170,9 @@ inline void ReportMonitor(REPORT* r, const DISPLAY& d, int Number)
         const IGFX_TIMING& o = n.Settings.Modes[i];
         r->Line(i ? L"" : L"Own resolutions", L"%u x %u, %.2f Hz%s, %.2f MHz, signal of %u x %u", WidthOf(o), HeightOf(o), RefreshOf(o), IsInterlaced(o) ? L" interlaced" : L"", o.ClockKHz / 1000.0, o.HActive, o.VActive);
     }
-    if (n.Settings.Scaling) r->Line(L"Scaling", n.Settings.Scaling == IGFX_SCALE_STRETCH ? L"fill the screen" : L"original size");
+    static const wchar_t* const Scalings[] = { L"keep the aspect ratio", L"fill the screen", L"original size", L"by the monitor" };
+    if (n.Settings.Scaling || (n.State & IGFX_DISPLAY_SCALED))
+        r->Line(L"Scaling", L"%s%s", Scalings[n.Settings.Scaling & 3], n.State & IGFX_DISPLAY_SCALED ? L", active now" : L"");
     for (unsigned i = 0; i < IGFX_COLORS && n.Colors.Sliders[0].Gamma; ++i)
     {
         static const wchar_t* const Names[IGFX_COLORS] = { L"Red", L"Green", L"Blue" };

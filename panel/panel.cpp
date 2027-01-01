@@ -626,12 +626,13 @@ static void ReadModePage()
     FillRates(Page, RateOf(Current));
 
     // Other monitors get a signal of each size and scale it by themselves.
-    const bool Fixed = d && (d->Now.State & IGFX_DISPLAY_FIXED);
+    const bool Fixed = d && (d->Now.State & IGFX_DISPLAY_FIXED), Scales = d && (d->Now.State & IGFX_DISPLAY_SCALES);
     const HWND Scaling = GetDlgItem(Page, IDC_SCALING);
-    if (!ComboBox_GetCount(Scaling))
-        for (const wchar_t* Name : { L"Keep the aspect ratio", L"Fill the screen", L"Original size" }) ComboBox_AddString(Scaling, Name); // As IGFX_SCALE_*
+    ComboBox_ResetContent(Scaling);
+    for (const wchar_t* Name : { L"Keep the aspect ratio", L"Fill the screen", L"Original size" }) ComboBox_AddString(Scaling, Name); // As IGFX_SCALE_*
+    if (Scales) ComboBox_AddString(Scaling, L"Use monitor scaling");
     ComboBox_SetCurSel(Scaling, d ? d->Now.Settings.Scaling : IGFX_SCALE_ASPECT);
-    for (int Id : { IDC_SCALING, IDC_SCALING_TEXT }) ShowWindow(GetDlgItem(Page, Id), Fixed ? SW_SHOW : SW_HIDE);
+    for (int Id : { IDC_SCALING, IDC_SCALING_TEXT }) ShowWindow(GetDlgItem(Page, Id), Fixed || Scales ? SW_SHOW : SW_HIDE);
 
     ListBox_ResetContent(Own);
     const bool Tv = d && d->Now.Port == IGFX_PORT_TV;
@@ -745,7 +746,7 @@ static bool SameSize(const IGFX_TIMING& a, const IGFX_TIMING& b) { return WidthO
 static bool CanAdjust()
 {
     const DISPLAY* d = Now();
-    return d && (d->Now.State & IGFX_DISPLAY_SHOWN) && !(d->Now.State & IGFX_DISPLAY_FIXED) && d->Now.Port != IGFX_PORT_TV;
+    return d && (d->Now.State & IGFX_DISPLAY_SHOWN) && !(d->Now.State & (IGFX_DISPLAY_FIXED | IGFX_DISPLAY_SCALED)) && d->Now.Port != IGFX_PORT_TV;
 }
 
 static void ShowSizePage()
@@ -761,7 +762,7 @@ static void ShowSizePage()
     if (!Can)
     {
         Say(Page, IDC_OFFSET, L"");
-        Say(Page, IDC_RESULT, !d ? L"" : d->Now.Port == IGFX_PORT_TV ? L"See the TV page." : d->Now.State & IGFX_DISPLAY_FIXED ? L"See the scaling options on the Resolution page." : L"Not possible with this screen.");
+        Say(Page, IDC_RESULT, !d ? L"" : d->Now.Port == IGFX_PORT_TV ? L"See the TV page." : d->Now.State & (IGFX_DISPLAY_FIXED | IGFX_DISPLAY_SCALED) ? L"See the scaling options on the Resolution page." : L"Not possible with this screen.");
     }
     else
     {
@@ -1482,7 +1483,7 @@ static WHAT Collect(CHANGE* c, const wchar_t** Why)
             c->Interlaced = (Rate & RATE_INTERLACED) != 0;
         }
     }
-    if (d.Now.State & IGFX_DISPLAY_FIXED) c->Settings.Scaling = Choice(Pages[PAGE_MODE], IDC_SCALING);
+    if (d.Now.State & (IGFX_DISPLAY_FIXED | IGFX_DISPLAY_SCALES)) c->Settings.Scaling = Choice(Pages[PAGE_MODE], IDC_SCALING);
     if (c->Settings.Scaling != d.Now.Settings.Scaling) What = WHAT_SIGNAL;
     if (d.Now.Port == IGFX_PORT_TV) c->Tv = PickedTv();
     c->Saving = PickedSaving();

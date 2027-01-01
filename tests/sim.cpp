@@ -842,7 +842,11 @@ static bool Write4(ULONG r, ULONG Value, ULONG Before)
             if ((Value >> 31) && !(Before >> 31) && !PipeOn(Value >> 24 & 3)) Fault("plane on without a pipe");
             break;
         case 0x7019C: case 0x7119C: if (Value & 0x1FFFF) Fault("surface address between two steps"); break;
-        case INTEL_REG_PFIT_CONTROL: if (Lit && Value != Before) Fault("fitter changed while the panel has power"); break;
+        case INTEL_REG_PFIT_CONTROL:
+            if (Lit && Value != Before) Fault("fitter changed while the panel has power");
+            if ((Sim.Dp[0].There || Sim.Dp[1].There) && Value != Before &&
+                (((Value >> 31) && PipeRuns(Value >> 29 & 1)) || ((Before >> 31) && PipeRuns(Before >> 29 & 1)))) Fault("fitter changed while its pipe runs");
+            break;
         case INTEL_REG_LVDS:
             if (Locked) { Fault("port of a lit panel without the key"); return false; }
             if ((Value >> 31) && !(Before >> 31) && PipeRuns(Value >> 30 & 1)) Fault("panel port on while its pipe runs");

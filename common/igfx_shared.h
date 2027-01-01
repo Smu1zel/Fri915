@@ -263,10 +263,11 @@ typedef struct _IGFX_TIMING
 // These modes come on top of those that the driver finds by itself. One with the same size and the
 // same refresh rate in whole Hz takes the place of the other one.
 #define IGFX_CUSTOM_MODES 8u
-// Scaling says how a screen with IGFX_DISPLAY_FIXED shows resolutions below its own.
+// Scaling says how a screen with IGFX_DISPLAY_FIXED or IGFX_DISPLAY_SCALES shows resolutions below its own.
 #define IGFX_SCALE_ASPECT 0u  // As large as possible without a change of the shape
 #define IGFX_SCALE_STRETCH 1u // On the whole screen
 #define IGFX_SCALE_CENTER 2u  // Pixel by pixel in the middle
+#define IGFX_SCALE_MONITOR 3u // Only with IGFX_DISPLAY_SCALES: the monitor gets a signal of each size and scales it by itself
 typedef struct _IGFX_MONITOR_SETTINGS
 {
     UINT32 Count;
@@ -320,6 +321,8 @@ typedef struct _IGFX_COLOR_SETTINGS
 #define IGFX_DISPLAY_FIXED 8u // The signal never changes. Custom modes only have a size, and are scaled.
 #define IGFX_DISPLAY_CLONE 16u // Shares its picture with the other monitor
 #define IGFX_DISPLAY_DP 32u // The monitor at IGFX_PORT_DVI is connected through DisplayPort, so the limits of DVI do not apply
+#define IGFX_DISPLAY_SCALES 64u // The graphics chip can scale smaller resolutions to the one of this monitor
+#define IGFX_DISPLAY_SCALED 128u // It does so now. Timing has the size of the desktop, and otherwise the numbers of the signal.
 
 // What the encoder of the TV can change
 #define IGFX_TV_SIZE 1u

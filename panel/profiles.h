@@ -16,7 +16,7 @@ struct PROFILE
     bool Interlaced;
     bool Own;                         // The resolution is one of those that the user made.
     IGFX_TIMING Timing;               // The signal, or only the size of an own resolution if the screen scales it
-    int Scaling;                      // -1 for a monitor whose signal follows the resolution
+    int Scaling;                      // -1 for a monitor that the graphics chip does not scale for
     bool HasTv;
     IGFX_TV_SETTINGS Tv;
     IGFX_SAVING_SETTINGS Saving;
@@ -39,17 +39,17 @@ inline bool MakeProfile(const DISPLAY& d, const std::wstring& Name, PROFILE* p)
     p->Hz = m.dmDisplayFrequency;
     p->Interlaced = IsInterlaced(m);
     p->Timing = d.Now.Timing;
-    const bool Fixed = (d.Now.State & IGFX_DISPLAY_FIXED) != 0;
-    if (!Fixed) p->Own = FindTiming(d.Now.Settings, d.Now.Timing) >= 0;
+    const bool Scaled = (d.Now.State & (IGFX_DISPLAY_FIXED | IGFX_DISPLAY_SCALED)) != 0;
+    if (!Scaled) p->Own = FindTiming(d.Now.Settings, d.Now.Timing) >= 0;
     else for (UINT32 i = 0; i < d.Now.Settings.Count; ++i)
     {
-        // The signal is always the same here, so only the size tells which resolution it is.
+        // The signal is that of the screen here, so only the size tells which resolution it is.
         const IGFX_TIMING& t = d.Now.Settings.Modes[i];
         if (WidthOf(t) != p->Width || HeightOf(t) != p->Height) continue;
         p->Own = true;
         p->Timing = t;
     }
-    p->Scaling = Fixed ? (int)d.Now.Settings.Scaling : -1;
+    p->Scaling = d.Now.State & (IGFX_DISPLAY_FIXED | IGFX_DISPLAY_SCALES) ? (int)d.Now.Settings.Scaling : -1;
     p->HasTv = d.Now.Port == IGFX_PORT_TV;
     if (p->HasTv) p->Tv = d.Now.Tv;
     p->Saving = d.Now.Saving;
@@ -85,7 +85,8 @@ inline const wchar_t* UseProfile(const PROFILE& p, const DISPLAY& d, CHANGE* c)
     c->Bits = p.Bits;
     c->Hz = p.Own && !Fixed ? RefreshOf(p.Timing) : p.Hz;
     c->Interlaced = p.Interlaced;
-    if (Fixed && p.Scaling >= 0) c->Settings.Scaling = p.Scaling;
+    const int Scalings = d.Now.State & IGFX_DISPLAY_SCALES ? IGFX_SCALE_MONITOR + 1 : Fixed ? IGFX_SCALE_CENTER + 1 : 0;
+    if (p.Scaling >= 0 && p.Scaling < Scalings) c->Settings.Scaling = p.Scaling;
     if (p.HasTv && d.Now.Port == IGFX_PORT_TV) c->Tv = p.Tv;
     // The profile may come from a time with another graphics chip or driver.
     c->Saving.Features = (c->Saving.Features & ~d.Now.SavingCan) | (p.Saving.Features & d.Now.SavingCan);
@@ -184,7 +185,7 @@ inline bool LoadProfile(const std::wstring& Name, PROFILE* p)
     p->Hz = ReadNumber(Key, L"Hz", 0, 1000, 0);
     p->Interlaced = ReadNumber(Key, L"Interlaced", 0, 1, 0) != 0;
     p->Own = ReadNumber(Key, L"Own", 0, 1, 0) != 0;
-    p->Scaling = ReadNumber(Key, L"Scaling", IGFX_SCALE_ASPECT, IGFX_SCALE_CENTER, -1);
+    p->Scaling = ReadNumber(Key, L"Scaling", IGFX_SCALE_ASPECT, IGFX_SCALE_MONITOR, -1);
     p->HasTv = ReadBlock(Key, L"TV", &p->Tv);
     p->Saturation = ReadNumber(Key, L"Saturation", 0, 200, 100);
     p->Video = LoadVideo(Key);

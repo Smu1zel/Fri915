@@ -141,7 +141,8 @@ BOOLEAN IntelHwSameMode(_In_ const INTEL_DISPLAY_TIMING* a, _In_ const INTEL_DIS
 {
     PAGED_CODE();
     return a->HActive == b->HActive && a->VActive == b->VActive && a->HTotal == b->HTotal && a->VTotal == b->VTotal &&
-           a->PixelClockKHz == b->PixelClockKHz && a->Interlaced == b->Interlaced;
+           a->PixelClockKHz == b->PixelClockKHz && a->Interlaced == b->Interlaced &&
+           a->ScreenWidth == b->ScreenWidth && a->ScreenHeight == b->ScreenHeight;
 }
 
 static BOOLEAN HasSameMode(_In_ const INTEL_MODES* Modes, _In_ const INTEL_DISPLAY_TIMING* Mode)
@@ -296,6 +297,7 @@ VOID IntelHwSetupModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, _In_
     PAGED_CODE();
 
     const BOOLEAN Panel = Dev->MonitorPorts[Monitor] == INTEL_PORT_PANEL;
+    Modes->Native = FALSE;
     if (Dev->MonitorPorts[Monitor] == INTEL_PORT_TV)
     {
         Gen3TvModes(Dev, Modes);
@@ -356,6 +358,8 @@ VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, 
     if (Dev->MonitorPorts[Monitor] == INTEL_PORT_TV) return;
     const INTEL_DISPLAY_TIMING* Only = Dev->MonitorPorts[Monitor] == INTEL_PORT_PANEL ? &Dev->PanelTiming : Dev->Fixed ? &Dev->FixedTiming : NULL;
     const ULONG MaxClock = IntelHwMaxClock(Dev, Monitor);
+    const BOOLEAN Scale = Modes->Native && Settings->Scaling != IGFX_SCALE_MONITOR && IntelCanScale(Dev, Monitor);
+    if (Scale) IntelHwScaleModes(Modes);
     for (ULONG i = 0; i < min(Settings->Count, IGFX_CUSTOM_MODES); ++i)
     {
         const IGFX_TIMING& t = Settings->Modes[i];
@@ -389,6 +393,9 @@ VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, 
             m.Right = t.Right;
             m.Top = t.Top;
             m.Bottom = t.Bottom;
+            // One with borders already has the size that the user wants on the screen. One with a refresh rate
+            // that the monitor does not name for its own resolution keeps its signal too.
+            if (Scale && !(t.Left | t.Right | t.Top | t.Bottom)) IntelHwScaleMode(Modes, &m);
         }
         m.Pitch = IgfxPitch(m.HActive * 4);
         m.BitsPerPixel = 32;
@@ -405,9 +412,10 @@ VOID IntelHwAddCustomModes(_In_ const INTEL_HW_DEVICE* Dev, _In_ ULONG Monitor, 
     }
     // The mode of the screen itself needs no scaling. Without this value there, another choice does not
     // interrupt its picture.
-    for (ULONG i = 0; Only && i < Modes->Count; ++i)
-        if (Modes->List[i].HActive != Only->HActive || Modes->List[i].VActive != Only->VActive)
-            Modes->List[i].Scaling = (UCHAR)Settings->Scaling;
+    const UCHAR Scaling = (UCHAR)(Settings->Scaling == IGFX_SCALE_MONITOR ? IGFX_SCALE_ASPECT : Settings->Scaling);
+    for (ULONG i = 0; i < Modes->Count; ++i)
+        if (Only ? Modes->List[i].HActive != Only->HActive || Modes->List[i].VActive != Only->VActive : Modes->List[i].ScreenWidth != 0)
+            Modes->List[i].Scaling = Scaling;
 }
 
 BOOLEAN IntelHwSetTv(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const IGFX_TV_SETTINGS* Settings)

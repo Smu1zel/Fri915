@@ -67,7 +67,7 @@ VOID BASIC_DISPLAY_DRIVER::LoadSettings(_In_ ULONG Child)
     // Up to 8.14.1.68 the settings ended before the scaling.
     IGFX_MONITOR_SETTINGS* Settings = &m_Monitors[Child].Settings;
     if (!ReadValue(Name, REG_BINARY, Settings, sizeof(*Settings))) ReadValue(Name, REG_BINARY, Settings, FIELD_OFFSET(IGFX_MONITOR_SETTINGS, Scaling));
-    if (Settings->Scaling > IGFX_SCALE_CENTER) Settings->Scaling = IGFX_SCALE_ASPECT;
+    if (Settings->Scaling > IGFX_SCALE_MONITOR) Settings->Scaling = IGFX_SCALE_ASPECT;
     SettingsName(L"Colors", Child, Name);
     // Up to 8.14.1.66 there was one curve for all colors. The size tells the two formats apart.
     struct ONE_CURVE { IGFX_COLOR_SLIDERS Sliders; UINT8 Curve[256]; };
@@ -123,7 +123,8 @@ VOID BASIC_DISPLAY_DRIVER::DescribeDisplay(_Inout_ IGFX_DISPLAY* d)
     d->Port = m_HwDevice.MonitorPorts[Child]; // IGFX_PORT_* are the same numbers, and so are the cables
     d->State = (m->Connected ? IGFX_DISPLAY_CONNECTED : 0) | (m->HasEdid ? IGFX_DISPLAY_EDID : 0) |
                (m_HwDevice.Fixed || d->Port == INTEL_PORT_PANEL ? IGFX_DISPLAY_FIXED : 0) |
-               (d->Port == INTEL_PORT_DVI && m_HwDevice.Dp.There ? IGFX_DISPLAY_DP : 0);
+               (d->Port == INTEL_PORT_DVI && m_HwDevice.Dp.There ? IGFX_DISPLAY_DP : 0) |
+               (m->Modes.Native && IntelCanScale(&m_HwDevice, Child) ? IGFX_DISPLAY_SCALES : 0);
     d->Cable = d->Port == INTEL_PORT_TV ? m->Cable : 0;
     d->TvControls = d->Port == INTEL_PORT_TV ? IntelHwTvControls(&m_HwDevice) : 0;
     d->MaxClockKHz = IntelHwMaxClock(&m_HwDevice, Child);
@@ -142,6 +143,7 @@ VOID BASIC_DISPLAY_DRIVER::DescribeDisplay(_Inout_ IGFX_DISPLAY* d)
     if (P == NULL) return;
     d->State |= IGFX_DISPLAY_SHOWN | (P->Ports != d->Port ? IGFX_DISPLAY_CLONE : 0);
     const INTEL_DISPLAY_TIMING& t = P->Mode;
+    if (t.ScreenWidth) d->State |= IGFX_DISPLAY_SCALED;
     d->Timing.ClockKHz = t.PixelClockKHz;
     d->Timing.Flags = (t.HSyncPositive ? IGFX_TIMING_HSYNC_POSITIVE : 0) | (t.VSyncPositive ? IGFX_TIMING_VSYNC_POSITIVE : 0) |
                       (t.Interlaced ? IGFX_TIMING_INTERLACED : 0);
@@ -196,7 +198,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::ChangeDisplay(_Inout_ IGFX_DISPLAY* d)
     const ULONG Child = d->Monitor;
     IGFX_MONITOR* m = &m_Monitors[Child];
     if (!m_HwDevice.Powered) return STATUS_DEVICE_NOT_READY;
-    if (d->Settings.Count > IGFX_CUSTOM_MODES || d->Settings.Scaling > IGFX_SCALE_CENTER) return STATUS_INVALID_PARAMETER;
+    if (d->Settings.Count > IGFX_CUSTOM_MODES || d->Settings.Scaling > IGFX_SCALE_MONITOR) return STATUS_INVALID_PARAMETER;
     for (ULONG i = 0; i < d->Settings.Count; ++i)
         if (!IntelHwCheckTiming(&d->Settings.Modes[i], IntelHwMaxClock(&m_HwDevice, Child))) return STATUS_INVALID_PARAMETER;
     if ((d->Saving.Features & ~IntelHwSavingCan(&m_HwDevice)) || d->Saving.Dimming > 2) return STATUS_INVALID_PARAMETER;

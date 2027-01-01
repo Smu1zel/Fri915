@@ -50,6 +50,9 @@ inline ULONG Gen4SyncShift(const GEN3_PIPE_TIMING& t, BOOLEAN Encoder)
     return t.HSyncStart - t.HTotal / 2 + (t.HSyncStart < t.HTotal / 2 ? t.HTotal : 0);
 }
 
+#define GEN4_PFIT_ENABLE (1u << 31)
+#define GEN4_PFIT_PIPE_B (1u << 29)
+
 // The fitter finds the ratio by itself and adds the bars, so the pipe keeps the timing of the panel. Only
 // a picture that is not scaled needs borders of the pipe. The fitter is off for that and for a picture
 // with the size of the panel.
@@ -58,7 +61,7 @@ inline GEN3_PANEL_FIT Gen4FitPanel(ULONG Width, ULONG Height, ULONG Scaling, BOO
     GEN3_PANEL_FIT f = {};
     if (Width == t->HActive && Height == t->VActive) return f;
     if (Scaling == IGFX_SCALE_CENTER) return Gen3CenterOnPanel(Width, Height, t);
-    f.Control = 1u << 31 | (PipeB ? 1u << 29 : 0); // Fills the panel
+    f.Control = GEN4_PFIT_ENABLE | (PipeB ? GEN4_PFIT_PIPE_B : 0); // Fills the panel
     const ULONG Wide = t->HActive * Height, High = Width * t->VActive;
     if (Scaling == IGFX_SCALE_STRETCH || Wide == High) return f;
     f.Control |= Wide > High ? 2u << 26 : 3u << 26; // Bars at the sides, or above and below
