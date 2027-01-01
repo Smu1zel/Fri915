@@ -23,7 +23,7 @@ With the advent of new artificial intelligence technologies, could a small team 
 * GDI acceleration on Windows 7 and later, thanks to WDDM 1.1. Proprietary lacks this completely.
 * Hardware cursor.
 * The resolutions and refresh rates that a monitor lists in its EDID, including the 75/85 Hz modes of CRTs and the interlaced modes of TVs, such as 1080i. You can also add your own in the control panel.
-* DDC/CI over VGA, DVI, and DisplayPort, so software can adjust a monitor's brightness, contrast, or input. Not yet tried with a real monitor.
+* DDC/CI over VGA, DVI, and DisplayPort, so software can adjust a monitor's brightness, contrast, or input. Brightness and contrast work on a real DisplayPort monitor. VGA and DVI have not been tried with a real monitor yet.
 * MPEG-2 Motion Compensation. The 4 series decodes MPEG-2, H.264, and VC-1 videos completely on the graphics chip.
 * Improved performance and lower CPU usage across the board in video games and applications, such as *Half-Life 2* and the Windows desktop.
 * SSE2-SSE4.1-optimized vertex shader JIT (`draw_vs_sse.c`). Older CPUs gracefully fallback to older SIMDs.
