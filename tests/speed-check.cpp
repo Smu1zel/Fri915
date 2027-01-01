@@ -279,12 +279,19 @@ static void test_d3d(HWND window)
    for (int i = 0; i < 512 * 512; i++) upload[i] = texel(i % 512, i / 512);
    OK(dev->CreateTexture(512, 512, 1, D3DUSAGE_DYNAMIC, D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &live, NULL));
 
-   IDirect3DVertexShader9 *lit;
-   IDirect3DPixelShader9 *plain, *work, *blur;
-   OK(dev->CreateVertexShader(vs_lit, &lit));
-   OK(dev->CreatePixelShader(ps_plain, &plain));
-   OK(dev->CreatePixelShader(ps_work, &work));
-   OK(dev->CreatePixelShader(ps_blur, &blur));
+   // The shaders are for shader model 3, which Gen 3 does not have. Their measurements are left out there.
+   D3DCAPS9 caps;
+   OK(dev->GetDeviceCaps(&caps));
+   const bool model3 = caps.VertexShaderVersion >= D3DVS_VERSION(3, 0) && caps.PixelShaderVersion >= D3DPS_VERSION(3, 0);
+   IDirect3DVertexShader9 *lit = NULL;
+   IDirect3DPixelShader9 *plain = NULL, *work = NULL, *blur = NULL;
+   if (model3) {
+      OK(dev->CreateVertexShader(vs_lit, &lit));
+      OK(dev->CreatePixelShader(ps_plain, &plain));
+      OK(dev->CreatePixelShader(ps_work, &work));
+      OK(dev->CreatePixelShader(ps_blur, &blur));
+   } else
+      printf("no shader model 3: three measurements are left out, and \"new states\" does not change the shader\n");
    static const D3DVERTEXELEMENT9 elements[] = {{0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0},
                                                 {0, 12, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_NORMAL, 0},
                                                 {0, 24, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_TEXCOORD, 0}, D3DDECL_END()};
@@ -371,11 +378,13 @@ static void test_d3d(HWND window)
    dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
    with_textures(4);
    run("d3d four textures", "Mpixel/s", area, cover);
-   dev->SetPixelShader(blur);
-   run("d3d shader, nine samples", "Mpixel/s", area, cover);
-   dev->SetPixelShader(work);
-   run("d3d shader, arithmetic", "Mpixel/s", area, cover);
-   dev->SetPixelShader(NULL);
+   if (model3) {
+      dev->SetPixelShader(blur);
+      run("d3d shader, nine samples", "Mpixel/s", area, cover);
+      dev->SetPixelShader(work);
+      run("d3d shader, arithmetic", "Mpixel/s", area, cover);
+      dev->SetPixelShader(NULL);
+   }
 
    // Many small triangles in a quarter of the target
    const D3DVIEWPORT9 all = {0, 0, SIDE, SIDE, 0, 1}, small = {384, 384, 256, 256, 0, 1};
@@ -410,7 +419,7 @@ static void test_d3d(HWND window)
    const float constants[] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, // Place
                               0, 0, -2, .4f, 2, 0, -2, .3f, 0, 2, -1, .2f, -2, -2, -1, .3f};
    dev->SetVertexShaderConstantF(0, constants, 8);
-   run("d3d shader, vertices", "Mtri/s", triangles * 4, [&] { for (int i = 0; i < 4; i++) sheet(); });
+   if (model3) run("d3d shader, vertices", "Mtri/s", triangles * 4, [&] { for (int i = 0; i < 4; i++) sheet(); });
    dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
    run("d3d culled triangles", "Mtri/s", triangles * 4, [&] { for (int i = 0; i < 4; i++) sheet(); }, false);
    dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);

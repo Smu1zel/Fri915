@@ -175,13 +175,16 @@ static void shaderPoints(void)
     static const float place[3] = {0, 0, 0.5f};
     IDirect3DVertexDeclaration9* declaration = NULL;
     unsigned model, writes, i;
+    D3DCAPS9 caps;
     OK(IDirect3DDevice9_CreateVertexDeclaration(dev, elements, &declaration));
     OK(IDirect3DDevice9_SetVertexDeclaration(dev, declaration));
     OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_FOGENABLE, FALSE));
     OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, FALSE));
     OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_POINTSIZE_MIN, bits(0)));
     OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_POINTSIZE_MAX, bits(256)));
-    for (model = 1; model <= 3; ++model)
+    OK(IDirect3DDevice9_GetDeviceCaps(dev, &caps));
+    // Gen 3 only has shader model 2.
+    for (model = 1; model <= (caps.VertexShaderVersion >= D3DVS_VERSION(3, 0) ? 3u : 2u); ++model)
         for (writes = 0; writes < 2; ++writes)
         {
             const DWORD two = model > 1 ? 0x02000000 : 0;
