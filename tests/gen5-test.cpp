@@ -279,7 +279,7 @@ static void Startup(USHORT Chip)
     Check(Reg(0x4400C) >> 31 && Reg(0x4401C) == 0x10 && Reg(0x44014) == ~0x10u && Reg(DEIMR) == 0xFFFFFFFF && Reg(0xC4004) == 0xFFFFFFFF, "interrupt sources", Reg(DEIMR));
     Check(IntelHighestAddress(&Dev) == 0xFFFFFFFFFull && IntelHasStateStreams(&Dev) && !Dev.ChipsetFlushPage, "memory");
     Check(Dev.Swizzle == (IGFX_SWIZZLE_9_10 | IGFX_SWIZZLE_9 << 4), "bit 6 of tiles");
-    Check(!IntelHasStretch(&Dev) && !IntelCanSnoop(&Dev) && !IntelHasVideo(&Dev) && !IntelHasUnfencedTiles(&Dev) && !IntelIs945(&Dev) && !IntelHwSavingCan(&Dev), "what it cannot do");
+    Check(!IntelHasStretch(&Dev) && !IntelHasTiledWindows(&Dev) && !IntelCanSnoop(&Dev) && !IntelHasVideo(&Dev) && !IntelHasUnfencedTiles(&Dev) && !IntelIs945(&Dev) && !IntelHwSavingCan(&Dev), "what it cannot do");
 
     static INTEL_GPU_STATE State;
     Sim.Regs[0x44010 / 4] = 0x123;
@@ -611,6 +611,7 @@ static void Flips(USHORT Chip)
 }
 
 static ULONG Batch, Forgets, Writes; // What RunRing saw of a stream
+static ULONG Copied[8];              // And the last fill or copy in it
 
 // Runs the ring as the chip would. Returns the last fence, and counts the rectangles.
 static ULONG RunRing(ULONG From, ULONG* Rects, ULONG* Interrupts)
@@ -629,6 +630,7 @@ static ULONG RunRing(ULONG From, ULONG* Rects, ULONG* Interrupts)
             Length = (v & 0xFF) + 2;
             const bool Copy = (v >> 22 & 0x7F) == 0x53;
             Check((v >> 22) == (Copy ? 0x153u : 0x150u) && Length == (Copy ? 8u : 6u) && d[4] >= Dev.VidMmApertureOffset, "command", v);
+            memcpy(Copied, d, Length * sizeof(ULONG));
             ++*Rects;
             Flushed = false;
         }
@@ -691,6 +693,8 @@ static void Ring(USHORT Chip)
             Blt.Dst.Pitch = Blt.Src.Pitch = 4096;
             Blt.Dst.Offset = 0x100000;
             Blt.Src.Offset = 0x900000;
+            Blt.Dst.Tiled = Fence >> 1 & 1;
+            Blt.Src.Tiled = Fence >> 2 & 1;
             for (ULONG i = 0; i < Blt.Count; ++i) { Blt.Rects[i].Right = i + 1; Blt.Rects[i].Bottom = 10; }
         }
         const ULONG Before = Reg(0x2030);
@@ -698,6 +702,13 @@ static void Ring(USHORT Chip)
         Check(NT_SUCCESS(IntelHwSubmitBlt(&Dev, Fence, Nothing ? NULL : &Blt)), "submit", Fence);
         Check(RunRing(Before, &Rects, &Interrupts) == Fence && Interrupts == 1, "fence", Fence, Interrupts);
         Check(Rects == (Nothing || Stream ? 0 : Blt.Count) && Batch == (Nothing || !Stream ? 0 : Blt.ExecAddress), "work", Rects, Batch);
+        if (Rects)
+        {
+            // Bits 11 and 15 stand for tiles, and the pitch on that side is then in DWORDs.
+            const ULONG First = (Blt.Copy ? 0x54F00006 : 0x54300004) | (Blt.Dst.Tiled ? 0x800 : 0) | (Blt.Copy && Blt.Src.Tiled ? 0x8000 : 0);
+            Check(Copied[0] == First && (Copied[1] & 0xFFFF) == (Blt.Dst.Tiled ? 1024u : 4096u), "tiles of the target", Copied[0], Copied[1]);
+            if (Blt.Copy) Check(Copied[6] == (Blt.Src.Tiled ? 1024u : 4096u), "tiles of the source", Copied[6]);
+        }
         SimRaise(0x44010, 1u << 4);
         Check(SimLine() && IntelHwHandleInterrupt(&Dev, &Events, &Done) && Events == INTEL_HW_EVENT_FENCE && Done == Fence && !SimLine(), "fence reported", Done, Fence);
     }

@@ -66,6 +66,7 @@ struct INTEL_GDI_SINK
         s.Identity = (ULONG)(ULONG_PTR)a;
         s.CallerPitch = a->GdiType == D3DKMDT_GDISURFACE_STAGING_CPUVISIBLE ||
                         a->GdiType == D3DKMDT_GDISURFACE_EXISTINGSYSMEM;
+        s.Tiled = a->Tiled != 0;
         return true;
     }
 };

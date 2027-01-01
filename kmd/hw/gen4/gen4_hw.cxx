@@ -53,6 +53,7 @@ Notes:
 #include "gen4_regs.hxx"
 #include "gen4_timing.hxx"
 #include "gen4_panel.hxx"
+#include "gen4_blt.hxx"
 #include "gen4_picture.hxx"
 #include "gen4_cursor.hxx"
 #include "gen4_decoder.hxx"
@@ -1978,11 +1979,10 @@ NTSTATUS Gen4SubmitPacket(_Inout_ INTEL_HW_DEVICE* Dev, _In_ ULONG FenceId, _In_
     else if (Exec) Gen4EmitStream(Dev, Blt->ExecAddress);
     else if (Blt && Blt->Count)
     {
-        // The blitter takes the same commands as on Gen 3.
         for (ULONG i = 0; i < Blt->Count; ++i)
         {
             ULONG Packet[8];
-            const ULONG n = Gen3EncodeBlt(*Blt, i, Dev->VidMmApertureOffset, Packet);
+            const ULONG n = Gen4EncodeBlt(*Blt, i, Dev->VidMmApertureOffset, Packet);
             for (ULONG j = 0; j < n; ++j) Gen4RingEmit(Dev, Packet[j]);
         }
         Gen4RingEmit(Dev, GEN3_MI_FLUSH);

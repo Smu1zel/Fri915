@@ -776,7 +776,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
                                  (IntelHasStateStreams(&m_HwDevice) ? IGFX_FEATURE_STATE | m_HwDevice.Swizzle << IGFX_FEATURE_SWIZZLE_SHIFT : 0) |
                                  (IntelHasMedia(&m_HwDevice) ? IGFX_FEATURE_MEDIA : 0) |
                                  (IntelHasBitstream(&m_HwDevice) ? IGFX_FEATURE_BITSTREAM | IGFX_FEATURE_VC1 : 0) |
-                                 (m_HwDevice.Fixed ? IGFX_FEATURE_SCALED : 0);
+                                 (m_HwDevice.Fixed ? IGFX_FEATURE_SCALED : 0) |
+                                 (IntelHasTiledWindows(&m_HwDevice) ? IGFX_FEATURE_TILED_WINDOWS : 0);
             if (pQueryAdapterInfo->OutputDataSize >= sizeof(IGFX_ADAPTER_STATS))
             {
                 IGFX_ADAPTER_STATS* Stats = (IGFX_ADAPTER_STATS*)Info;

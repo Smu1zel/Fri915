@@ -200,6 +200,9 @@ typedef struct _IGFX_ADAPTER_STATS
 #define IGFX_SWIZZLE_9_10_11 4u
 #define IGFX_SWIZZLE_UNKNOWN 5u // Or it depends on physical addresses
 #define IGFX_FEATURE_VC1 65536u // Streams for the bitstream engine and the media pipeline may also decode VC-1
+// The surfaces that Windows keeps for windows may have tiles (IGFX_ALLOCATION_PRIVDATA.Tiled says so), and a present may
+// come from an allocation with tiles. No primary has any. Only Gen 4 reports this so far.
+#define IGFX_FEATURE_TILED_WINDOWS 131072u
 
 typedef struct _IGFX_ALLOCATION_PRIVDATA
 {
@@ -217,6 +220,7 @@ typedef struct _IGFX_ALLOCATION_PRIVDATA
     UINT32 RefreshDenominator;
     UINT32 GdiType;      // D3DKMDT_GDISURFACETYPE of a GDI surface, else zero
     UINT32 Overlay;      // May be shown as an IGFX_OVERLAY
+    UINT32 Tiled;        // 1 for X tiles, which need IGFX_FEATURE_TILED_WINDOWS. Pitch is then a multiple of 512.
 } IGFX_ALLOCATION_PRIVDATA;
 // Without the refresh rate, as programs built before it was added send it
 #define IGFX_ALLOC_PRIVDATA_MIN_SIZE 32u

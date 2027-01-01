@@ -4,6 +4,8 @@
 // Each line has the name, the unit, the speed (the middle one of five rounds), the slowest and the fastest round, a pixel of the
 // result, and how much of one processor the program needed. Two drivers should give nearly the same pixel. If they do not, one of
 // them draws something else, and their speeds cannot be compared.
+// After each measurement the test also looks at the picture that it left behind. If that is wrong, the line says so instead of giving a
+// speed, and the test counts a failure, because a driver that leaves work out would only seem fast.
 // It uses only public interfaces, so that it runs with every driver. Keep other programs closed, and keep the same screen mode.
 // Build: g++ -O2 -static -o speed-check.exe speed-check.cpp -ld3d9 -ldxva2 -lopengl32 -lgdi32 -lmsimg32 -ldwmapi -lole32
 #define _WIN32_WINNT 0x0601
@@ -44,9 +46,10 @@ static double processor_ms()
 }
 
 // Draw does Amount units of work. Finish waits until the graphics chip has done everything. Both belong to the measured time, because
-// a driver may return from a call long before the work is done. Color reads a pixel after a single Draw.
+// a driver may return from a call long before the work is done. Color reads a pixel after a single Draw. Right looks at the picture
+// after the last round.
 static void measure(const char *name, const char *unit, double amount, const std::function<void()> &draw,
-                    const std::function<void()> &finish, const std::function<DWORD()> &color)
+                    const std::function<void()> &finish, const std::function<DWORD()> &color, const std::function<bool()> &right)
 {
    draw(); // The first time includes the work of compiling shaders and moving textures.
    finish();
@@ -72,6 +75,12 @@ static void measure(const char *name, const char *unit, double amount, const std
       speeds.push_back(amount * count * 1e3 / (milliseconds() - start));
    }
    const double used = (processor_ms() - busy) * 100 / (milliseconds() - begun);
+   if (!right()) {
+      failures++;
+      printf("%-28s|FAIL the picture is wrong, so the speed does not count\n", name);
+      fflush(stdout);
+      return;
+   }
    std::sort(speeds.begin(), speeds.end());
    printf("%-28s|%-10s|%10.1f|%10.1f|%10.1f|%06lx|%3.0f%%\n", name, unit, speeds[ROUNDS / 2], speeds[0], speeds[ROUNDS - 1],
           pixel & 0xffffff, used);
@@ -100,6 +109,29 @@ static HWND make_window(int w, int h)
    handle_messages();
    return window;
 }
+
+// Whether the points of a window show these colors. With Aero it takes a moment until a picture is on the screen.
+static bool on_screen(HWND window, const std::vector<std::pair<POINT, DWORD>> &points)
+{
+   const double start = milliseconds();
+   for (;;) {
+      handle_messages();
+      Sleep(20);
+      bool same = true;
+      const HDC dc = GetDC(NULL);
+      for (auto [p, want] : points) {
+         ClientToScreen(window, &p);
+         const COLORREF c = GetPixel(dc, p.x, p.y);
+         // A screen with 16 bits rounds the colors.
+         same = same && abs(GetRValue(c) - (int)(want >> 16 & 255)) <= 8 && abs(GetGValue(c) - (int)(want >> 8 & 255)) <= 8 &&
+                abs(GetBValue(c) - (int)(want & 255)) <= 8;
+      }
+      ReleaseDC(NULL, dc);
+      if (same || milliseconds() - start > 1000) return same;
+   }
+}
+
+static const POINT WINDOW_POINTS[] = {{20, 20}, {320, 240}, {610, 30}, {150, 440}, {630, 470}};
 
 // A picture with detail everywhere, so that no driver can treat it as a single color
 static DWORD texel(int x, int y) { return 0xff000000 | (x * 7 & 255) << 16 | (y * 5 & 255) << 8 | ((x ^ y) & 255); }
@@ -188,7 +220,7 @@ static bool make_device(HWND window)
    return true;
 }
 
-static void test_d3d()
+static void test_d3d(HWND window)
 {
    struct SCREEN { float x, y, z, w; DWORD color; float u, v; };
    const DWORD SCREEN_FVF = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1, LIT_FVF = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1;
@@ -287,9 +319,13 @@ static void test_d3d()
       }
       if (count < 4) dev->SetTextureStageState(count, D3DTSS_COLOROP, D3DTOP_DISABLE);
    };
-   const auto run = [](const char *name, const char *unit, double amount, const std::function<void()> &draw) {
+   // Shows tells whether the pixel that d3d_color reads changes. Before draws something first, which is not measured.
+   const auto run = [](const char *name, const char *unit, double amount, const std::function<void()> &draw, bool shows = true,
+                       const std::function<void()> &before = [] {}) {
       dev->Clear(0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xff102030, 1, 0);
-      measure(name, unit, amount, [&] { draw(); step_done(); }, d3d_finish, d3d_color);
+      const DWORD empty = d3d_color();
+      before();
+      measure(name, unit, amount, [&] { draw(); step_done(); }, d3d_finish, d3d_color, [&] { return (d3d_color() != empty) == shows; });
    };
    const double area = SIDE * (double)SIDE * QUADS / 1e6;
    const std::function<void()> cover = [&] { dev->DrawPrimitive(D3DPT_TRIANGLELIST, 0, QUADS * 2); };
@@ -309,7 +345,7 @@ static void test_d3d()
    run("d3d hidden pixels", "Mpixel/s", area, [&] {
       dev->Clear(0, NULL, D3DCLEAR_ZBUFFER, 0, 0.5f, 0);
       cover();
-   });
+   }, false);
    dev->SetRenderState(D3DRS_ZENABLE, FALSE);
    run("d3d clear color and depth", "Mpixel/s", SIDE * (double)SIDE * 8 / 1e6, [] {
       for (int i = 0; i < 8; i++) dev->Clear(0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xff405060 + i, 1, 0);
@@ -376,7 +412,7 @@ static void test_d3d()
    dev->SetVertexShaderConstantF(0, constants, 8);
    run("d3d shader, vertices", "Mtri/s", triangles * 4, [&] { for (int i = 0; i < 4; i++) sheet(); });
    dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
-   run("d3d culled triangles", "Mtri/s", triangles * 4, [&] { for (int i = 0; i < 4; i++) sheet(); });
+   run("d3d culled triangles", "Mtri/s", triangles * 4, [&] { for (int i = 0; i < 4; i++) sheet(); }, false);
    dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
    dev->SetVertexShader(NULL);
    dev->SetPixelShader(NULL);
@@ -444,15 +480,14 @@ static void test_d3d()
       dev->DrawPrimitive(D3DPT_TRIANGLELIST, 0, 2);
    });
    colors_only();
-   run("d3d read back", "MB/s", SIDE * SIDE * 4 / 1e6, [] { d3d_color(); });
-   dev->DrawPrimitive(D3DPT_TRIANGLELIST, 0, 2);
+   run("d3d read back", "MB/s", SIDE * SIDE * 4 / 1e6, [] { d3d_color(); }, false);
    const RECT half = {0, 0, SIDE / 2, SIDE / 2};
    run("d3d stretched copy", "Mpixel/s", SIDE * (double)SIDE * 8 / 1e6, [&] {
       for (int i = 0; i < 4; i++) {
          dev->StretchRect(target, &half, other, NULL, D3DTEXF_LINEAR);
          dev->StretchRect(other, &half, target, NULL, D3DTEXF_LINEAR);
       }
-   });
+   }, true, [] { dev->DrawPrimitive(D3DPT_TRIANGLELIST, 0, 2); });
    dev->EndScene();
 
    OK(dev->SetRenderTarget(0, back));
@@ -463,7 +498,18 @@ static void test_d3d()
       dev->EndScene();
       dev->Present(NULL, NULL, NULL, NULL);
    };
-   measure("d3d pictures in a window", "pictures/s", 1, show, [] { step_done(); d3d_finish(); }, nullptr);
+   // The last picture has to arrive on the screen. Another color than before shows that this one does.
+   const auto arrives = [&] {
+      std::vector<std::pair<POINT, DWORD>> points;
+      dev->Clear(0, NULL, D3DCLEAR_TARGET, 0xff3060c0, 1, 0);
+      dev->Present(NULL, NULL, NULL, NULL);
+      for (const POINT p : WINDOW_POINTS) points.push_back({p, 0x3060c0});
+      if (!on_screen(window, points)) return false;
+      show();
+      for (auto &p : points) p.second = 0x00ff28; // The first of the quads, without a texture
+      return on_screen(window, points);
+   };
+   measure("d3d pictures in a window", "pictures/s", 1, show, [] { step_done(); d3d_finish(); }, nullptr, arrives);
 }
 
 // ---- Video ----
@@ -550,19 +596,21 @@ static void test_video()
       p.Alpha = DXVA2_Fixed32OpaqueAlpha();
       int field = 0;
       HRESULT result = S_OK;
-      measure(k.name, k.interlaced ? "fields/s" : "pictures/s", 1, [&] {
-         p.TargetFrame = list[before].Start + (k.interlaced ? length / 2 * (field++ & 1) : 0);
-         const HRESULT hr = processor->VideoProcessBlt(out, &p, list.data(), samples, NULL);
-         if (FAILED(hr)) result = hr;
-         step_done();
-      }, d3d_finish, [&]() -> DWORD {
+      const auto color = [&]() -> DWORD {
          D3DLOCKED_RECT l;
          OK(dev->GetRenderTargetData(out, read));
          if (FAILED(read->LockRect(&l, NULL, D3DLOCK_READONLY))) return 0;
          const DWORD c = ((DWORD *)((BYTE *)l.pBits + 500 * l.Pitch))[500];
          read->UnlockRect();
          return c;
-      });
+      };
+      OK(dev->ColorFill(out, NULL, 0xffff00ff)); // The film has no such color.
+      measure(k.name, k.interlaced ? "fields/s" : "pictures/s", 1, [&] {
+         p.TargetFrame = list[before].Start + (k.interlaced ? length / 2 * (field++ & 1) : 0);
+         const HRESULT hr = processor->VideoProcessBlt(out, &p, list.data(), samples, NULL);
+         if (FAILED(hr)) result = hr;
+         step_done();
+      }, d3d_finish, color, [&] { return (color() & 0xffffff) != 0xff00ff; });
       OK(result);
       for (IDirect3DSurface9 *surface : in) if (surface) surface->Release();
       if (out) out->Release();
@@ -636,10 +684,12 @@ static void test_gl(HWND window)
       glReadPixels(500, 500, 1, 1, GL_BGRA, GL_UNSIGNED_BYTE, &c);
       return c;
    };
-   const auto run = [&](const char *name, const char *unit, double amount, const std::function<void()> &draw) {
+   // Shows tells whether the pixel that color reads changes.
+   const auto run = [&](const char *name, const char *unit, double amount, const std::function<void()> &draw, bool shows = true) {
       glClearColor(.06f, .12f, .18f, 1);
       glClear(GL_COLOR_BUFFER_BIT);
-      measure(name, unit, amount, [&] { draw(); glFlush(); }, [] { glFinish(); }, color);
+      const DWORD empty = color();
+      measure(name, unit, amount, [&] { draw(); glFlush(); }, [] { glFinish(); }, color, [&] { return (color() != empty) == shows; });
       if (const GLenum e = glGetError()) { failures++; printf("FAIL %s: error %04x\n", name, e); }
    };
    const auto cover = [](int textures, int quads = QUADS) {
@@ -744,11 +794,24 @@ static void test_gl(HWND window)
       glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, 512, GL_BGRA, GL_UNSIGNED_BYTE, upload.data());
       glRectf(-1, -1, 1, 1);
    });
-   run("gl read back", "MB/s", SIDE * SIDE * 4 / 1e6, [&] { glReadPixels(0, 0, SIDE, SIDE, GL_BGRA, GL_UNSIGNED_BYTE, pixels.data()); });
+   run("gl read back", "MB/s", SIDE * SIDE * 4 / 1e6, [&] { glReadPixels(0, 0, SIDE, SIDE, GL_BGRA, GL_UNSIGNED_BYTE, pixels.data()); }, false);
    p_glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
    glViewport(0, 0, 640, 480);
    glBindTexture(GL_TEXTURE_2D, textures[0]);
-   measure("gl pictures in a window", "pictures/s", 1, [&] { cover(1, 1); SwapBuffers(dc); }, [] { glFinish(); }, nullptr);
+   // The last picture has to arrive on the screen, and the one color before it as well.
+   const auto arrives = [&] {
+      std::vector<std::pair<POINT, DWORD>> points;
+      glClearColor(.2f, .4f, .8f, 1);
+      glClear(GL_COLOR_BUFFER_BIT);
+      SwapBuffers(dc);
+      for (const POINT p : WINDOW_POINTS) points.push_back({p, 0x3366cc});
+      if (!on_screen(window, points)) return false;
+      cover(1, 1);
+      for (auto &p : points) glReadPixels(p.first.x, 479 - p.first.y, 1, 1, GL_BGRA, GL_UNSIGNED_BYTE, &p.second);
+      SwapBuffers(dc);
+      return on_screen(window, points);
+   };
+   measure("gl pictures in a window", "pictures/s", 1, [&] { cover(1, 1); SwapBuffers(dc); }, [] { glFinish(); }, nullptr, arrives);
    wglMakeCurrent(NULL, NULL);
    wglDeleteContext(context);
 }
@@ -776,43 +839,130 @@ static void test_gdi(HWND window, const char *how)
       const COLORREF c = GetPixel(dc, 300, 300);
       return GetRValue(c) << 16 | GetGValue(c) << 8 | GetBValue(c);
    };
-   const auto run = [&](const char *name, const char *unit, double amount, const std::function<void()> &draw) {
+   // Everything in the window, to look at it
+   enum { WIDTH = 1024, HEIGHT = 768 };
+   const HDC reader = CreateCompatibleDC(dc);
+   DWORD *seen = NULL;
+   info.bmiHeader.biWidth = WIDTH;
+   info.bmiHeader.biHeight = -HEIGHT;
+   const HBITMAP all_of_it = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&seen, NULL, 0);
+   SelectObject(reader, all_of_it);
+   const DWORD BACKGROUND = 0xc82850, OTHER = 0x148cdc; // The two brushes
+   const auto apart = [](DWORD a, DWORD b) {
+      int most = 0;
+      for (int c = 0; c < 24; c += 8) most = std::max(most, abs((int)(a >> c & 255) - (int)(b >> c & 255)));
+      return most;
+   };
+   // Whether the pixels of a rectangle are what Want says, and every one around it is the background
+   const auto picture_is = [&](const RECT &r, int tolerance, const std::function<DWORD(int, int)> &want) {
+      BitBlt(reader, 0, 0, WIDTH, HEIGHT, dc, 0, 0, SRCCOPY);
+      GdiFlush();
+      for (int y = 0; y < HEIGHT; y++)
+         for (int x = 0; x < WIDTH; x++) {
+            const bool inside = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+            if (apart(seen[y * WIDTH + x], inside ? want(x, y) : BACKGROUND) > (inside ? tolerance : 0)) return false;
+         }
+      return true;
+   };
+   // For text and lines, whose exact pixels are up to GDI: how many are not the background
+   const auto changed = [&] {
+      BitBlt(reader, 0, 0, WIDTH, HEIGHT, dc, 0, 0, SRCCOPY);
+      GdiFlush();
+      int count = 0;
+      for (int i = 0; i < WIDTH * HEIGHT; i++) count += apart(seen[i], BACKGROUND) != 0;
+      return count;
+   };
+   const auto run = [&](const char *name, const char *unit, double amount, const std::function<void()> &draw,
+                        const std::function<bool()> &right) {
       char full[64];
       snprintf(full, sizeof(full), "gdi %s%s", name, how);
       const RECT all = {0, 0, 1024, 768};
       FillRect(dc, &all, brushes[0]);
       n = 0;
-      measure(full, unit, amount, [&] { draw(); n++; GdiFlush(); }, [&] { GetPixel(dc, 300, 300); }, pixel); // Reading waits for the chip
+      measure(full, unit, amount, [&] { draw(); n++; GdiFlush(); }, [&] { GetPixel(dc, 300, 300); }, pixel, right); // Reading waits for the chip
    };
    const double area = 512 * 512 / 1e6;
    const RECT big = {100, 100, 612, 612};
-   run("fill", "Mpixel/s", area * 8, [&] { for (int i = 0; i < 8; i++) FillRect(dc, &big, brushes[i & 1]); });
+   run("fill", "Mpixel/s", area * 8, [&] { for (int i = 0; i < 8; i++) FillRect(dc, &big, brushes[i & 1]); },
+       [&] { return picture_is(big, 0, [&](int, int) { return OTHER; }); });
    run("small fills", "fills/s", 500, [&] {
       for (int i = 0; i < 500; i++) {
          const RECT r = {i % 50 * 20, i / 50 * 20 + 200, i % 50 * 20 + 16, i / 50 * 20 + 216};
          FillRect(dc, &r, brushes[(i + n) & 1]);
       }
+   }, [&] {
+      return picture_is({0, 200, 1000, 400}, 0, [&](int x, int y) {
+         const int i = (y - 200) / 20 * 50 + x / 20;
+         return x % 20 < 16 && (y - 200) % 20 < 16 && ((i + n - 1) & 1) ? OTHER : BACKGROUND;
+      });
    });
-   run("picture", "Mpixel/s", area * 8, [&] { for (int i = 0; i < 8; i++) BitBlt(dc, 100 + i, 100, 512, 512, memory, 0, 0, SRCCOPY); });
-   run("scroll", "Mpixel/s", area * 8, [&] { for (int i = 0; i < 8; i++) BitBlt(dc, 100, 100, 512, 512, dc, 100, 101, SRCCOPY); });
-   run("picture of the program", "Mpixel/s", area, [&] { BitBlt(dc, 100, 100, 512, 512, section, 0, 0, SRCCOPY); });
-   run("stretched picture", "Mpixel/s", area * 4, [&] { for (int i = 0; i < 4; i++) StretchBlt(dc, 100, 100, 512, 512, memory, 0, 0, 200, 200, SRCCOPY); });
+   run("picture", "Mpixel/s", area * 8, [&] { for (int i = 0; i < 8; i++) BitBlt(dc, 100 + i, 100, 512, 512, memory, 0, 0, SRCCOPY); },
+       [&] { // Each copy leaves its first column behind, except for the last one.
+          return picture_is({100, 100, 619, 612}, 0, [&](int x, int y) { return texel(std::max(0, x - 107), y - 100); });
+       });
+   const auto scroll = [&] { for (int i = 0; i < 8; i++) BitBlt(dc, 100, 100, 512, 512, dc, 100, 101, SRCCOPY); };
+   const auto pattern = [&] { // For the rows that move, and the one below them, which fills the gap
+      BitBlt(dc, 100, 100, 512, 512, memory, 0, 0, SRCCOPY);
+      BitBlt(dc, 100, 612, 512, 1, memory, 0, 0, SRCCOPY);
+   };
+   // While it is measured, the picture soon runs out of rows that differ. So a new pattern moves afterwards, nearly as often as
+   // its rows last, and without a pause between the copies. A single copy that is missing leaves every row in the wrong place.
+   run("scroll", "Mpixel/s", area * 8, [&] { if (!n) pattern(); scroll(); }, [&] {
+      enum { TIMES = 50 };
+      pattern();
+      for (int i = 0; i < TIMES; i++) scroll();
+      return picture_is({100, 100, 612, 613}, 0, [&](int x, int y) {
+         const int from = y + TIMES * 8;
+         return texel(x - 100, from < 612 ? from - 100 : 0);
+      });
+   });
+   // What a program does when the user scrolls: it moves the old rows and paints the new ones. A driver may combine the copies above,
+   // where nothing happens in between, but it has to do every one of these.
+   enum { ROWS = 16 };
+   int strips = 0;
+   run("scroll and new rows", "Mpixel/s", area * 8, [&] {
+      for (int i = 0; i < 8; i++, strips++) {
+         BitBlt(dc, 100, 100, 512, 512 - ROWS, dc, 100, 100 + ROWS, SRCCOPY);
+         BitBlt(dc, 100, 612 - ROWS, 512, ROWS, memory, 0, strips * ROWS % 512, SRCCOPY);
+      }
+   }, [&] {
+      return picture_is(big, 0, [&](int x, int y) { return texel(x - 100, (strips * ROWS + y - 100) % 512); });
+   });
+   run("picture of the program", "Mpixel/s", area, [&] { BitBlt(dc, 100, 100, 512, 512, section, 0, 0, SRCCOPY); },
+       [&] { return picture_is(big, 0, [&](int x, int y) { return texel(x - 100, y - 100); }); });
+   run("stretched picture", "Mpixel/s", area * 4, [&] { for (int i = 0; i < 4; i++) StretchBlt(dc, 100, 100, 512, 512, memory, 0, 0, 200, 200, SRCCOPY); },
+       [&] { // Drivers round the place in the picture differently, so a neighbor is right as well.
+          return picture_is(big, 0, [&](int x, int y) {
+             const DWORD got = seen[y * WIDTH + x] & 0xffffff;
+             const int sx = (x - 100) * 200 / 512, sy = (y - 100) * 200 / 512;
+             for (int i = 0; i < 9; i++) {
+                const DWORD c = texel(std::max(0, sx + i % 3 - 1), std::max(0, sy + i / 3 - 1)) & 0xffffff;
+                if (c == got) return c;
+             }
+             return ~got;
+          });
+       });
    const BLENDFUNCTION half = {AC_SRC_OVER, 0, 128, 0};
-   run("see-through picture", "Mpixel/s", area * 4, [&] { for (int i = 0; i < 4; i++) AlphaBlend(dc, 100, 100, 512, 512, memory, 0, 0, 512, 512, half); });
+   run("see-through picture", "Mpixel/s", area * 4, [&] { for (int i = 0; i < 4; i++) AlphaBlend(dc, 100, 100, 512, 512, memory, 0, 0, 512, 512, half); },
+       [&] { // After so many times only the picture is left.
+          return picture_is(big, 4, [&](int x, int y) { return texel(x - 100, y - 100); });
+       });
    static const char line[] = "The quick brown fox jumps over the lazy dog, and then over 1234567890 more of them.";
    run("text", "letters/s", 40 * (sizeof(line) - 1), [&] {
       for (int i = 0; i < 40; i++) {
          SetTextColor(dc, RGB(i * 6, 0, n & 255));
          ExtTextOutA(dc, 20, 20 + i * 17, 0, NULL, line, sizeof(line) - 1, NULL);
       }
-   });
+   }, [&] { return changed() > 40 * (int)(sizeof(line) - 1) * 5; }); // A letter has more than five pixels.
    run("lines", "lines/s", 500, [&] {
       for (int i = 0; i < 500; i++) {
          SetDCPenColor(dc, RGB(i & 255, n & 255, 90));
          MoveToEx(dc, i * 2, 0, NULL);
          LineTo(dc, 1000 - i * 2, 700);
       }
-   });
+   }, [&] { return changed() > 50000; }); // Most of them do not hide each other.
+   DeleteDC(reader);
+   DeleteObject(all_of_it);
    DeleteDC(memory);
    DeleteDC(section);
    DeleteObject(bitmap);
@@ -830,7 +980,7 @@ int main(int argc, char **argv)
    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
    const HWND window = make_window(640, 480);
    if (make_device(window)) {
-      if (wanted("d3d")) test_d3d();
+      if (wanted("d3d")) test_d3d(window);
       if (wanted("video")) test_video();
    }
    if (wanted("gl")) test_gl(make_window(640, 480));

@@ -135,7 +135,8 @@ static __inline ULONG Gen4TableBytes(_In_ ULONG PgtblCtl)
 #define GEN4_PIPE_CONTROL_GTT           (1u << 2)
 #define GEN4_HWS_SCRATCH_INDEX          0x40u     // In the status page. Nobody reads it.
 #define GEN4_LATENCY_FLUSHES            12u
-#define GEN4_XY_SOURCE_TILED            (1u << 15)  // In XY_SRC_COPY_BLT, whose pitch then counts DWORDs
+#define GEN4_XY_TARGET_TILED            (1u << 11)  // In the commands of the blitter. The pitch then counts DWORDs.
+#define GEN4_XY_SOURCE_TILED            (1u << 15)  // The same for the source of XY_SRC_COPY_BLT
 #define GEN4_STREAM_WORDS               26u       // All of them together, without the fence
 
 // How the memory is built up, for the tiles

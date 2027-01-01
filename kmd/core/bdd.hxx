@@ -145,6 +145,7 @@ typedef struct _IGFX_ALLOCATION
     BOOLEAN      IsPrimary;
     D3DDDI_RATIONAL RefreshRate; // As the primary was created. Zero for other surfaces.
     ULONG        GdiType;        // D3DKMDT_GDISURFACETYPE or zero
+    BOOLEAN      Tiled;          // X tiles, checked with IntelTilesValid. Primaries and what a processor works with never have any.
     ULONG        SourcePlusOne;  // The VidPn source that showed it last, zero if none did
 } IGFX_ALLOCATION;
 

@@ -323,7 +323,7 @@ static void Startup(USHORT Chip)
     // With memory that the chip cannot reach, there are no streams, so nothing could turn the picture.
     const BOOLEAN Beyond = Dev.MemoryBeyond;
     Dev.MemoryBeyond = TRUE;
-    Check(!IntelHasStretch(&Dev), "no turned desktop without streams");
+    Check(!IntelHasStretch(&Dev) && !IntelHasTiledWindows(&Dev), "no turned desktop and no tiles for windows without streams");
     Dev.MemoryBeyond = Beyond;
     const ULONG Empty = Dev.ScratchPagePte;
     IntelHwCleanup(&Dev);
@@ -961,7 +961,7 @@ static void Flips(USHORT Chip)
 }
 
 static ULONG Batch, Forgets, Writes; // What RunRing saw of a stream
-static ULONG Picture[8];             // And the last copy in it
+static ULONG Picture[8];             // And the last fill or copy in it
 
 // Runs the ring as the chip would. Returns the last fence, and counts the rectangles.
 static ULONG RunRing(ULONG From, ULONG* Rects, ULONG* Interrupts, bool* Flushed)
@@ -982,7 +982,7 @@ static ULONG RunRing(ULONG From, ULONG* Rects, ULONG* Interrupts, bool* Flushed)
             Check((v >> 22) == (Copy ? 0x153u : 0x150u) && Length == (Copy ? 8u : 6u), "command", v);
             Check((d[1] >> 16 & 0xFF) == (Copy ? 0xCCu : 0xF0u), "raster operation", d[1]);
             Check(d[4] >= Dev.VidMmApertureOffset, "target");
-            if (Copy) memcpy(Picture, d, sizeof(Picture));
+            memcpy(Picture, d, Length * sizeof(ULONG));
             ++*Rects;
             *Flushed = false;
         }
@@ -1170,11 +1170,20 @@ static void Ring(USHORT Chip)
         Blt.Dst.Pitch = Blt.Src.Pitch = 4096;
         Blt.Dst.Offset = 0x100000;
         Blt.Src.Offset = 0x900000;
+        Blt.Dst.Tiled = Fence >> 1 & 1;
+        Blt.Src.Tiled = Fence >> 2 & 1;
         for (ULONG i = 0; i < Blt.Count; ++i) { Blt.Rects[i].Right = i + 1; Blt.Rects[i].Bottom = 10; }
         const ULONG Before = Reg(0x2030);
         Check(NT_SUCCESS(IntelHwSubmitBlt(&Dev, Fence, Fence % 11 ? &Blt : NULL)), "submit", Fence);
         Check(RunRing(Before, &Rects, &Interrupts, &Flushed) == Fence && Interrupts == 1, "fence", Fence);
         Check(Rects == (Fence % 11 ? Blt.Count : 0), "rectangles", Rects, Blt.Count);
+        if (Rects)
+        {
+            // Bits 11 and 15 stand for tiles, and the pitch on that side is then in DWORDs.
+            const ULONG First = (Blt.Copy ? 0x54F00006 : 0x54300004) | (Blt.Dst.Tiled ? 0x800 : 0) | (Blt.Copy && Blt.Src.Tiled ? 0x8000 : 0);
+            Check(Picture[0] == First && (Picture[1] & 0xFFFF) == (Blt.Dst.Tiled ? 1024u : 4096u), "tiles of the target", Picture[0], Picture[1]);
+            if (Blt.Copy) Check(Picture[6] == (Blt.Src.Tiled ? 1024u : 4096u), "tiles of the source", Picture[6]);
+        }
         Sim.Regs[0x20A4 / 4] = 2;
         Check(IntelHwHandleInterrupt(&Dev, &Events, &Done) && (Events & INTEL_HW_EVENT_FENCE) && Done == Fence, "fence reported", Done, Fence);
     }
@@ -1467,6 +1476,34 @@ static void GdiStream()
     Present.From.right = 257;
     Check(Dev.Ops->RenderPresent(&Dev, &Args, &Present, &Stream) == STATUS_ILLEGAL_INSTRUCTION, "refuses to read beside the surface");
     Present.From = Half;
+
+    // The same with X tiles on both sides. The source starts at pixel 2 of the second tile and in its second row.
+    const RECT InTiles = { 130, 9, 250, 100 };
+    Surfaces[0].Tiled = Surfaces[1].Tiled = TRUE;
+    Commands[1].Command.StretchBlt.SrcRect = Present.From = InTiles;
+    for (int Presents = 0; Presents < 2; ++Presents)
+    {
+        memset(Dma, 0xCC, sizeof(Dma));
+        Check(NT_SUCCESS(Presents ? Dev.Ops->RenderPresent(&Dev, &Args, &Present, &Stream) : Dev.Ops->RenderGdi(&Dev, &Args, &Stream)) && Stream.Ready, "with tiles", Presents);
+        if (!Presents) Check(Dma[0] == 0x54300804 && Dma[1] == 0x03F00100, "a fill in tiles", Dma[0], Dma[1]);
+        ULONG Tables = 0;
+        for (ULONG i = 0; i < Stream.Relocs; ++i)
+        {
+            const ULONG Word = Patches[i].PatchOffset / 4;
+            if (Word < 1024) continue;
+            ++Tables;
+            const bool Source = Patches[i].AllocationIndex == 1;
+            Check(Patches[i].AllocationOffset == (Source ? 1024 * 8 + 4096 : 0), "address of a tile", Patches[i].AllocationOffset);
+            Check(Dma[Word + 2] == (1023u << 3 | 2), "X tiles in the table", Dma[Word + 2]);
+            Check(Dma[Word + 1] == (Source ? (1u + 91 - 1) << 19 | (2u + 120 - 1) << 6 : 255u << 19 | 255u << 6), "size of the table", Dma[Word + 1]);
+        }
+        Check(Tables == 2, "two tables", Tables);
+    }
+    Surfaces[1].Size -= 4096;
+    Check(Dev.Ops->RenderPresent(&Dev, &Args, &Present, &Stream) == STATUS_ILLEGAL_INSTRUCTION, "refuses tiles that are not there");
+    Surfaces[1].Size += 4096;
+    Surfaces[0].Tiled = Surfaces[1].Tiled = FALSE;
+    Commands[1].Command.StretchBlt.SrcRect = Present.From = Half;
 
     // Too small for the tables: nothing, and Windows has to come with a larger one.
     Args.DmaSize = 16384;
@@ -2262,6 +2299,7 @@ static void Swizzle(USHORT Chip)
             Y = i ? IGFX_SWIZZLE_NONE : IGFX_SWIZZLE_9;
         }
         Check(NT_SUCCESS(SimStart(&Dev)) && Dev.Swizzle == (X | Y << 4), "bit 6 of tiles", Dev.Swizzle, X | Y << 4);
+        Check(IntelHasTiledWindows(&Dev) == (X != IGFX_SWIZZLE_UNKNOWN), "tiles for windows unless they depend on the physical address", X);
         IntelHwCleanup(&Dev);
     }
 }

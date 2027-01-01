@@ -106,7 +106,7 @@ private:
         out.State(at + 1, 0x3f800000);                        // Depth 0 to 1
         at = out.Take(8, 8);
         Sampler = at * 4;
-        out.State(at + 1, 2u | 2u << 3 | 2u << 6);            // Clamped. Nobody samples through it.
+        out.State(at + 1, 2u | 2u << 3 | 2u << 6);            // Clamped, and without a filter
     }
 
     // The table of the unit for pixels
@@ -124,33 +124,36 @@ private:
 
     static ULONG Format(ULONG map) { return map == INTEL_MAP_RGB565 ? 0x100u : map == INTEL_MAP_ARGB1555 ? 0x102u : 0xC0u; }
 
-    ULONG Surface(UINT index, ULONG offset, ULONG width, ULONG height, ULONG pitch, ULONG format, ULONG flags, bool write)
+    ULONG Surface(UINT index, ULONG offset, ULONG width, ULONG height, ULONG pitch, bool tiled, ULONG format, ULONG flags, bool write)
     {
         const ULONG at = out.Take(8, 8);
         out.State(at, 1u << 29 | format << 18 | flags);
         out.StateAddress(at + 1, index, offset, write);
         out.State(at + 2, (height - 1) << 19 | (width - 1) << 6);
-        out.State(at + 3, (pitch - 1) << 3);
+        out.State(at + 3, (pitch - 1) << 3 | (tiled ? 2u : 0)); // With bit 0 clear, these are X tiles.
         return at * 4;
     }
 
     // Where the source of pixel i starts: (2 i + 1) * from / (2 to). A sample that falls exactly on a texel edge
     // belongs to the next texel. Samples are multiples of common / (2 to), so half of that moves them clear of the
     // edge and none of the others across one.
-    static ULONG First(ULONG from, ULONG to)
+    //
+    // Start is the texel that the source begins with. It is part of the quotient, so that the sum is only rounded once.
+    // The numerators stay below 2^40 and Ratio needs 24 bits more.
+    static ULONG First(ULONG start, ULONG from, ULONG to)
     {
         ULONG common = from, rest = 2 * to;
         while (rest) { const ULONG t = common % rest; common = rest; rest = t; }
-        return Ratio(2ull * from + common, 4ull * to);
+        return Ratio(4ull * to * start + 2ull * from + common, 4ull * to);
     }
 
     // The same for a picture that is mirrored, where the first pixel shows the end of the source. The result is
     // from - from / (2 to), again moved up by half a multiple.
-    static ULONG Last(ULONG from, ULONG to)
+    static ULONG Last(ULONG start, ULONG from, ULONG to)
     {
         ULONG common = from, rest = 2 * to;
         while (rest) { const ULONG t = common % rest; common = rest; rest = t; }
-        return Ratio(4ull * from * to - 2ull * from + common, 4ull * to);
+        return Ratio(4ull * to * ((ULONGLONG)start + from) - 2ull * from + common, 4ull * to);
     }
 
     void Color(ULONG at, ULONG argb)
@@ -175,11 +178,11 @@ private:
 
         // Text leaves the alpha of the target alone.
         ULONG surfaces[4];
-        surfaces[0] = Surface(dstIndex, 0, dst.Width, dst.Height, dst.Pitch, Format(d.TargetFormat), (blend ? 1u << 13 : 0) | (text ? 1u << 17 : 0), true);
+        surfaces[0] = Surface(dstIndex, 0, dst.Width, dst.Height, dst.Pitch, dst.Tiled, Format(d.TargetFormat), (blend ? 1u << 13 : 0) | (text ? 1u << 17 : 0), true);
         for (ULONG i = 0; i < d.Maps; ++i)
         {
             const INTEL_GDI_MAP& m = d.Map[i];
-            surfaces[i + 1] = Surface(m.Index, m.Offset, m.Width, m.Height, m.Pitch, m.Bytes ? 0x140 : Format(m.Format), 0, false);
+            surfaces[i + 1] = Surface(m.Index, m.Offset, m.X + m.Width, m.Y + m.Height, m.Pitch, m.Tiled, m.Bytes ? 0x140 : Format(m.Format), 0, false);
         }
         ULONG at = out.Take(8, 8);
         Binding = at * 4;
@@ -196,7 +199,7 @@ private:
         at = out.Take(4 + 4 * GEN4_GDI_INPUTS, 8);
         Inputs = at * 4;
         at += 4;
-        const ULONG w = d.Map[0].Width, h = d.Map[0].Height;
+        const ULONG w = d.Map[0].Width, h = d.Map[0].Height, x = d.Map[0].X, y = d.Map[0].Y;
         const ULONG tw = (ULONG)(d.To.right - d.To.left), th = (ULONG)(d.To.bottom - d.To.top);
         if (text) out.State(at, Whole((LONG)d.Gamma));
         else
@@ -208,13 +211,17 @@ private:
             const bool mirrorX = d.Turn == 1 || d.Turn == 2, mirrorY = d.Turn == 2 || d.Turn == 3;
             out.State(at, Ratio(w, across) | (mirrorX ? 0x80000000u : 0));
             out.State(at + 1, Ratio(h, down) | (mirrorY ? 0x80000000u : 0));
-            out.State(at + 2, mirrorX ? Last(w, across) : First(w, across));
-            out.State(at + 3, mirrorY ? Last(h, down) : First(h, down));
+            out.State(at + 2, mirrorX ? Last(x, w, across) : First(x, w, across));
+            out.State(at + 3, mirrorY ? Last(y, h, down) : First(y, h, down));
         }
         out.State(at + 4, Whole(d.To.left));
         out.State(at + 5, Whole(d.To.top));
-        out.State(at + 6, Whole((LONG)w - 1));
-        out.State(at + 7, Whole((LONG)h - 1));
+        // No sample may come from beside the source, where a surface with tiles has other pixels. Rounding can lead past the
+        // end, which is the end of the texture as well, and the sampler clamps there. Nothing has to prevent a sample before the
+        // start. First and Last keep the outermost one far enough inside for that, unless a turned picture is enlarged more than
+        // 10000 times.
+        out.State(at + 6, Ratio(1, x + w));
+        out.State(at + 7, Ratio(1, y + h));
         if (blend) out.State(at + 8, Ratio(d.Alpha, 255));
         else if (d.Shader != INTEL_GDI_COPY && d.Shader != INTEL_GDI_COPY_TURNED) Color(at + 8, d.Color);
         if (d.Shader == INTEL_GDI_TEXT) Color(at + 12, d.Color2);

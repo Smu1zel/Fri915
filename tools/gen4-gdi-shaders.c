@@ -4,9 +4,11 @@
 //
 // Every program gets four inputs that are the same for all pixels:
 //   v[0] scale x, y and the place of the first pixel in the source
-//   v[1] left and top of the drawing on the screen, last column and row of the source
+//   v[1] left and top of the drawing on the screen, 1 / width and 1 / height of texture 1
 //   v[2] and v[3] colors, or numbers
-// Surface 0 is the target, the others are textures.
+// Surface 0 is the target, the others are textures. All of them have to be read at the exact texel. The chip has a message for
+// that, which takes whole numbers, but it is less than half as fast as an ordinary sample on a Q45. So the programs compute the
+// texel themselves and then sample its center, without a filter. The sampler clamps what lies past the end.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,17 +33,17 @@ struct shader
     nir_variable *out;
 };
 
-static nir_def *fetch(nir_builder *b, unsigned surface, nir_def *at)
+// At counts texels and has no fraction. Part is 1 / size of the texture.
+static nir_def *fetch(nir_builder *b, unsigned surface, nir_def *at, nir_def *part)
 {
-    nir_tex_instr *tex = nir_tex_instr_create(b->shader, 2);
-    tex->op = nir_texop_txf;
+    nir_tex_instr *tex = nir_tex_instr_create(b->shader, 1);
+    tex->op = nir_texop_tex;
     tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
     tex->dest_type = nir_type_float32;
     tex->coord_components = 2;
     tex->texture_index = surface;
     tex->sampler_index = 0;
-    tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, at);
-    tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(b, 0));
+    tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, nir_fmul(b, nir_fadd_imm(b, at, 0.5), part));
     nir_def_init(&tex->instr, &tex->def, 4, 32);
     nir_builder_instr_insert(b, &tex->instr);
     return &tex->def;
@@ -57,23 +59,25 @@ static nir_def *place(struct shader *s)
     return nir_fsub(b, nir_u2f32(b, nir_load_pixel_coord(b)), nir_trim_vector(b, s->v[1], 2));
 }
 
-// The nearest texel of a source drawn at any scale
-static nir_def *scaled(struct shader *s)
+// The nearest texel of a source drawn at any scale. From is a place in the drawing.
+static nir_def *scaled_from(struct shader *s, nir_def *from)
 {
     nir_builder *b = &s->b;
-    nir_def *at = nir_fadd(b, nir_fmul(b, place(s), nir_channels(b, s->v[0], 3)), nir_channels(b, s->v[0], 12));
-    return fetch(b, 1, nir_f2i32(b, nir_fmin(b, at, nir_channels(b, s->v[1], 12))));
+    nir_def *at = nir_fadd(b, nir_fmul(b, from, nir_channels(b, s->v[0], 3)), nir_channels(b, s->v[0], 12));
+    return fetch(b, 1, nir_ffloor(b, at), nir_channels(b, s->v[1], 12));
 }
+
+static nir_def *scaled(struct shader *s) { return scaled_from(s, place(s)); }
 
 // The table has one row for every gamma. The left half leads to linear values, the right half back.
 static nir_def *table(struct shader *s, nir_def *color, float half)
 {
     nir_builder *b = &s->b;
-    nir_def *c[3], *row = nir_f2i32(b, x(b, s->v[0]));
+    nir_def *c[3], *row = x(b, s->v[0]), *part = nir_imm_vec2(b, 1.0f / 512.0f, 1.0f / 16.0f);
     for (int i = 0; i < 3; ++i)
     {
-        nir_def *at = nir_f2i32(b, nir_fadd_imm(b, nir_fmul_imm(b, nir_channel(b, color, i), 255.0), half + 0.5f));
-        c[i] = x(b, fetch(b, 3, nir_vec2(b, at, row)));
+        nir_def *at = nir_ffloor(b, nir_fadd_imm(b, nir_fmul_imm(b, nir_channel(b, color, i), 255.0), half + 0.5f));
+        c[i] = x(b, fetch(b, 3, nir_vec2(b, at, row), part));
     }
     return nir_vec3(b, c[0], c[1], c[2]);
 }
@@ -83,10 +87,7 @@ static nir_def *copy(struct shader *s) { return scaled(s); }
 // The desktop is turned, so the rows of the source become columns. The scales still belong to the source.
 static nir_def *copy_turned(struct shader *s)
 {
-    nir_builder *b = &s->b;
-    nir_def *from = nir_swizzle(b, place(s), (unsigned[]){ 1, 0 }, 2);
-    nir_def *at = nir_fadd(b, nir_fmul(b, from, nir_channels(b, s->v[0], 3)), nir_channels(b, s->v[0], 12));
-    return fetch(b, 1, nir_f2i32(b, nir_fmin(b, at, nir_channels(b, s->v[1], 12))));
+    return scaled_from(s, nir_swizzle(&s->b, place(s), (unsigned[]){ 1, 0 }, 2));
 }
 
 static nir_def *blend(struct shader *s) { return nir_fmul(&s->b, scaled(s), nir_replicate(&s->b, x(&s->b, s->v[2]), 4)); }
@@ -108,8 +109,8 @@ static nir_def *key_alpha(struct shader *s) { return keyed(s, 4); }
 static nir_def *text(struct shader *s)
 {
     nir_builder *b = &s->b;
-    nir_def *at = nir_f2i32(b, place(s));
-    nir_def *old = nir_trim_vector(b, fetch(b, 1, at), 3), *cover = nir_trim_vector(b, fetch(b, 2, at), 3);
+    nir_def *at = place(s), *size = nir_channels(b, s->v[1], 12); // Both textures have the size of the drawing.
+    nir_def *old = nir_trim_vector(b, fetch(b, 1, at, size), 3), *cover = nir_trim_vector(b, fetch(b, 2, at, size), 3);
     nir_def *from = table(s, old, 0.0f);
     nir_def *mixed = nir_fadd(b, nir_fmul(b, nir_fsub(b, nir_trim_vector(b, s->v[2], 3), from), cover), from);
     nir_def *color = table(s, mixed, 256.0f);
@@ -123,8 +124,8 @@ static nir_def *text(struct shader *s)
 static nir_def *text_plain(struct shader *s)
 {
     nir_builder *b = &s->b;
-    nir_def *at = nir_f2i32(b, place(s));
-    nir_def *old = fetch(b, 1, at), *cover = fetch(b, 2, at);
+    nir_def *at = place(s), *size = nir_channels(b, s->v[1], 12);
+    nir_def *old = fetch(b, 1, at, size), *cover = fetch(b, 2, at, size);
     nir_def *way = nir_fsub(b, s->v[2], old);
     nir_def *part = nir_bcsel(b, nir_fge_imm(b, way, 0.0), nir_replicate(b, x(b, cover), 4), nir_replicate(b, y(b, cover), 4));
     return nir_fadd(b, nir_fmul(b, way, part), old);

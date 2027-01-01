@@ -19,12 +19,55 @@ struct INTEL_BLT_SURFACE
 {
     ULONG Offset, Size, Pitch, Width, Height;
     ULONG Map; // Zero for 32-bit surfaces, else a 16-bit INTEL_MAP value
+    ULONG Tiled; // The surface has X tiles. Never set for Gen 3, whose blitter would need a fence for them.
 };
 
 struct INTEL_BLT_RECT
 {
     ULONG Left, Top, Right, Bottom, SrcX, SrcY;
 };
+
+// An X tile has 8 rows of 512 bytes and is a page. Tiles lie one after another in a row of them, and a row of pixels
+// therefore runs through one page for every 512 bytes.
+#define INTEL_TILE_BYTES 512u
+#define INTEL_TILE_ROWS 8u
+#define INTEL_TILE_SIZE 4096u
+// Enough for 8192 pixels of 32 bits, the largest texture and target. The blitter and the 3D pipeline would take more.
+#define INTEL_TILED_PITCH 32768u
+#define INTEL_TILED_SIDE 8192u
+
+// Does a surface with X tiles fit into its allocation? All numbers may come from a program.
+inline bool IntelTilesValid(ULONG width, ULONG height, ULONG bytesPerPixel, ULONG pitch, ULONG size)
+{
+    if (!width || !height || width > 0x7fff || height > 0x7fff || !pitch || pitch > INTEL_TILED_PITCH ||
+        (pitch & (INTEL_TILE_BYTES - 1)) || width * bytesPerPixel > pitch)
+        return false;
+    // The last row of tiles belongs to the surface as a whole. This is below 2^31.
+    return pitch * ((height + INTEL_TILE_ROWS - 1) & ~(INTEL_TILE_ROWS - 1)) <= size;
+}
+
+// Returns the pitch of a window's surface if it gets X tiles, or zero if it stays linear.
+//
+// The 3D pipeline draws about three times faster into tiles. One that is not wider than a tile would have the same layout
+// as a linear surface, and one with fewer rows than a tile would mostly waste memory. Unlike IgfxPitch, this does not
+// avoid multiples of 2048. That is for linear surfaces, where the rows below each other then compete for the same lines
+// of the render cache. Within a tile, neighboring rows are always 512 bytes apart, whatever the pitch is.
+inline ULONG IntelWindowTilePitch(ULONG width, ULONG height, ULONG bitsPerPixel)
+{
+    if (bitsPerPixel != 32 || width > INTEL_TILED_SIDE || height > INTEL_TILED_SIDE || height < INTEL_TILE_ROWS ||
+        width * 4 <= INTEL_TILE_BYTES)
+        return 0;
+    return (width * 4 + INTEL_TILE_BYTES - 1) & ~(INTEL_TILE_BYTES - 1);
+}
+
+// Whether the 3D pipeline is the faster way to copy this many pixels to a surface with X tiles. The blitter does not gain anything
+// from tiles: on a Q45 it copies 620 million pixels per second with and without them, and the 3D pipeline 690 with them. But a
+// drawing has to set up the whole pipeline first, which takes as long as some thousand pixels, and it takes a while for each
+// rectangle as well. Fills are left to the blitter, which is faster at all of them.
+inline bool IntelCopyIsDrawing(ULONGLONG pixels, ULONG rectangles)
+{
+    return pixels >= 32768 && pixels / 1024 >= rectangles;
+}
 
 #define INTEL_PICTURE_TILED 0x80000000u // In INTEL_BLT_PICTURE.Layout
 
@@ -66,6 +109,9 @@ struct INTEL_BLT
 inline bool IntelBltSurfaceValid(const INTEL_BLT_SURFACE& s, ULONG limit)
 {
     const ULONG bytes = s.Map ? 2 : 4;
+    if (s.Tiled)
+        return IntelTilesValid(s.Width, s.Height, bytes, s.Pitch, s.Size) && !(s.Offset & (INTEL_TILE_SIZE - 1)) &&
+               s.Offset <= limit && s.Size <= limit - s.Offset;
     return s.Width && s.Height && s.Width <= 0x7fff && s.Height <= 0x7fff &&
            s.Pitch >= s.Width * bytes && s.Pitch <= 0x7fff && !(s.Pitch & 3) &&
            (s.Height - 1) * s.Pitch + s.Width * bytes <= s.Size &&
@@ -111,12 +157,23 @@ inline RECT IntelTurnRect(const RECT& r, ULONG turn, ULONG width, ULONG height)
 inline ULONG IntelBltWidth(const INTEL_BLT& b) { return (b.Turn & 1) ? b.Dst.Height : b.Dst.Width; }
 inline ULONG IntelBltHeight(const INTEL_BLT& b) { return (b.Turn & 1) ? b.Dst.Width : b.Dst.Height; }
 
+// Whether a present that the blitter could do is one for the 3D pipeline, see IntelCopyIsDrawing. From and To have the same
+// size then. The source has to be one that fits into a texture as a whole. Only Gen 4 has surfaces with tiles here.
+inline bool IntelPresentLarge(const INTEL_BLT& b, const RECT& from, const RECT& to, ULONG rectangles)
+{
+    return b.Dst.Tiled && b.Src.Width <= INTEL_TILED_SIDE && b.Src.Height <= INTEL_TILED_SIDE && from.left >= 0 && from.top >= 0 &&
+           from.right <= (LONG)b.Src.Width && from.bottom <= (LONG)b.Src.Height &&
+           to.left < to.right && to.top < to.bottom &&
+           IntelCopyIsDrawing((ULONGLONG)((LONGLONG)to.right - to.left) * (ULONGLONG)((LONGLONG)to.bottom - to.top), rectangles);
+}
+
 inline bool IntelStretchValid(const INTEL_BLT& b)
 {
     const RECT& f = b.From;
     const RECT& t = b.To;
     const LONG side = 0x7fff; // Keeps every product in 32 bits
-    return b.Src.Width <= INTEL_BLT_STRETCH_SIDE && b.Src.Height <= INTEL_BLT_STRETCH_SIDE &&
+    return !b.Src.Tiled && !b.Dst.Tiled && // Only Gen 3 draws from this record.
+           b.Src.Width <= INTEL_BLT_STRETCH_SIDE && b.Src.Height <= INTEL_BLT_STRETCH_SIDE &&
            b.Dst.Width <= INTEL_BLT_STRETCH_SIDE && b.Dst.Height <= INTEL_BLT_STRETCH_SIDE &&
            b.Src.Pitch <= 8192 && b.Dst.Pitch <= 8192 &&
            f.left >= 0 && f.top >= 0 && f.left < f.right && f.top < f.bottom &&

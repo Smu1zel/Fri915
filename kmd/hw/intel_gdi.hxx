@@ -11,6 +11,7 @@ struct INTEL_GDI_SURFACE
     ULONG Width, Height, Pitch, Size, BitsPerPixel;
     ULONG Identity;    // Equal for list entries that name the same memory
     bool CallerPitch;  // CPU-visible staging memory, laid out by each command
+    bool Tiled;        // X tiles, never together with CallerPitch and never on Gen 3
 };
 
 enum INTEL_GDI_RESULT { INTEL_GDI_DONE, INTEL_GDI_FULL, INTEL_GDI_BAD };
@@ -34,6 +35,8 @@ struct INTEL_GDI_MAP
     ULONG Offset, Width, Height, Pitch;
     bool Bytes;   // One channel of 8 bits instead of four
     ULONG Format; // Zero for 32 bits per pixel, else an INTEL_MAP value. GDI only has the former.
+    bool Tiled;   // X tiles. Offset is then that of a tile, because the chip accepts no other address, and
+    ULONG X, Y;   // the picture starts at this pixel of it. Otherwise both are zero.
 };
 
 struct INTEL_GDI_DRAW
@@ -97,7 +100,7 @@ public:
         const LONG side = (LONG)CHIP::Side;
         if (!out.Surface(p.Dst, dst) || !out.Surface(p.Src, src) || !Target(dst) || !Target(src) ||
             dst.BitsPerPixel != (p.DstFormat ? 16u : 32u) || src.BitsPerPixel != (p.SrcFormat ? 16u : 32u) ||
-            dst.Width > CHIP::Side || dst.Height > CHIP::Side || dst.Pitch > CHIP::Pitch || src.Pitch > CHIP::Pitch ||
+            dst.Width > CHIP::Side || dst.Height > CHIP::Side || !Pitch3d(dst, dst.Pitch) || !Pitch3d(src, src.Pitch) ||
             src.Identity == dst.Identity || p.Turn > 3 || p.RectTurn > 3)
             return INTEL_GDI_BAD;
         if (!p.Count) return INTEL_GDI_DONE;
@@ -112,11 +115,11 @@ public:
         d.Shader = (p.Turn & 1) ? INTEL_GDI_COPY_TURNED : INTEL_GDI_COPY;
         d.Maps = 1;
         d.Map[0].Index = p.Src;
-        d.Map[0].Offset = (ULONG)p.From.top * src.Pitch + (ULONG)p.From.left * (src.BitsPerPixel / 8);
         d.Map[0].Width = w;
         d.Map[0].Height = h;
-        d.Map[0].Pitch = src.Pitch;
         d.Map[0].Format = p.SrcFormat;
+        const Place at = { 0, p.From.left, p.From.top };
+        if (!StartMap(d.Map[0], src, src.Pitch, at)) return INTEL_GDI_BAD;
         d.To = p.To;
         d.TargetFormat = p.DstFormat;
         d.Turn = p.Turn;
@@ -181,6 +184,9 @@ private:
     static bool Inside(const INTEL_GDI_SURFACE& s, ULONG pitch, LONG left, LONG top, LONG right, LONG bottom)
     {
         const ULONG cpp = s.BitsPerPixel / 8;
+        if (s.Tiled)
+            return left >= 0 && top >= 0 && left < right && top < bottom &&
+                   IntelTilesValid((ULONG)right, (ULONG)bottom, cpp, pitch, s.Size);
         if (left < 0 || top < 0 || left >= right || top >= bottom || right > 0x7fff || bottom > 0x7fff ||
             !pitch || pitch > 0x7fff || (pitch & 3) || (ULONG)right * cpp > pitch)
             return false;
@@ -195,28 +201,67 @@ private:
                Inside(s, s.Pitch, 0, 0, (LONG)s.Width, (LONG)s.Height);
     }
 
+    // CHIP::Pitch is for linear surfaces. Inside has checked the pitch of tiles.
+    static bool Pitch3d(const INTEL_GDI_SURFACE& s, ULONG pitch) { return s.Tiled || pitch <= CHIP::Pitch; }
+
     static bool Target3d(const INTEL_GDI_SURFACE& s)
     {
-        return Target(s) && s.BitsPerPixel == 32 && s.Width <= CHIP::Side && s.Height <= CHIP::Side && s.Pitch <= CHIP::Pitch;
+        return Target(s) && s.BitsPerPixel == 32 && s.Width <= CHIP::Side && s.Height <= CHIP::Side && Pitch3d(s, s.Pitch);
     }
+
+    // Tells the chip where the picture of a map starts. Width and Height have to be known already. The address of a linear
+    // surface can lead to any pixel. In one with tiles it only leads to a tile, and the program for the pixels has to add the
+    // rest. False if the map would then be larger than a texture.
+    static bool StartMap(INTEL_GDI_MAP& m, const INTEL_GDI_SURFACE& s, ULONG pitch, const Place& at)
+    {
+        const ULONG cpp = s.BitsPerPixel / 8;
+        m.Pitch = pitch;
+        m.Tiled = s.Tiled;
+        m.X = m.Y = 0;
+        m.Offset = at.Offset + (ULONG)at.Y * pitch + (ULONG)at.X * cpp;
+        if (!s.Tiled) return true;
+        const ULONG across = INTEL_TILE_BYTES / cpp;
+        m.X = (ULONG)at.X % across;
+        m.Y = (ULONG)at.Y % INTEL_TILE_ROWS;
+        m.Offset = ((ULONG)at.Y - m.Y) * pitch + (ULONG)at.X / across * INTEL_TILE_SIZE;
+        return m.X + m.Width <= CHIP::Side && m.Y + m.Height <= CHIP::Side;
+    }
+
+    // The pitch of a surface as the blitter wants it: with tiles in DWORDs
+    static ULONG BltPitch(const INTEL_GDI_SURFACE& s, ULONG pitch) { return s.Tiled ? pitch / 4 : pitch; }
 
     static ULONG Br13(const INTEL_GDI_SURFACE& s, ULONG rop, ULONG pitch)
     {
-        return (s.BitsPerPixel == 32 ? 3u << 24 : s.BitsPerPixel == 16 ? 1u << 24 : 0) | (rop & 0xff) << 16 | pitch;
+        return (s.BitsPerPixel == 32 ? 3u << 24 : s.BitsPerPixel == 16 ? 1u << 24 : 0) | (rop & 0xff) << 16 | BltPitch(s, pitch);
     }
+
+    // Whether the 3D pipeline is the faster way to copy to all these rectangles. Only surfaces of Gen 4 have tiles.
+    static bool Large3d(const INTEL_GDI_SURFACE& dst, const RECT& bound, UINT count, const RECT* rects)
+    {
+        if (!dst.Tiled || !Target3d(dst)) return false;
+        ULONGLONG pixels = 0;
+        for (UINT i = 0; i < count; ++i)
+        {
+            RECT r;
+            if (Clip(rects[i], bound, dst, r)) pixels += (ULONGLONG)(r.right - r.left) * (ULONG)(r.bottom - r.top);
+        }
+        return IntelCopyIsDrawing(pixels, count);
+    }
+
+    static ULONG TargetTiled(const INTEL_GDI_SURFACE& s) { return s.Tiled ? 1u << 11 : 0; }
 
     static ULONG WriteMask(const INTEL_GDI_SURFACE& s) { return s.BitsPerPixel == 32 ? 0x00300000u : 0; }
 
     void CopyRect(UINT dstIndex, const INTEL_GDI_SURFACE& dst, ULONG dstPitch, const Place& to, ULONG rop,
-                  LONG w, LONG h, UINT srcIndex, ULONG srcPitch, const Place& from)
+                  LONG w, LONG h, UINT srcIndex, const INTEL_GDI_SURFACE& src, ULONG srcPitch, const Place& from)
     {
-        out.Word(0x54c00006u | WriteMask(dst));
+        out.Word(0x54c00006u | WriteMask(dst) | TargetTiled(dst) | (src.Tiled ? 1u << 15 : 0));
         out.Word(Br13(dst, rop, dstPitch));
         out.Word((ULONG)to.Y << 16 | (ULONG)to.X);
         out.Word((ULONG)(to.Y + h) << 16 | (ULONG)(to.X + w));
         out.Address(dstIndex, to.Offset, true);
         out.Word((ULONG)from.Y << 16 | (ULONG)from.X);
-        out.Word(srcPitch);
+        out.Word(BltPitch(src, srcPitch));
         out.Address(srcIndex, from.Offset, false);
     }
 
@@ -232,7 +277,7 @@ private:
             RECT r;
             if (!Clip(a.pSubRects[progress], a.DstRect, dst, r)) continue;
             if (out.Words() < 6 || !out.Relocs()) return INTEL_GDI_FULL;
-            out.Word(0x54000004u | WriteMask(dst));
+            out.Word(0x54000004u | WriteMask(dst) | TargetTiled(dst));
             out.Word(Br13(dst, rop, dst.Pitch));
             out.Word((ULONG)r.top << 16 | (ULONG)r.left);
             out.Word((ULONG)r.bottom << 16 | (ULONG)r.right);
@@ -244,7 +289,9 @@ private:
 
     // Position of a rectangle when copying within one surface: those ahead of the
     // direction of movement first, so no source is overwritten before it is read.
-    // The blitter picks its own direction inside a rectangle.
+    // The blitter picks its own direction inside a rectangle, with and without tiles. For that, both sides must have the
+    // same base address, and linear ones a pitch that is a multiple of 64 (G45 PRM, volume 1b, 8.7.1 and XY_SRC_COPY_BLT).
+    // Both are true here: everything inside a surface is reached by coordinates.
     static LONGLONG Rank(const RECT& r, LONG dx, LONG dy)
     {
         const LONGLONG y = dy > 0 ? -(LONGLONG)r.top : r.top;
@@ -285,6 +332,16 @@ private:
         }
         else if (!Target(dst)) return INTEL_GDI_BAD;
         const LONG dx = a.DstRect.left - a.SrcRect.left, dy = a.DstRect.top - a.SrcRect.top;
+        if (rop == 0xcc && !dst.CallerPitch && Large3d(dst, a.DstRect, a.NumSubRects, a.pSubRects) && dx == a.DstRect.right - a.SrcRect.right &&
+            dy == a.DstRect.bottom - a.SrcRect.bottom)
+        {
+            INTEL_GDI_DRAW d = {};
+            d.Shader = INTEL_GDI_COPY;
+            const INTEL_GDI_RESULT result = Textured(a.SrcRect, a.DstRect, a.SrcAllocationIndex, a.SrcPitch, a.DstAllocationIndex,
+                                                     a.NumSubRects, a.pSubRects, d, progress);
+            // Some sources cannot be a texture, such as the target itself. Nothing has been written then.
+            if (result != INTEL_GDI_BAD) return result;
+        }
         const bool ordered = src.Identity == dst.Identity && a.NumSubRects > 1;
         LONGLONG rank = 0;
         ULONG index = 0;
@@ -305,7 +362,7 @@ private:
                 !Locate(dst, dstPitch, r.left, r.top, w, h, to))
                 return INTEL_GDI_BAD;
             if (out.Words() < 8 || out.Relocs() < 2) return INTEL_GDI_FULL;
-            CopyRect(a.DstAllocationIndex, dst, dstPitch, to, rop, w, h, a.SrcAllocationIndex, srcPitch, from);
+            CopyRect(a.DstAllocationIndex, dst, dstPitch, to, rop, w, h, a.SrcAllocationIndex, src, srcPitch, from);
         }
         return INTEL_GDI_DONE;
     }
@@ -323,15 +380,14 @@ private:
         const LONG w = from.right - from.left, h = from.bottom - from.top;
         const LONG tw = to.right - to.left, th = to.bottom - to.top;
         Place at;
-        if (!Locate(src, pitch, from.left, from.top, w, h, at) || pitch > CHIP::Pitch ||
+        if (!Locate(src, pitch, from.left, from.top, w, h, at) || !Pitch3d(src, pitch) ||
             w > side || h > side || tw <= 0 || th <= 0 || tw > 0xffffff || th > 0xffffff)
             return INTEL_GDI_BAD;
         d.Maps = 1;
         d.Map[0].Index = srcIndex;
-        d.Map[0].Offset = at.Offset + (ULONG)at.Y * pitch + (ULONG)at.X * 4;
         d.Map[0].Width = w;
         d.Map[0].Height = h;
-        d.Map[0].Pitch = pitch;
+        if (!StartMap(d.Map[0], src, pitch, at)) return INTEL_GDI_BAD;
         d.To = to;
         return Rectangles(dstIndex, dst, count, rects, 0, d, progress);
     }
@@ -389,14 +445,15 @@ private:
     }
 
     // Text needs the old destination in the shader. The blitter copies the affected
-    // area to the start of the temporary surface first.
+    // area to the start of the temporary surface first. Windows keeps the coverage and the gamma table in staging memory
+    // and a lookup table, which never have tiles. The programs therefore have no way to start inside one.
     INTEL_GDI_RESULT ClearTypeBlend(const DXGK_GDIARG_CLEARTYPEBLEND& a, ULONG& progress)
     {
         INTEL_GDI_SURFACE dst, tmp, alpha, table;
         const bool corrected = a.Gamma != D3DKM_INVALID_GAMMA_INDEX;
         if (!out.Surface(a.DstAllocationIndex, dst) || !out.Surface(a.TmpSurfAllocationIndex, tmp) ||
             !out.Surface(a.AlphaSurfAllocationIndex, alpha) || !Target3d(dst) || !Target3d(tmp) ||
-            alpha.BitsPerPixel != 32 || tmp.Identity == dst.Identity || alpha.Identity == dst.Identity)
+            alpha.BitsPerPixel != 32 || alpha.Tiled || tmp.Identity == dst.Identity || alpha.Identity == dst.Identity)
             return INTEL_GDI_BAD;
         const ULONG alphaPitch = alpha.CallerPitch && a.AlphaSurfPitch ? a.AlphaSurfPitch : alpha.Pitch;
         if (alphaPitch > CHIP::Pitch) return INTEL_GDI_BAD;
@@ -407,7 +464,7 @@ private:
         d.Color = a.Color;
         if (corrected)
         {
-            if (a.Gamma > 15 || !out.Surface(a.GammaSurfAllocationIndex, table) || table.BitsPerPixel != 8 ||
+            if (a.Gamma > 15 || !out.Surface(a.GammaSurfAllocationIndex, table) || table.BitsPerPixel != 8 || table.Tiled ||
                 table.Width < 512 || table.Height < 16 || !Target(table) || table.Pitch > CHIP::Pitch)
                 return INTEL_GDI_BAD;
             d.Map[2].Index = a.GammaSurfAllocationIndex;
@@ -458,11 +515,12 @@ private:
                 if (!Clip(a.pSubRects[i], a.DstRect, dst, r)) continue;
                 const Place to = { 0, r.left - box.left, r.top - box.top }, from = { 0, r.left, r.top };
                 CopyRect(a.TmpSurfAllocationIndex, tmp, tmp.Pitch, to, 0xcc, r.right - r.left, r.bottom - r.top,
-                         a.DstAllocationIndex, dst.Pitch, from);
+                         a.DstAllocationIndex, dst, dst.Pitch, from);
             }
             d.To = box;
             d.Map[0].Index = a.TmpSurfAllocationIndex;
             d.Map[0].Pitch = tmp.Pitch;
+            d.Map[0].Tiled = tmp.Tiled;
             d.Map[1].Index = a.AlphaSurfAllocationIndex;
             d.Map[1].Offset = at.Offset + (ULONG)at.Y * alphaPitch + (ULONG)at.X * 4;
             d.Map[1].Pitch = alphaPitch;

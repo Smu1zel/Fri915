@@ -167,6 +167,17 @@ NTSTATUS BASIC_DISPLAY_DRIVER::GetStandardAllocationDriverData(
             Priv->Height = Data->Height;
             Priv->Format = (UINT32)Data->Format;
             Priv->BitsPerPixel = GetBppForD3dFormat(Data->Format);
+            // Only the GPU works with textures: GDI draws into them, and the compositor and DirectX open them. The user-mode
+            // driver learns from Tiled how they are laid out. Windows itself reads and writes all other types.
+            if (Data->Type == D3DKMDT_GDISURFACE_TEXTURE && IntelHasTiledWindows(&m_HwDevice))
+                Priv->Pitch = IntelWindowTilePitch(Priv->Width, Priv->Height, Priv->BitsPerPixel);
+            if (Priv->Pitch)
+            {
+                Priv->Tiled = 1;
+                Priv->Size = Priv->Pitch * AlignUp(Priv->Height, INTEL_TILE_ROWS);
+                pArgs->pCreateGdiSurfaceData->Pitch = Priv->Pitch;
+                break;
+            }
             // cdd.dll refuses staging buffers whose pitch is not the plain row size, but goes on using them.
             Priv->Pitch = Data->Type == D3DKMDT_GDISURFACE_TEXTURE ?
                           IgfxPitch(Priv->Width * (Priv->BitsPerPixel / 8)) :
@@ -205,6 +216,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
         }
         RtlZeroMemory(Alloc, sizeof(*Alloc));
         BOOLEAN Overlay = FALSE;
+        ULONG Tiled = 0;
 
         if ((pInfo->pPrivateDriverData != NULL) &&
             (pInfo->PrivateDriverDataSize >= IGFX_ALLOC_PRIVDATA_MIN_SIZE))
@@ -220,7 +232,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
                 Alloc->Size = AlignUp(max(Priv->Size, PAGE_SIZE), PAGE_SIZE);
                 Alloc->IsPrimary = (Priv->IsPrimary != 0);
                 if (pInfo->PrivateDriverDataSize >= FIELD_OFFSET(IGFX_ALLOCATION_PRIVDATA, Overlay)) Alloc->GdiType = Priv->GdiType;
-                if (pInfo->PrivateDriverDataSize >= sizeof(*Priv)) Overlay = Priv->Overlay != 0;
+                if (pInfo->PrivateDriverDataSize >= FIELD_OFFSET(IGFX_ALLOCATION_PRIVDATA, Tiled)) Overlay = Priv->Overlay != 0;
+                if (pInfo->PrivateDriverDataSize >= sizeof(*Priv)) Tiled = Priv->Tiled;
                 if (Alloc->IsPrimary &&
                     (pInfo->PrivateDriverDataSize >= FIELD_OFFSET(IGFX_ALLOCATION_PRIVDATA, GdiType)))
                 {
@@ -241,6 +254,23 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
             delete Alloc;
             while (i--) delete (IGFX_ALLOCATION*)pCreateAllocation->pAllocationInfo[i].hAllocation;
             return STATUS_INVALID_PARAMETER;
+        }
+
+        // GDI commands and presents rely on this layout, which may come from a program as well.
+        if (Tiled)
+        {
+            if (Tiled != 1 || !IntelHasTiledWindows(&m_HwDevice) || Alloc->IsPrimary || Overlay ||
+                (Alloc->GdiType && Alloc->GdiType != D3DKMDT_GDISURFACE_TEXTURE) ||
+                (Alloc->BitsPerPixel != 32 && Alloc->BitsPerPixel != 16 && Alloc->BitsPerPixel != 8) ||
+                !IntelTilesValid(Alloc->Width, Alloc->Height, Alloc->BitsPerPixel / 8, Alloc->Pitch, Alloc->Size))
+            {
+                IGFX_LOG_ERR("CreateAllocation: refused tiles for %lux%lu, %lu bits, GDI type %lu, pitch %lu, size %lu", Alloc->Width,
+                             Alloc->Height, Alloc->BitsPerPixel, Alloc->GdiType, Alloc->Pitch, Alloc->Size);
+                delete Alloc;
+                while (i--) delete (IGFX_ALLOCATION*)pCreateAllocation->pAllocationInfo[i].hAllocation;
+                return STATUS_INVALID_PARAMETER;
+            }
+            Alloc->Tiled = TRUE;
         }
 
         if (Alloc->Size == 0)
@@ -281,8 +311,8 @@ NTSTATUS BASIC_DISPLAY_DRIVER::CreateAllocation(_Inout_ DXGKARG_CREATEALLOCATION
         {
             static LONG samples = 0;
             if (InterlockedIncrement(&samples) <= 24)
-                IGFX_LOG_INFO("CreateAllocation(GDI type %lu): %lux%lu format=%u pitch=%lu flags=%x", Alloc->GdiType,
-                              Alloc->Width, Alloc->Height, Alloc->Format, Alloc->Pitch, pInfo->Flags.Value);
+                IGFX_LOG_INFO("CreateAllocation(GDI type %lu): %lux%lu format=%u pitch=%lu tiled=%u flags=%x", Alloc->GdiType,
+                              Alloc->Width, Alloc->Height, Alloc->Format, Alloc->Pitch, Alloc->Tiled, pInfo->Flags.Value);
         }
 
         if (Alloc->IsPrimary)
@@ -558,6 +588,7 @@ static bool DescribeBltSurface(const DXGK_ALLOCATIONLIST& entry, INTEL_BLT_SURFA
     s.Height = a->Height;
     s.Size = a->Size;
     s.Pitch = a->Pitch;
+    s.Tiled = a->Tiled;
     s.Offset = 0;
     if (!IntelBltSurfaceValid(s, limit))
         return false;
@@ -662,8 +693,9 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
             s = IntelTurnRect(s, turn, b->Src.Width, b->Src.Height);
             d = IntelTurnRect(d, turn, backWidth, backHeight);
         }
-        // The blitter copies pixels as they are. Anything else is drawn as a texture.
-        if (b->Turn || b->Src.Map != b->Dst.Map || (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
+        // The blitter copies pixels as they are. Anything else is drawn as a texture, and so is a large picture for a window if
+        // that is faster.
+        if (b->Turn || IntelPresentLarge(*b, s, d, p->SubRectCnt) || b->Src.Map != b->Dst.Map || (LONGLONG)s.right - s.left != (LONGLONG)d.right - d.left ||
             (LONGLONG)s.bottom - s.top != (LONGLONG)d.bottom - d.top)
         {
             if (!IntelHasStretch(&m_HwDevice)) return STATUS_ILLEGAL_INSTRUCTION;
@@ -753,7 +785,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::Present(_In_ HANDLE hContext, _Inout_ DXGKARG_PRE
 static bool PrepareRenderTarget(INTEL_BLT* b, const DXGK_ALLOCATIONLIST& entry, ULONG limit, INTEL_BATCH_VALID batchValid)
 {
     const IGFX_ALLOCATION* a = (const IGFX_ALLOCATION*)entry.hDeviceSpecificAllocation;
-    if (!entry.WriteOperation || !a || a->IsPrimary || a->BitsPerPixel != 32 ||
+    if (!entry.WriteOperation || !a || a->IsPrimary || a->Tiled || a->BitsPerPixel != 32 ||
         a->Format != D3DDDIFMT_A8R8G8B8) return false;
     if (b->RenderOp == INTEL_RENDER_BATCH && b->Batch.Version == IGFX_BATCH_VERSION)
     {

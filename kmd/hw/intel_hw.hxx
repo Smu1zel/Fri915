@@ -582,6 +582,18 @@ static __inline bool IntelHasStretch(_In_ const INTEL_HW_DEVICE* Dev)
     return IntelHasPresentStreams(Dev) || (Dev->ChipInfo != NULL && Dev->ChipInfo->Generation == INTEL_GEN_3);
 }
 
+// Whether the surfaces of windows may have X tiles, and a present may come from a surface with them (IGFX_FEATURE_TILED_WINDOWS).
+//
+// A present from tiles has to work in every case, because Windows would read the tiles as if they were rows if it had to draw
+// by itself. This therefore takes more than the blitter of Gen 4 and 5, which only copies: the 3D pipeline has to do the rest.
+//
+// On some laptops, bit 17 of the physical address decides where a part of a tile lies. Windows may move the pages of a window
+// out of memory and back to another address, and the picture would be scrambled afterwards.
+static __inline bool IntelHasTiledWindows(_In_ const INTEL_HW_DEVICE* Dev)
+{
+    return IntelHasPresentStreams(Dev) && IntelHasGdi(Dev) && (Dev->Swizzle & 15u) != IGFX_SWIZZLE_UNKNOWN;
+}
+
 // The segments of the aperture that Windows knows. Without an area for command buffers, they share the first one.
 enum { INTEL_SEGMENT_SURFACES = 1, INTEL_SEGMENT_COMMANDS = 2 };
 
