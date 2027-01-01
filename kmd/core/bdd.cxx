@@ -597,6 +597,18 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryDeviceDescriptor(_In_    ULONG              
     }
 }
 
+// Returns how much system memory all programs together may use for graphics. Direct3D 9 refuses to
+// create anything beyond it, so with the size of the aperture, programs for stronger graphics cards
+// ran out of memory. Not all of it has to fit in the aperture at the same time: Windows moves buffers
+// in and out as they are needed. Windows also lowers this number on systems with little memory, see
+// "Calculating Graphics Memory" in the WDDM documentation. It stays at 1 GB because every buffer takes
+// part of the 2 GB that a 32-bit program can address. Vista has not been tested with a higher limit.
+static SIZE_T GraphicsMemoryLimit(_In_ SIZE_T ApertureSize)
+{
+    const SIZE_T Limit = 1024 * 1024 * 1024;
+    return g_IsVista || ApertureSize > Limit ? ApertureSize : Limit;
+}
+
 NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERINFO* pQueryAdapterInfo)
 {
     PAGED_CODE();
@@ -620,7 +632,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
 
             pDriverCaps->HighestAcceptableAddress.QuadPart = IntelHighestAddress(&m_HwDevice);
             pDriverCaps->MaxAllocationListSlotId = IntelMaxRelocs(&m_HwDevice);
-            pDriverCaps->ApertureSegmentCommitLimit = m_HwDevice.VidMmApertureSize;
+            pDriverCaps->ApertureSegmentCommitLimit = GraphicsMemoryLimit(m_HwDevice.VidMmApertureSize);
             // Windows draws larger pointers itself.
             if (m_HwDevice.Pipes[0].CursorCpuBase != NULL)
             {
@@ -705,7 +717,7 @@ NTSTATUS BASIC_DISPLAY_DRIVER::QueryAdapterInfo(_In_ CONST DXGKARG_QUERYADAPTERI
             pOut->pSegmentDescriptor[0].Size = m_HwDevice.VidMmApertureSize;
             pOut->pSegmentDescriptor[0].NbOfBanks = 0;
             pOut->pSegmentDescriptor[0].pBankRangeTable = NULL;
-            pOut->pSegmentDescriptor[0].CommitLimit = m_HwDevice.VidMmApertureSize;
+            pOut->pSegmentDescriptor[0].CommitLimit = GraphicsMemoryLimit(m_HwDevice.VidMmApertureSize);
             pOut->pSegmentDescriptor[0].Flags.Value = 0;
             pOut->pSegmentDescriptor[0].Flags.Aperture = 1;
             pOut->pSegmentDescriptor[0].Flags.CpuVisible = 1;
