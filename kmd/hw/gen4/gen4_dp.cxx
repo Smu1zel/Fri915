@@ -11,7 +11,10 @@ Abstract:
     DisplayPort monitors on the 4 series. The picture goes over one, two, or four lanes, which always
     run at one of two speeds. Before that, the port sends patterns until the monitor can read every
     lane. The monitor says how well it can, over a slow channel of its own (AUX). The same channel
-    carries the EDID and DDC/CI. There is no sound.
+    carries the EDID and DDC/CI.
+
+    These chips cannot send sound over DisplayPort. The ports do not keep the bit that turns it on (bit
+    6, measured on a Q45, whose HDMI ports do keep it), and Linux does not offer sound there either.
 
 Environment:
 
