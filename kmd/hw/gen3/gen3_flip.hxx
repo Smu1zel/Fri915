@@ -137,6 +137,14 @@ inline void Gen3FlipSpoil(GEN3_FLIP& f, ULONG source)
         if (f.Twins[i].Surface && f.Twins[i].Source == source) f.Twins[i].Source = 0;
 }
 
+// Something writes into this surface of Windows, and it is no copy that could be left out. So it has its picture back,
+// or will have it before anyone looks. DirectDraw programs do that while they change the visible surface.
+inline void Gen3FlipWrite(GEN3_FLIP& f, ULONG surface)
+{
+    GEN3_TWIN* t = Gen3FlipTwin(f, surface);
+    if (surface && t) t->Surface = 0;
+}
+
 // The pipe was off. This is what it starts with.
 inline void Gen3FlipReset(GEN3_FLIP& f, ULONG offset, ULONG pitch)
 {

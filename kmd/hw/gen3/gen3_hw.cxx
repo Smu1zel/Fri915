@@ -2028,8 +2028,11 @@ BOOLEAN Gen3SkipPicture(_Inout_ INTEL_HW_DEVICE* Dev, _In_ const INTEL_BLT* Blt)
         {
             GEN3_FLIP& f = Dev->Pipes[n].Flip;
             for (ULONG i = 0; i < RTL_NUMBER_OF(f.Twins); ++i)
-                if (f.Twins[i].Surface && f.Twins[i].Source && IntelBltWrites(*Blt, f.Twins[i].Source - Base))
-                    Gen3FlipSpoil(f, f.Twins[i].Source);
+            {
+                const GEN3_TWIN& t = f.Twins[i];
+                if (t.Surface && t.Source && IntelBltWrites(*Blt, t.Source - Base)) Gen3FlipSpoil(f, t.Source);
+                if (t.Surface && IntelBltSurelyWrites(*Blt, t.Surface - Base)) Gen3FlipWrite(f, t.Surface);
+            }
         }
     Gen3UnlockFlip(Dev, OldIrql);
     return Skip;

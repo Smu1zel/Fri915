@@ -274,6 +274,23 @@ static int corners()
     f.Primary.Offset = 0x1000;
     check(Gen3FlipVBlank(f, true) == GEN3_FLIP_NOTHING && Gen3FlipCanRelease(f), "held work does not wait for it");
 
+    // A DirectDraw program changes the visible picture. It does that in the original and then copies all of it.
+    fast();
+    Gen3FlipSkip(f, 0x2000, 0x9000, LAYOUT, true);
+    Gen3FlipTo(f, 0x2000, 2112, true, true);
+    check(Gen3FlipCopy(f) && f.CopyTo == 0x100000, "the finished frame is shown from a private surface");
+    Gen3FlipWritten(f, f.Copy, false);
+    f.Copy.Offset = 0;
+    Gen3FlipSpoil(f, 0x9000);
+    check(Gen3FlipLost(f), "a change of the original alone is no picture to show");
+    Gen3FlipWrite(f, 0x2000);
+    check(!Gen3FlipLost(f) && !Gen3FlipTwin(f, 0x2000), "the surface has the whole picture after that copy");
+    int until = 0;
+    while (until < 20 && Gen3FlipVBlank(f, false) != GEN3_FLIP_SHOW) ++until;
+    check(until <= (int)GEN3_FLIP_IDLE, "and it is soon shown itself");
+    Gen3FlipWrite(f, 0);
+    Gen3FlipWrite(f, 0x3000);
+
     // A fixed mode
     f.Scaled = 5440;
     fast();

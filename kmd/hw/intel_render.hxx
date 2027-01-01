@@ -18,13 +18,19 @@ inline void IntelBltAddWrite(INTEL_BLT& b, ULONG offset)
     if (b.WriteCount <= INTEL_BLT_MAX_WRITES) ++b.WriteCount;
 }
 
-// May this submission draw into the surface that starts at offset?
-inline bool IntelBltWrites(const INTEL_BLT& b, ULONG offset)
+// Is it certain that this submission draws into the surface that starts at offset?
+inline bool IntelBltSurelyWrites(const INTEL_BLT& b, ULONG offset)
 {
     if (b.RenderOp != INTEL_RENDER_EXEC) return (b.RenderOp || b.Count) && b.Dst.Offset == offset;
     for (ULONG i = 0; i < b.WriteCount && i < INTEL_BLT_MAX_WRITES; ++i)
         if (b.Writes[i] == offset) return true;
-    return b.WriteCount > INTEL_BLT_MAX_WRITES;
+    return false;
+}
+
+// May it do that? A stream can write to more surfaces than the list has room for.
+inline bool IntelBltWrites(const INTEL_BLT& b, ULONG offset)
+{
+    return IntelBltSurelyWrites(b, offset) || (b.RenderOp == INTEL_RENDER_EXEC && b.WriteCount > INTEL_BLT_MAX_WRITES);
 }
 
 inline bool IntelRenderOpValid(ULONG op)
