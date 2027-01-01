@@ -1,5 +1,6 @@
 // MS-PL. What the render test of GPU-Z does: it fills a dynamic texture as if its rows were packed, and
 // draws point sprites with fog, a size from the vertex and a texture that is much larger than the points.
+// The pixel shader of its background reads texture coordinates that the vertices do not have.
 // gpuz-check            run on the first adapter
 // gpuz-check <n>        run on adapter n
 // gcc -O2 -Wall -static gpuz-check.c -o gpuz-check.exe -ld3d9 -luser32 -lgdi32
@@ -114,6 +115,127 @@ static void points(IDirect3DTexture9* spot, IDirect3DVertexBuffer9* vb)
     }
 }
 
+// Programs expect zero from texture coordinates that are missing in the vertices. The shader adds
+// them to a constant, so the constant alone has to arrive.
+static void missing(void)
+{
+    static const float color[4] = {0.25f, 0.5f, 0.75f, 1};
+    unsigned set, transformed;
+    for (set = 1; set < 8; ++set)
+    {
+        const DWORD code[] = {0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000 | set, // dcl t<set>
+                              0x03000002, 0x800f0000, 0xb0e40000 | set, 0xa0e40000, // add r0, t<set>, c0
+                              0x02000001, 0x800f0800, 0x80e40000, 0xffff};          // mov oC0, r0
+        IDirect3DPixelShader9* ps = NULL;
+        OK(IDirect3DDevice9_CreatePixelShader(dev, code, &ps));
+        for (transformed = 0; transformed < 2; ++transformed)
+        {
+            const float r = transformed ? WIDTH : 1, b = transformed ? HEIGHT : 1, l0 = transformed ? 0 : -1;
+            const float quad[4][6] = {{l0, l0, 0, 1, 5, 6}, {r, l0, 0, 1, 7, 8}, {l0, b, 0, 1, 9, 10}, {r, b, 0, 1, 11, 12}};
+            const float flat[4][5] = {{l0, l0, 0, 5, 6}, {r, l0, 0, 7, 8}, {l0, b, 0, 9, 10}, {r, b, 0, 11, 12}};
+            static const D3DMATRIX identity = {{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}};
+            D3DLOCKED_RECT l = {0};
+            DWORD got = 0;
+            OK(IDirect3DDevice9_SetTransform(dev, D3DTS_WORLD, &identity));
+            OK(IDirect3DDevice9_SetTransform(dev, D3DTS_VIEW, &identity));
+            OK(IDirect3DDevice9_SetTransform(dev, D3DTS_PROJECTION, &identity));
+            OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_LIGHTING, FALSE));
+            OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_FOGENABLE, FALSE));
+            OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, FALSE));
+            OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE));
+            OK(IDirect3DDevice9_SetPixelShader(dev, ps));
+            OK(IDirect3DDevice9_SetPixelShaderConstantF(dev, 0, color, 1));
+            OK(IDirect3DDevice9_SetFVF(dev, (transformed ? D3DFVF_XYZRHW : D3DFVF_XYZ) | D3DFVF_TEX1));
+            OK(IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, 0, 1, 0));
+            OK(IDirect3DDevice9_BeginScene(dev));
+            OK(IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, transformed ? (const void*)quad : flat, transformed ? sizeof(quad[0]) : sizeof(flat[0])));
+            OK(IDirect3DDevice9_EndScene(dev));
+            OK(IDirect3DDevice9_GetRenderTargetData(dev, surface, copy));
+            OK(IDirect3DSurface9_LockRect(copy, &l, NULL, D3DLOCK_READONLY));
+            if (l.pBits) got = ((const DWORD*)((const BYTE*)l.pBits + HEIGHT / 3 * l.Pitch))[WIDTH / 3] & 0xffffff;
+            IDirect3DSurface9_UnlockRect(copy);
+            ++checks;
+            if (abs((int)(got >> 16) - 64) > 1 || abs((int)(got >> 8 & 255) - 128) > 1 || abs((int)(got & 255) - 191) > 1)
+                ++failures, printf("FAIL missing t%u%s: %06lx instead of 4080bf\n", set, transformed ? " with transformed vertices" : "", got);
+        }
+        IDirect3DDevice9_SetPixelShader(dev, NULL);
+        if (ps) IDirect3DPixelShader9_Release(ps);
+    }
+}
+
+// The size of a point can come from the vertex shader or, if that does not write one, from a render state. 3DMark06
+// draws its waterfalls this way.
+static void shaderPoints(void)
+{
+    static const float color[4] = {0.25f, 0.5f, 0.75f, 1};
+    static const DWORD paint3[] = {0xffff0300, 0x02000001, 0x800f0800, 0xa0e40000, 0xffff}; // mov oC0, c0
+    static const DWORD paint2[] = {0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0xffff};
+    static const unsigned sizes[] = {1, 3, 16, 40, 100, 200};
+    static const D3DVERTEXELEMENT9 elements[] = {{0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0}, D3DDECL_END()};
+    static const float place[3] = {0, 0, 0.5f};
+    IDirect3DVertexDeclaration9* declaration = NULL;
+    unsigned model, writes, i;
+    OK(IDirect3DDevice9_CreateVertexDeclaration(dev, elements, &declaration));
+    OK(IDirect3DDevice9_SetVertexDeclaration(dev, declaration));
+    OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_FOGENABLE, FALSE));
+    OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, FALSE));
+    OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_POINTSIZE_MIN, bits(0)));
+    OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_POINTSIZE_MAX, bits(256)));
+    for (model = 1; model <= 3; ++model)
+        for (writes = 0; writes < 2; ++writes)
+        {
+            const DWORD two = model > 1 ? 0x02000000 : 0;
+            const DWORD old[] = {model == 1 ? 0xfffe0101 : 0xfffe0200, two | 0x1f, 0x80000000, 0x900f0000, // dcl_position v0
+                                 two | 0x01, 0xc00f0000, 0x90e40000,                   // mov oPos, v0
+                                 writes ? two | 0x01 : 0xffff, 0xc00f0002, 0xa0000000, // mov oPts, c0.x
+                                 0xffff};
+            const DWORD recent[] = {0xfffe0300, 0x0200001f, 0x80000000, 0x900f0000,      // dcl_position v0
+                                    0x0200001f, 0x80000000, 0xe00f0000,                  // dcl_position o0
+                                    0x0200001f, 0x80000004, 0xe00f0001,                  // dcl_psize o1
+                                    0x02000001, 0xe00f0000, 0x90e40000,                  // mov o0, v0
+                                    0x02000001, 0xe00f0001, 0xa0000000, 0xffff};         // mov o1, c0.x
+            const DWORD recentWithout[] = {0xfffe0300, 0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x80000000, 0xe00f0000,
+                                           0x02000001, 0xe00f0000, 0x90e40000, 0xffff};
+            IDirect3DVertexShader9* vs = NULL;
+            IDirect3DPixelShader9* ps = NULL;
+            OK(IDirect3DDevice9_CreateVertexShader(dev, model < 3 ? old : writes ? recent : recentWithout, &vs));
+            OK(IDirect3DDevice9_CreatePixelShader(dev, model < 3 ? paint2 : paint3, &ps));
+            OK(IDirect3DDevice9_SetVertexShader(dev, vs));
+            OK(IDirect3DDevice9_SetPixelShader(dev, ps));
+            OK(IDirect3DDevice9_SetPixelShaderConstantF(dev, 0, color, 1));
+            for (i = 0; i < 2 * ARRAYSIZE(sizes); ++i)
+            {
+                const unsigned size = sizes[i / 2];
+                const float wanted[4] = {(float)size, 0, 0, 0};
+                D3DLOCKED_RECT l = {0};
+                unsigned found = 0, x, y;
+                OK(IDirect3DDevice9_SetVertexShaderConstantF(dev, 0, wanted, 1));
+                // What the shader writes takes precedence over the state, so the state says something else then.
+                OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_POINTSIZE, bits(writes ? 7 : (float)size)));
+                OK(IDirect3DDevice9_SetRenderState(dev, D3DRS_POINTSPRITEENABLE, i & 1));
+                OK(IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, 0, 1, 0));
+                OK(IDirect3DDevice9_BeginScene(dev));
+                OK(IDirect3DDevice9_DrawPrimitiveUP(dev, D3DPT_POINTLIST, 1, place, sizeof(place)));
+                OK(IDirect3DDevice9_EndScene(dev));
+                OK(IDirect3DDevice9_GetRenderTargetData(dev, surface, copy));
+                OK(IDirect3DSurface9_LockRect(copy, &l, NULL, D3DLOCK_READONLY));
+                if (!l.pBits) continue;
+                for (y = 0; y < HEIGHT; ++y) for (x = 0; x < WIDTH; ++x) found += (AT(x, y) & 0xff) > 64;
+                IDirect3DSurface9_UnlockRect(copy);
+                ++checks;
+                if (found == size * size) continue;
+                ++failures;
+                printf("FAIL shader model %u, size %u from %s%s: %u pixels, not %u\n", model, size, writes ? "the shader" : "the state",
+                       i & 1 ? ", sprite" : "", found, size * size);
+            }
+            IDirect3DDevice9_SetVertexShader(dev, NULL);
+            IDirect3DDevice9_SetPixelShader(dev, NULL);
+            if (vs) IDirect3DVertexShader9_Release(vs);
+            if (ps) IDirect3DPixelShader9_Release(ps);
+        }
+    if (declaration) IDirect3DVertexDeclaration9_Release(declaration);
+}
+
 int main(int argc, char** argv)
 {
     const UINT adapter = argc > 1 ? atoi(argv[1]) : 0;
@@ -154,6 +276,12 @@ int main(int argc, char** argv)
     before = failures;
     points(spot, vb);
     printf("points: %d failures\n", failures - before);
+    before = failures;
+    shaderPoints();
+    printf("points of shaders: %d failures\n", failures - before);
+    before = failures;
+    missing();
+    printf("missing inputs: %d failures\n", failures - before);
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

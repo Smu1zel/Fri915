@@ -889,6 +889,126 @@ static void input_checks(void)
    IDirect3DVertexShader9_Release(vs);
 }
 
+static unsigned random_below(unsigned n)
+{
+   static unsigned seed = 1;
+   seed = seed * 1664525 + 1013904223;
+   return (seed >> 8) % n;
+}
+
+/* Fills dynamic buffers piece by piece, in all the ways that programs use, and draws from the pieces.
+ * Every piece covers a few cells of the picture with one of 16 colors. Some programs lock a large
+ * buffer as a whole for a few indices, and set D3DLOCK_DISCARD together with D3DLOCK_NOOVERWRITE.
+ * The driver only sends the GPU what a draw needs of it, so nothing may be missing or outdated. */
+static void stream_checks(void)
+{
+   enum { CELL = 8, ACROSS = SIDE / CELL, CELLS = ACROSS * ACROSS, COLORS = 16, NOTHING = 0xffff };
+   static const WORD corner[6] = {0, 1, 2, 2, 1, 3};
+   static Screen quads[CELLS * COLORS * 4];
+   static unsigned short model[CELLS];
+   begin("dynamic buffers");
+   for (unsigned i = 0; i < CELLS * COLORS * 4; i++) {
+      const unsigned cell = i / 4 % CELLS, color = i / 4 / CELLS;
+      quads[i] = (Screen){.x = (cell % ACROSS + (i & 1)) * CELL - 0.5f, .y = (cell / ACROSS + (i >> 1 & 1)) * CELL - 0.5f,
+                          .z = 0.5f, .w = 1, .color = 0xff000000 | color * 16 << 16 | (255 - color * 16) << 8 | (color & 3) * 80};
+   }
+   IDirect3DVertexBuffer9 *fixed;
+   void *data;
+   OK(IDirect3DDevice9_CreateVertexBuffer(dev, sizeof(quads), D3DUSAGE_WRITEONLY, FVF_SCREEN, D3DPOOL_MANAGED, &fixed, NULL));
+   OK(IDirect3DVertexBuffer9_Lock(fixed, 0, 0, &data, 0));
+   memcpy(data, quads, sizeof(quads));
+   IDirect3DVertexBuffer9_Unlock(fixed);
+   defaults();
+   rs(D3DRS_ZENABLE, FALSE);
+   OK(IDirect3DDevice9_SetFVF(dev, FVF_SCREEN));
+   OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1));
+   OK(IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_DIFFUSE));
+
+   for (unsigned kind = 0; kind < 4; kind++) {
+      const int indices = kind < 2;
+      const unsigned piece = indices ? 6 * sizeof(WORD) : 6 * sizeof(Screen); /* Bytes of a cell */
+      const unsigned room = (kind & 1 ? 32 * 1024 : 4 * 1024 * 1024) / piece;
+      unsigned short *written = malloc(room * sizeof(*written)); /* Cell and color, or NOTHING */
+      IDirect3DVertexBuffer9 *vb = NULL;
+      IDirect3DIndexBuffer9 *ib = NULL;
+      unsigned next = 0, last = 0, wrong = 0;
+      if (indices) {
+         OK(IDirect3DDevice9_CreateIndexBuffer(dev, room * piece, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+                                               D3DFMT_INDEX16, D3DPOOL_DEFAULT, &ib, NULL));
+         OK(IDirect3DDevice9_SetIndices(dev, ib));
+      } else
+         OK(IDirect3DDevice9_CreateVertexBuffer(dev, room * piece, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+                                                FVF_SCREEN, D3DPOOL_DEFAULT, &vb, NULL));
+      OK(IDirect3DDevice9_SetStreamSource(dev, 0, indices ? fixed : vb, 0, sizeof(Screen)));
+      memset(written, 0xff, room * sizeof(*written));
+      for (unsigned frame = 0; frame < 24 && wrong < 3; frame++) {
+         clear(0);
+         memset(model, 0xff, sizeof(model));
+         OK(IDirect3DDevice9_BeginScene(dev));
+         for (unsigned draw = 0; draw < 150; draw++) {
+            unsigned n = 1 + random_below(12), at = last;
+            /* Most draws add something. The others repeat what is there, in front of or behind the last piece. */
+            const unsigned way = random_below(8);
+            if (way < 6) {
+               at = way == 5 ? random_below(room - n) : next;
+               DWORD flags = way < 3 ? D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD : way < 5 ? D3DLOCK_NOOVERWRITE : 0;
+               if (at + n > room || !random_below(10)) {
+                  flags = D3DLOCK_DISCARD;
+                  at = random_below(2) ? 0 : random_below(room - n);
+               }
+               /* After D3DLOCK_DISCARD, the earlier pieces are gone, even if this driver still has them. */
+               if (flags & D3DLOCK_DISCARD) memset(written, 0xff, room * sizeof(*written));
+               const int all = way & 1 || flags == D3DLOCK_DISCARD;
+               const unsigned offset = all ? 0 : at * piece, bytes = all ? 0 : n * piece;
+               const HRESULT hr = indices ? IDirect3DIndexBuffer9_Lock(ib, offset, bytes, &data, flags)
+                                          : IDirect3DVertexBuffer9_Lock(vb, offset, bytes, &data, flags);
+               if (FAILED(hr)) { OK(hr); break; }
+               unsigned char *to = (unsigned char *)data + (all ? at * piece : 0);
+               const unsigned color = random_below(COLORS);
+               for (unsigned i = 0; i < n; i++) {
+                  const unsigned quad = color * CELLS + random_below(CELLS);
+                  written[at + i] = (unsigned short)quad;
+                  for (unsigned k = 0; k < 6; k++)
+                     if (indices) ((WORD *)to)[i * 6 + k] = (WORD)(quad * 4 + corner[k]);
+                     else ((Screen *)to)[i * 6 + k] = quads[quad * 4 + corner[k]];
+               }
+               if (indices) IDirect3DIndexBuffer9_Unlock(ib);
+               else IDirect3DVertexBuffer9_Unlock(vb);
+               last = at;
+               next = at + n;
+            } else if (way == 7)
+               for (unsigned tries = 0; tries < 50; tries++) {
+                  const unsigned look = random_below(room);
+                  if (written[look] != NOTHING) { at = look; break; }
+               }
+            for (unsigned i = 0; i < n; i++)
+               if (at + i >= room || written[at + i] == NOTHING) n = i;
+            if (!n) continue;
+            for (unsigned i = 0; i < n; i++) model[written[at + i] % CELLS] = written[at + i] / CELLS;
+            const HRESULT hr = indices ? IDirect3DDevice9_DrawIndexedPrimitive(dev, D3DPT_TRIANGLELIST, 0, 0, CELLS * COLORS * 4, at * 6, n * 2)
+                                       : IDirect3DDevice9_DrawPrimitive(dev, D3DPT_TRIANGLELIST, at * 6, n * 2);
+            if (FAILED(hr)) OK(hr);
+         }
+         OK(IDirect3DDevice9_EndScene(dev));
+         fetch();
+         unsigned bad = 0, where = 0;
+         for (unsigned i = 0; i < CELLS; i++) {
+            const DWORD want = model[i] == NOTHING ? 0 : quads[(model[i] * CELLS + i) * 4].color & 0xffffff;
+            if ((pixel_of(copy, i % ACROSS * CELL + 4, i / ACROSS * CELL + 4) & 0xffffff) != want && !bad++) where = i;
+         }
+         expect(!bad, "%s buffer of %u KB, frame %u: %u wrong cells, the first one is %u", indices ? "index" : "vertex",
+                room * piece / 1024, frame, bad, where);
+         wrong += bad != 0;
+      }
+      IDirect3DDevice9_SetStreamSource(dev, 0, NULL, 0, 0);
+      IDirect3DDevice9_SetIndices(dev, NULL);
+      if (vb) IDirect3DVertexBuffer9_Release(vb);
+      if (ib) IDirect3DIndexBuffer9_Release(ib);
+      free(written);
+   }
+   IDirect3DVertexBuffer9_Release(fixed);
+}
+
 static void pump(void)
 {
    MSG m;
@@ -1041,6 +1161,9 @@ int main(int argc, char **argv)
       srgb_checks();
       defaults();
       tile_checks();
+      defaults();
+      stream_checks();
+      defaults();
       present_checks();
       speed();
       begin("reset");

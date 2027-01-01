@@ -1,5 +1,6 @@
 /* MS-PL. Short Direct3D 8 test: clear, transformed and untransformed triangles, a
- * managed texture, pixel readback and presenting. */
+ * managed texture, vertex shaders, pixel readback, presenting, and the removal of the
+ * device, after which Windows unloads the driver. */
 #define COBJMACROS
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,9 +35,59 @@ static void is(int x, int y, DWORD want)
    expect(ok, "pixel", got);
 }
 
+/* Ends the test when the driver does not return. Windows unloads the driver together with the device, and
+ * holds a lock during that. ExitProcess would wait for the same lock. */
+static DWORD WINAPI watchdog(void *unused)
+{
+   Sleep(30000);
+   printf("FAIL the test did not end within 30 seconds\n");
+   fflush(stdout);
+   TerminateProcess(GetCurrentProcess(), 3);
+   return 0;
+}
+
+/* Draws with several vertex shaders, each of which has its own declaration. The runtime never deletes some
+ * of these declarations, so the driver has to do it when it removes the device. */
+static void shaders(IDirect3D8 *d3d, HWND w, D3DPRESENT_PARAMETERS *pp)
+{
+   /* vs.1.1: mov oPos, v0; mov oD0, v1 */
+   static const DWORD code[] = {0xfffe0101, 0x00000001, 0xc00f0000, 0x90e40000, 0x00000001, 0xd00f0000, 0x90e40001, 0x0000ffff};
+   static const DWORD decl[4][5] = {
+      {0x20000000, 0x40030000, 0x40040001, 0xffffffff}, /* v0 float4, v1 color */
+      {0x20000000, 0x40030000, 0x40040001, 0x40010002, 0xffffffff}, /* and v2 float2 */
+      {0x20000000, 0x40030000, 0x40040001, 0x40020002, 0xffffffff}, /* and v2 float3 */
+      {0x20000000, 0x40030000, 0x40040001, 0x40000002, 0xffffffff}, /* and v2 float1 */
+   };
+   static const struct { float x, y, z, w; DWORD c; float more[3]; } v[3] = {
+      {-1, -1, 0, 1, 0xff3060c0}, {-1, 3, 0, 1, 0xff3060c0}, {3, -1, 0, 1, 0xff3060c0}};
+   HRESULT hr = IDirect3D8_CreateDevice(d3d, 0, D3DDEVTYPE_HAL, w, D3DCREATE_HARDWARE_VERTEXPROCESSING, pp, &dev);
+   expect(SUCCEEDED(hr), "CreateDevice for shaders", hr);
+   if (SUCCEEDED(hr)) {
+      OK(IDirect3DDevice8_GetBackBuffer(dev, 0, D3DBACKBUFFER_TYPE_MONO, &back));
+      OK(IDirect3DDevice8_CreateImageSurface(dev, 256, 256, D3DFMT_X8R8G8B8, &copy));
+      IDirect3DDevice8_SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
+      for (int i = 0; i < 4; i++) {
+         DWORD shader = 0;
+         OK(IDirect3DDevice8_CreateVertexShader(dev, decl[i], code, &shader, 0));
+         OK(IDirect3DDevice8_Clear(dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xff000000, 1, 0));
+         OK(IDirect3DDevice8_BeginScene(dev));
+         OK(IDirect3DDevice8_SetVertexShader(dev, shader));
+         OK(IDirect3DDevice8_DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, 1, v, sizeof(v[0])));
+         OK(IDirect3DDevice8_EndScene(dev));
+         is(100, 100, 0x3060c0);
+      }
+      OK(IDirect3DDevice8_Present(dev, NULL, NULL, NULL, NULL));
+      IDirect3DSurface8_Release(back);
+      IDirect3DSurface8_Release(copy);
+      const ULONG left = IDirect3DDevice8_Release(dev);
+      expect(!left, "references", left);
+   }
+}
+
 int main(void)
 {
    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); /* No crash dialog to close by hand */
+   CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
    IDirect3D8 *d3d = Direct3DCreate8(D3D_SDK_VERSION);
    if (!d3d) return printf("no Direct3D 8\n"), 2;
    D3DCAPS8 c;
@@ -93,6 +144,7 @@ int main(void)
       const ULONG left = IDirect3DDevice8_Release(dev);
       expect(!left, "references", left);
    }
+   for (int i = 0; i < 3; i++) shaders(d3d, w, &pp);
    IDirect3D8_Release(d3d);
    printf("Direct3D 8: %d checks, %d failures\n", checks, failures);
    return failures != 0;
