@@ -359,25 +359,27 @@ static void test_d3d(HWND window)
    });
    with_textures(1);
    run("d3d texture", "Mpixel/s", area, cover);
-   dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);
-   dev->SetSamplerState(0, D3DSAMP_MAXANISOTROPY, 16);
-   {
-      // Eight times as many texels from left to right, as on a floor that is seen from the side
-      std::vector<SCREEN> wide(s);
-      for (SCREEN &p : wide) p.u *= 8;
+   // The same picture with more texels per pixel
+   const auto scaled = [&](const char *name, float x, float y) {
+      std::vector<SCREEN> more(s);
+      for (SCREEN &p : more) p.u *= x, p.v *= y;
       IDirect3DVertexBuffer9 *b;
       OK(dev->CreateVertexBuffer(size, D3DUSAGE_WRITEONLY, SCREEN_FVF, D3DPOOL_DEFAULT, &b, NULL));
       OK(b->Lock(0, 0, &data, 0));
-      memcpy(data, wide.data(), size);
+      memcpy(data, more.data(), size);
       b->Unlock();
       dev->SetStreamSource(0, b, 0, sizeof(SCREEN));
-      run("d3d texture, anisotropic", "Mpixel/s", area, cover);
+      run(name, "Mpixel/s", area, cover);
       dev->SetStreamSource(0, quads, 0, sizeof(SCREEN));
       b->Release();
-   }
+   };
+   dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);
+   dev->SetSamplerState(0, D3DSAMP_MAXANISOTROPY, 16);
+   scaled("d3d texture, anisotropic", 8, 1); // As on a floor that is seen from the side
    dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
    with_textures(4);
    run("d3d four textures", "Mpixel/s", area, cover);
+   scaled("d3d four textures, mipmaps", 1.2f, 1.2f); // Between two mipmaps, as most textures in games
    if (model3) {
       dev->SetPixelShader(blur);
       run("d3d shader, nine samples", "Mpixel/s", area, cover);
@@ -701,13 +703,13 @@ static void test_gl(HWND window)
       measure(name, unit, amount, [&] { draw(); glFlush(); }, [] { glFinish(); }, color, [&] { return (color() != empty) == shows; });
       if (const GLenum e = glGetError()) { failures++; printf("FAIL %s: error %04x\n", name, e); }
    };
-   const auto cover = [](int textures, int quads = QUADS) {
+   const auto cover = [](int textures, int quads = QUADS, float scale = 1) {
       static const float corner[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
       glBegin(GL_QUADS);
       for (int i = 0; i < quads; i++) {
          glColor4ub(i * 15, 255 - i * 9, i * 3 + 40, 64);
          for (const float *c : corner) {
-            for (int t = 0; t < textures; t++) p_glMultiTexCoord2f(GL_TEXTURE0 + t, c[0] * SIDE / TEXTURE, c[1] * SIDE / TEXTURE);
+            for (int t = 0; t < textures; t++) p_glMultiTexCoord2f(GL_TEXTURE0 + t, c[0] * scale * SIDE / TEXTURE, c[1] * scale * SIDE / TEXTURE);
             glVertex2f(c[0] * 2 - 1, c[1] * 2 - 1);
          }
       }
@@ -731,6 +733,7 @@ static void test_gl(HWND window)
       glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
    }
    run("gl four textures", "Mpixel/s", area, [&] { cover(4); });
+   run("gl four textures, mipmaps", "Mpixel/s", area, [&] { cover(4, QUADS, 1.2f); });
    for (int i = 3; i; i--) {
       p_glActiveTexture(GL_TEXTURE0 + i);
       glDisable(GL_TEXTURE_2D);
