@@ -373,10 +373,17 @@ static void test_d3d(HWND window)
       dev->SetStreamSource(0, quads, 0, sizeof(SCREEN));
       b->Release();
    };
+   // A surface that is seen from the side, with eight times as many texels from left to right as from top to
+   // bottom. The chip chooses between the two filters by the shorter direction, which is not reduced in size
+   // here. Intel's driver therefore uses D3DSAMP_MAGFILTER and takes a single sample if that is set to
+   // D3DTEXF_LINEAR, whereas Fri915 filters with all samples in either case. Both filters are set, so that all
+   // drivers do the same work.
    dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);
+   dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_ANISOTROPIC);
    dev->SetSamplerState(0, D3DSAMP_MAXANISOTROPY, 16);
-   scaled("d3d texture, anisotropic", 8, 1); // As on a floor that is seen from the side
+   scaled("d3d texture, anisotropic", 8, 1);
    dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+   dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
    with_textures(4);
    run("d3d four textures", "Mpixel/s", area, cover);
    scaled("d3d four textures, mipmaps", 1.2f, 1.2f); // Between two mipmaps, as most textures in games
